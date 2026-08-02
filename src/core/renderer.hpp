@@ -28,11 +28,35 @@ public:
   void drawFrame();
 
 private:
+  struct SceneUBO {
+    glm::mat4 viewProj;
+    glm::vec4 cameraPos;
+    glm::vec4 lightDir; // direction toward the directional light (normalized)
+    glm::vec4 lightColor;
+    glm::vec4 ambient;
+  };
+
+  struct InstanceData {
+    glm::mat4 model;
+    glm::vec4 color;
+  };
+
+  static constexpr int kGridSize = 10;
+  static constexpr uint32_t kInstanceCount =
+      static_cast<uint32_t>(kGridSize) * static_cast<uint32_t>(kGridSize);
+
   struct Frame {
     VkCommandPool cmdPool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkSemaphore imageAvailable = VK_NULL_HANDLE;
     VkFence inFlight = VK_NULL_HANDLE;
+    VkBuffer uboBuffer = VK_NULL_HANDLE;
+    VmaAllocation uboAlloc = VK_NULL_HANDLE;
+    void* uboMapped = nullptr;
+    VkDescriptorSet uboSet = VK_NULL_HANDLE;
+    VkBuffer instanceBuffer = VK_NULL_HANDLE;
+    VmaAllocation instanceAlloc = VK_NULL_HANDLE;
+    void* instanceMapped = nullptr;
   };
 
   void createSwapchain();
@@ -41,13 +65,18 @@ private:
   void destroyFrames();
   void createPresentSemaphores();
   void destroyPresentSemaphores();
+  void createDynamicBuffers();
+  void destroyDynamicBuffers();
   void createPipelines();
   void destroyPipelines();
   void createDescriptors();
   void destroyDescriptors();
   void updateCamera(const App::Input& input);
+  void fillInstances(float time, InstanceData* out);
+  void updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& eye);
   ResourceHandle buildGraph(VkCommandBuffer cmd, VkImage swapImage, VkImageView swapView,
-                            VkDescriptorSet postSet, const glm::mat4& mvp);
+                            VkDescriptorSet postSet, VkDescriptorSet sceneUboSet,
+                            VkBuffer instanceBuffer, float exposure);
 
   Context& m_ctx;
   App* m_app = nullptr;
@@ -58,11 +87,11 @@ private:
   Pipeline m_scenePipeline;
   Pipeline m_postPipeline;
   Camera m_camera;
-  glm::mat4 m_model = glm::mat4(1.0f);
 
   // Graph resource handles: members (not stack locals) because the graph's
   // declare/record lambdas run inside execute(), after buildGraph() returns.
   ResourceHandle m_colorHandle = kInvalidHandle;
+  ResourceHandle m_resolveHandle = kInvalidHandle;
   ResourceHandle m_depthHandle = kInvalidHandle;
   ResourceHandle m_presentHandle = kInvalidHandle;
 
@@ -79,8 +108,14 @@ private:
   VkDescriptorPool m_postPool = VK_NULL_HANDLE;
   std::array<VkDescriptorSet, kMaxFramesInFlight> m_postSets{};
 
+  // Per-frame scene UBO (camera, lights) in descriptor set 1.
+  VkDescriptorSetLayout m_sceneUboLayout = VK_NULL_HANDLE;
+  VkDescriptorPool m_sceneUboPool = VK_NULL_HANDLE;
+
   VkFormat m_colorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
   VkFormat m_depthFormat = VK_FORMAT_D32_SFLOAT;
+  VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_4_BIT;
+  float m_exposure = 1.0f;
 };
 
 } // namespace vkengine

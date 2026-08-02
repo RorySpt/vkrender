@@ -8,6 +8,7 @@ class Context;
 
 struct Vertex {
   glm::vec3 pos;
+  glm::vec3 normal;
   glm::vec2 uv;
 };
 
@@ -19,11 +20,12 @@ public:
 
   glm::mat4 view() const;
   glm::mat4 proj(float aspect) const;
+  glm::vec3 eye() const;
 
 private:
   float m_yaw = 0.0f;
-  float m_pitch = 0.0f;
-  float m_distance = 4.0f;
+  float m_pitch = 0.35f;
+  float m_distance = 18.0f;
   glm::vec3 m_target{0.0f, 0.0f, 0.0f};
 };
 

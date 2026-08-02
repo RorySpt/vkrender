@@ -23,14 +23,17 @@ void Camera::orbit(float yawDelta, float pitchDelta) {
 
 void Camera::dolly(float scrollDelta) {
   m_distance *= std::exp(-scrollDelta * 0.2f);
-  m_distance = std::clamp(m_distance, 1.0f, 40.0f);
+  m_distance = std::clamp(m_distance, 3.0f, 60.0f);
+}
+
+glm::vec3 Camera::eye() const {
+  glm::vec3 dir{std::cos(m_pitch) * std::sin(m_yaw), std::sin(m_pitch),
+                std::cos(m_pitch) * std::cos(m_yaw)};
+  return m_target + dir * m_distance;
 }
 
 glm::mat4 Camera::view() const {
-  glm::vec3 dir{std::cos(m_pitch) * std::sin(m_yaw), std::sin(m_pitch),
-                std::cos(m_pitch) * std::cos(m_yaw)};
-  glm::vec3 eye = m_target + dir * m_distance;
-  return glm::lookAt(eye, m_target, glm::vec3(0.0f, 1.0f, 0.0f));
+  return glm::lookAt(eye(), m_target, glm::vec3(0.0f, 1.0f, 0.0f));
 }
 
 glm::mat4 Camera::proj(float aspect) const {
@@ -82,24 +85,24 @@ VkBuffer createDeviceBuffer(Context& ctx, VkDeviceSize size, VkBufferUsageFlags 
 }
 
 const std::array<Vertex, 24> kCubeVertices = {{
-    // +Z
-    {{-0.5f, -0.5f, 0.5f}, {0.0f, 1.0f}}, {{0.5f, -0.5f, 0.5f}, {1.0f, 1.0f}},
-    {{0.5f, 0.5f, 0.5f}, {1.0f, 0.0f}},   {{-0.5f, 0.5f, 0.5f}, {0.0f, 0.0f}},
-    // -Z
-    {{0.5f, -0.5f, -0.5f}, {0.0f, 1.0f}}, {{-0.5f, -0.5f, -0.5f}, {1.0f, 1.0f}},
-    {{-0.5f, 0.5f, -0.5f}, {1.0f, 0.0f}}, {{0.5f, 0.5f, -0.5f}, {0.0f, 0.0f}},
-    // +X
-    {{0.5f, -0.5f, 0.5f}, {0.0f, 1.0f}},  {{0.5f, -0.5f, -0.5f}, {1.0f, 1.0f}},
-    {{0.5f, 0.5f, -0.5f}, {1.0f, 0.0f}},  {{0.5f, 0.5f, 0.5f}, {0.0f, 0.0f}},
-    // -X
-    {{-0.5f, -0.5f, -0.5f}, {0.0f, 1.0f}}, {{-0.5f, -0.5f, 0.5f}, {1.0f, 1.0f}},
-    {{-0.5f, 0.5f, 0.5f}, {1.0f, 0.0f}},  {{-0.5f, 0.5f, -0.5f}, {0.0f, 0.0f}},
-    // +Y
-    {{-0.5f, 0.5f, 0.5f}, {0.0f, 1.0f}},  {{0.5f, 0.5f, 0.5f}, {1.0f, 1.0f}},
-    {{0.5f, 0.5f, -0.5f}, {1.0f, 0.0f}},  {{-0.5f, 0.5f, -0.5f}, {0.0f, 0.0f}},
-    // -Y
-    {{-0.5f, -0.5f, -0.5f}, {0.0f, 1.0f}}, {{0.5f, -0.5f, -0.5f}, {1.0f, 1.0f}},
-    {{0.5f, -0.5f, 0.5f}, {1.0f, 0.0f}},  {{-0.5f, -0.5f, 0.5f}, {0.0f, 0.0f}},
+    // +Z (normal +z)
+    {{-0.5f, -0.5f, 0.5f}, {0, 0, 1}, {0.0f, 1.0f}}, {{0.5f, -0.5f, 0.5f}, {0, 0, 1}, {1.0f, 1.0f}},
+    {{0.5f, 0.5f, 0.5f}, {0, 0, 1}, {1.0f, 0.0f}},   {{-0.5f, 0.5f, 0.5f}, {0, 0, 1}, {0.0f, 0.0f}},
+    // -Z (normal -z)
+    {{0.5f, -0.5f, -0.5f}, {0, 0, -1}, {0.0f, 1.0f}}, {{-0.5f, -0.5f, -0.5f}, {0, 0, -1}, {1.0f, 1.0f}},
+    {{-0.5f, 0.5f, -0.5f}, {0, 0, -1}, {1.0f, 0.0f}}, {{0.5f, 0.5f, -0.5f}, {0, 0, -1}, {0.0f, 0.0f}},
+    // +X (normal +x)
+    {{0.5f, -0.5f, 0.5f}, {1, 0, 0}, {0.0f, 1.0f}},   {{0.5f, -0.5f, -0.5f}, {1, 0, 0}, {1.0f, 1.0f}},
+    {{0.5f, 0.5f, -0.5f}, {1, 0, 0}, {1.0f, 0.0f}},   {{0.5f, 0.5f, 0.5f}, {1, 0, 0}, {0.0f, 0.0f}},
+    // -X (normal -x)
+    {{-0.5f, -0.5f, -0.5f}, {-1, 0, 0}, {0.0f, 1.0f}}, {{-0.5f, -0.5f, 0.5f}, {-1, 0, 0}, {1.0f, 1.0f}},
+    {{-0.5f, 0.5f, 0.5f}, {-1, 0, 0}, {1.0f, 0.0f}},  {{-0.5f, 0.5f, -0.5f}, {-1, 0, 0}, {0.0f, 0.0f}},
+    // +Y (normal +y)
+    {{-0.5f, 0.5f, 0.5f}, {0, 1, 0}, {0.0f, 1.0f}},   {{0.5f, 0.5f, 0.5f}, {0, 1, 0}, {1.0f, 1.0f}},
+    {{0.5f, 0.5f, -0.5f}, {0, 1, 0}, {1.0f, 0.0f}},   {{-0.5f, 0.5f, -0.5f}, {0, 1, 0}, {0.0f, 0.0f}},
+    // -Y (normal -y)
+    {{-0.5f, -0.5f, -0.5f}, {0, -1, 0}, {0.0f, 1.0f}}, {{0.5f, -0.5f, -0.5f}, {0, -1, 0}, {1.0f, 1.0f}},
+    {{0.5f, -0.5f, 0.5f}, {0, -1, 0}, {1.0f, 0.0f}},  {{-0.5f, -0.5f, 0.5f}, {0, -1, 0}, {0.0f, 0.0f}},
 }};
 
 constexpr std::array<uint16_t, 36> kCubeIndices = {{
