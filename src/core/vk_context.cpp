@@ -146,15 +146,15 @@ void Context::pickPhysicalDevice() {
     if (!usable) continue;
 
     // required features: dynamic rendering + synchronization2 (Vulkan 1.3),
-    // descriptor indexing (bindless texture arrays)
-    VkPhysicalDeviceDescriptorIndexingFeatures indexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
+    // descriptor indexing (bindless texture arrays), drawIndirectCount
+    VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceVulkan13Features v13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    v13.pNext = &indexing;
+    v13.pNext = &v12;
     features2.pNext = &v13;
     vkGetPhysicalDeviceFeatures2(device, &features2);
-    if (!v13.dynamicRendering || !v13.synchronization2 ||
-        !indexing.shaderSampledImageArrayNonUniformIndexing) {
+    if (!v13.dynamicRendering || !v13.synchronization2 || !v12.drawIndirectCount ||
+        !v12.shaderSampledImageArrayNonUniformIndexing) {
       continue;
     }
 
@@ -200,15 +200,16 @@ void Context::createDevice() {
   queueInfo.queueCount = 1;
   queueInfo.pQueuePriorities = &priority;
 
-  VkPhysicalDeviceDescriptorIndexingFeatures indexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
-  indexing.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
-  indexing.runtimeDescriptorArray = VK_TRUE;
-  indexing.descriptorBindingPartiallyBound = VK_TRUE;
+  VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  v12.drawIndirectCount = VK_TRUE;
+  v12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+  v12.runtimeDescriptorArray = VK_TRUE;
+  v12.descriptorBindingPartiallyBound = VK_TRUE;
 
   VkPhysicalDeviceVulkan13Features v13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
   v13.synchronization2 = VK_TRUE;
   v13.dynamicRendering = VK_TRUE;
-  v13.pNext = &indexing;
+  v13.pNext = &v12;
 
   VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
   features2.pNext = &v13;

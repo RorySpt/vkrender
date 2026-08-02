@@ -165,10 +165,12 @@ bool Model::loadFromFile(Context& ctx, const std::string& path) {
     return false;
   }
 
-  uploadGeometry(ctx, vertices.data(), vertices.size() * sizeof(Vertex), indices.data(),
-                 indices.size() * sizeof(uint32_t));
+  m_cpuVertices = std::move(vertices);
+  m_cpuIndices = std::move(indices);
+  uploadGeometry(ctx, m_cpuVertices.data(), m_cpuVertices.size() * sizeof(Vertex),
+                 m_cpuIndices.data(), m_cpuIndices.size() * sizeof(uint32_t));
   spdlog::info("Loaded model '{}': {} meshes, {} verts, {} indices, {} textures", path,
-               m_meshes.size(), vertices.size(), indices.size(), m_textures.size());
+               m_meshes.size(), m_cpuVertices.size(), m_cpuIndices.size(), m_textures.size());
   return true;
 }
 

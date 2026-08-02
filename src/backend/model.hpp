@@ -1,5 +1,6 @@
 #pragma once
 
+#include "backend/scene.hpp"
 #include "core/vk_types.hpp"
 #include "rhi/texture.hpp"
 
@@ -38,6 +39,10 @@ public:
   const std::vector<Material>& materials() const { return m_materials; }
   const std::vector<Texture>& textures() const { return m_textures; }
 
+  // CPU-side geometry (used to build the engine's concatenated big buffers).
+  const std::vector<Vertex>& cpuVertices() const { return m_cpuVertices; }
+  const std::vector<uint32_t>& cpuIndices() const { return m_cpuIndices; }
+
 private:
   bool uploadGeometry(Context& ctx, const void* vertices, VkDeviceSize vertexBytes,
                       const void* indices, VkDeviceSize indexBytes);
@@ -49,6 +54,8 @@ private:
   std::vector<MeshData> m_meshes;
   std::vector<Material> m_materials;
   std::vector<Texture> m_textures;
+  std::vector<Vertex> m_cpuVertices;
+  std::vector<uint32_t> m_cpuIndices;
 };
 
 } // namespace vkengine

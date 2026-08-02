@@ -43,6 +43,10 @@ public:
   VkBuffer indexBuffer() const { return m_indexBuffer; }
   uint32_t indexCount() const { return m_indexCount; }
 
+  // CPU-side geometry (used to build the engine's concatenated big buffers).
+  const std::vector<Vertex>& cpuVertices() const { return m_cpuVertices; }
+  const std::vector<uint32_t>& cpuIndices() const { return m_cpuIndices; }
+
   size_t textureCount() const { return m_textures.size(); }
   VkImageView textureView(size_t i) const { return m_textures[i].view; }
   VkSampler textureSampler(size_t i) const { return m_textures[i].sampler; }
@@ -66,6 +70,8 @@ private:
   VkBuffer m_indexBuffer = VK_NULL_HANDLE;
   VmaAllocation m_indexAlloc = VK_NULL_HANDLE;
   uint32_t m_indexCount = 0;
+  std::vector<Vertex> m_cpuVertices;
+  std::vector<uint32_t> m_cpuIndices;
 
   std::vector<SceneTexture> m_textures;
 };

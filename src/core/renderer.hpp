@@ -38,13 +38,20 @@ private:
     glm::vec4 lightDir; // direction toward the directional light (normalized)
     glm::vec4 lightColor;
     glm::vec4 ambient;
+    glm::vec4 misc; // x = object count (for compute culling)
   };
 
-  struct InstanceData {
+  // Per-object data consumed by both the culling compute pass and the vertex
+  // shader (read from a storage buffer, not vertex attributes).
+  struct ObjectData {
     glm::mat4 model;
     glm::vec4 color;
-    glm::vec4 params; // x = texture index, y = metallic, z = roughness
+    glm::vec4 params;  // x = texture index, y = metallic, z = roughness
+    glm::vec4 bounds;  // xyz = world-space center, w = world-space radius
+    uint32_t meshId;
+    uint32_t pad[3];
   };
+  static_assert(sizeof(ObjectData) == 128);
 
   static constexpr int kGridSize = 10;
   static constexpr uint32_t kInstanceCount =
@@ -55,17 +62,8 @@ private:
   static constexpr uint32_t kTotalObjects = kInstanceCount + kSphereCount;
   static constexpr uint32_t kBindlessTextureCount = 16;
   static constexpr uint32_t kShadowMapSize = 2048;
-  static constexpr uint32_t kMaxPasses = 4; // shadow, scene, post, ui
-
-  struct DrawCall {
-    VkBuffer vertexBuffer = VK_NULL_HANDLE;
-    VkBuffer indexBuffer = VK_NULL_HANDLE;
-    VkIndexType indexType = VK_INDEX_TYPE_UINT32;
-    uint32_t indexCount = 0;
-    uint32_t firstIndex = 0;
-    uint32_t firstInstance = 0;
-    uint32_t instanceCount = 0;
-  };
+  static constexpr uint32_t kMaxPasses = 5; // cull, shadow, scene, post, ui
+  static constexpr uint32_t kCullWorkgroup = 64;
 
   struct Frame {
     VkCommandPool cmdPool = VK_NULL_HANDLE;
@@ -76,9 +74,14 @@ private:
     VmaAllocation uboAlloc = VK_NULL_HANDLE;
     void* uboMapped = nullptr;
     VkDescriptorSet uboSet = VK_NULL_HANDLE;
-    VkBuffer instanceBuffer = VK_NULL_HANDLE;
-    VmaAllocation instanceAlloc = VK_NULL_HANDLE;
-    void* instanceMapped = nullptr;
+    VkBuffer objectBuffer = VK_NULL_HANDLE; // ObjectData[] SSBO (host-visible)
+    VmaAllocation objectAlloc = VK_NULL_HANDLE;
+    void* objectMapped = nullptr;
+    VkBuffer indirectBuffer = VK_NULL_HANDLE; // VkDrawIndexedIndirectCommand[] (GPU)
+    VmaAllocation indirectAlloc = VK_NULL_HANDLE;
+    VkBuffer drawCountBuffer = VK_NULL_HANDLE; // uint32 draw count (GPU)
+    VmaAllocation drawCountAlloc = VK_NULL_HANDLE;
+    VkDescriptorSet objectSet = VK_NULL_HANDLE; // set 2
   };
 
   void createSwapchain();
@@ -89,14 +92,17 @@ private:
   void destroyPresentSemaphores();
   void createDynamicBuffers();
   void destroyDynamicBuffers();
+  void createObjectBuffers();
+  void destroyObjectBuffers();
   void createPipelines();
   void destroyPipelines();
   void createDescriptors();
   void destroyDescriptors();
   void updateCamera(const App::Input& input);
-  void fillInstances(float time, InstanceData* out);
-  void fillModelInstances(float time, InstanceData* out, uint32_t offset);
-  void buildDrawCalls();
+  void fillObjects(float time, ObjectData* out);
+  void buildGeometry();
+  void buildMeshData();
+  void destroyGeometry();
   void updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& eye);
   void createShadowMap();
   void destroyShadowMap();
@@ -106,8 +112,7 @@ private:
   void readbackTimestamps();
   void checkShaderHotReload();
   ResourceHandle buildGraph(VkCommandBuffer cmd, VkImage swapImage, VkImageView swapView,
-                            VkDescriptorSet postSet, VkDescriptorSet sceneUboSet,
-                            VkBuffer instanceBuffer, float exposure);
+                            VkDescriptorSet postSet, Frame& frame, float exposure);
 
   Context& m_ctx;
   App* m_app = nullptr;
@@ -116,10 +121,18 @@ private:
   RenderGraph m_graph;
   Scene m_scene;
   Model m_model;
-  std::vector<DrawCall> m_draws;
   uint32_t m_modelTexBase = 0;
+  // Concatenated geometry for indirect drawing.
+  VkBuffer m_geometryVertexBuffer = VK_NULL_HANDLE;
+  VmaAllocation m_geometryVertexAlloc = VK_NULL_HANDLE;
+  VkBuffer m_geometryIndexBuffer = VK_NULL_HANDLE;
+  VmaAllocation m_geometryIndexAlloc = VK_NULL_HANDLE;
+  VkBuffer m_meshDataBuffer = VK_NULL_HANDLE; // MeshData[] SSBO
+  VmaAllocation m_meshDataAlloc = VK_NULL_HANDLE;
+  std::vector<MeshData> m_meshes;
   Pipeline m_scenePipeline;
   Pipeline m_shadowPipeline;
+  Pipeline m_cullPipeline;
   Pipeline m_postPipeline;
   Camera m_camera;
   glm::mat4 m_lightVP = glm::mat4(1.0f);
@@ -148,6 +161,10 @@ private:
   // Per-frame scene UBO (camera, lights) in descriptor set 1.
   VkDescriptorSetLayout m_sceneUboLayout = VK_NULL_HANDLE;
   VkDescriptorPool m_sceneUboPool = VK_NULL_HANDLE;
+
+  // Per-frame object/mesh/indirect SSBOs in descriptor set 2.
+  VkDescriptorSetLayout m_sceneObjectLayout = VK_NULL_HANDLE;
+  VkDescriptorPool m_sceneObjectPool = VK_NULL_HANDLE;
 
   // Bindless scene set 0: texture array (PARTIALLY_BOUND) + shadow map sampler.
   VkDescriptorSetLayout m_sceneSetLayout = VK_NULL_HANDLE;

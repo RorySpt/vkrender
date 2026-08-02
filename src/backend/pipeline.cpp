@@ -143,4 +143,33 @@ void Pipeline::destroy(VkDevice device) {
   }
 }
 
+Pipeline Pipeline::createCompute(Context& ctx, const std::vector<uint32_t>& cs,
+                                 const std::vector<VkDescriptorSetLayout>& setLayouts) {
+  VkDevice device = ctx.device();
+  Pipeline result;
+
+  VkShaderModuleCreateInfo moduleCI{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+  moduleCI.codeSize = cs.size() * sizeof(uint32_t);
+  moduleCI.pCode = cs.data();
+  VkShaderModule module = VK_NULL_HANDLE;
+  vkCreateShaderModule(device, &moduleCI, nullptr, &module);
+
+  VkPipelineShaderStageCreateInfo stage = shaderStageCI(VK_SHADER_STAGE_COMPUTE_BIT, module);
+  VkPipelineLayoutCreateInfo layoutCI =
+      pipelineLayoutCI(setLayouts.data(), static_cast<uint32_t>(setLayouts.size()), nullptr, 0);
+  vkCreatePipelineLayout(device, &layoutCI, nullptr, &result.m_layout);
+
+  VkComputePipelineCreateInfo computeCI{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+  computeCI.stage = stage;
+  computeCI.layout = result.m_layout;
+  VkResult vkResult =
+      vkCreateComputePipelines(device, ctx.pipelineCache(), 1, &computeCI, nullptr,
+                               &result.m_pipeline);
+  if (vkResult != VK_SUCCESS) {
+    spdlog::critical("vkCreateComputePipelines failed: {}", static_cast<int>(vkResult));
+  }
+  vkDestroyShaderModule(device, module, nullptr);
+  return result;
+}
+
 } // namespace vkengine

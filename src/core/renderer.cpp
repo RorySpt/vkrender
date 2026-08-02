@@ -11,12 +11,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
 
-constexpr const char* kPassNames[] = {"shadow", "scene", "post", "ui"};
+constexpr const char* kPassNames[] = {"cull", "shadow", "scene", "post", "ui"};
 
 constexpr const char* kShaderFiles[] = {"scene.vert.glsl", "scene.frag.glsl", "shadow.vert.glsl",
-                                        "shadow.frag.glsl", "post.vert.glsl", "post.frag.glsl"};
+                                        "shadow.frag.glsl", "post.vert.glsl", "post.frag.glsl",
+                                        "cull.comp.glsl"};
 
 namespace vkengine {
 
@@ -36,7 +38,9 @@ bool Renderer::init(App& app) {
   createShadowMap();
   createDescriptors();
   createDynamicBuffers();
-  buildDrawCalls();
+  buildGeometry();
+  buildMeshData();
+  createObjectBuffers();
   createPipelines();
   createFrames();
   initImGui();
@@ -49,6 +53,8 @@ void Renderer::destroy() {
   destroyImGui();
   destroyFrames();
   destroyPipelines();
+  destroyGeometry();
+  destroyObjectBuffers();
   destroyDynamicBuffers();
   destroyDescriptors();
   m_model.destroy(m_ctx);
@@ -274,7 +280,8 @@ void Renderer::destroyFrames() {
 namespace {
 
 void createHostBuffer(VmaAllocator allocator, VkDeviceSize size, VkBufferUsageFlags usage,
-                      VkBuffer& buffer, VmaAllocation& allocation, void*& mapped) {  VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+                      VkBuffer& buffer, VmaAllocation& allocation, void*& mapped) {
+  VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
   bufferInfo.size = size;
   bufferInfo.usage = usage;
   bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -297,6 +304,42 @@ void setViewportAndScissor(VkCommandBuffer cmd, VkExtent2D extent) {
   vkCmdSetScissor(cmd, 0, 1, &scissor);
 }
 
+VkBuffer createDeviceBuffer(Context& ctx, VkDeviceSize size, VkBufferUsageFlags usage,
+                            const void* data, VmaAllocation& outAllocation) {
+  VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bufferInfo.size = size;
+  bufferInfo.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+  VmaAllocationCreateInfo deviceAllocInfo{};
+  deviceAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  VkBuffer buffer = VK_NULL_HANDLE;
+  vmaCreateBuffer(ctx.allocator(), &bufferInfo, &deviceAllocInfo, &buffer, &outAllocation, nullptr);
+
+  VkBufferCreateInfo stagingInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  stagingInfo.size = size;
+  stagingInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  VkBuffer staging = VK_NULL_HANDLE;
+  VmaAllocation stagingAlloc = VK_NULL_HANDLE;
+  VmaAllocationCreateInfo stagingAllocInfo{};
+  stagingAllocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+  stagingAllocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+  vmaCreateBuffer(ctx.allocator(), &stagingInfo, &stagingAllocInfo, &staging, &stagingAlloc, nullptr);
+
+  void* mapped = nullptr;
+  vmaMapMemory(ctx.allocator(), stagingAlloc, &mapped);
+  std::memcpy(mapped, data, size);
+  vmaUnmapMemory(ctx.allocator(), stagingAlloc);
+
+  ctx.immediateSubmit([&](VkCommandBuffer cmd) {
+    VkBufferCopy copy{0, 0, size};
+    vkCmdCopyBuffer(cmd, staging, buffer, 1, &copy);
+  });
+
+  vmaDestroyBuffer(ctx.allocator(), staging, stagingAlloc);
+  return buffer;
+}
+
 } // namespace
 
 void Renderer::createDynamicBuffers() {
@@ -304,9 +347,6 @@ void Renderer::createDynamicBuffers() {
     createHostBuffer(m_ctx.allocator(), sizeof(SceneUBO),
                      VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, frame.uboBuffer, frame.uboAlloc,
                      frame.uboMapped);
-    createHostBuffer(m_ctx.allocator(), kTotalObjects * sizeof(InstanceData),
-                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, frame.instanceBuffer, frame.instanceAlloc,
-                     frame.instanceMapped);
 
     VkDescriptorBufferInfo bufferInfo{frame.uboBuffer, 0, sizeof(SceneUBO)};
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -317,16 +357,73 @@ void Renderer::createDynamicBuffers() {
     write.pBufferInfo = &bufferInfo;
     vkUpdateDescriptorSets(m_ctx.device(), 1, &write, 0, nullptr);
   }
-  spdlog::info("Dynamic UBO + instance buffers created ({} instances)", kInstanceCount);
+  spdlog::info("Dynamic UBO buffers created");
+}
+
+void Renderer::createObjectBuffers() {
+  for (Frame& frame : m_frames) {
+    // ObjectData[] SSBO (host-visible, filled per frame).
+    createHostBuffer(m_ctx.allocator(), kTotalObjects * sizeof(ObjectData),
+                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, frame.objectBuffer, frame.objectAlloc,
+                     frame.objectMapped);
+    // GPU-written indirect command + draw count buffers.
+    VkBufferCreateInfo indirectCI{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    indirectCI.size = kTotalObjects * sizeof(VkDrawIndexedIndirectCommand);
+    indirectCI.usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    VmaAllocationCreateInfo indirectAllocInfo{};
+    indirectAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    vmaCreateBuffer(m_ctx.allocator(), &indirectCI, &indirectAllocInfo, &frame.indirectBuffer,
+                    &frame.indirectAlloc, nullptr);
+    VkBufferCreateInfo countCI{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    countCI.size = sizeof(uint32_t);
+    countCI.usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                    VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VmaAllocationCreateInfo countAllocInfo{};
+    countAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    vmaCreateBuffer(m_ctx.allocator(), &countCI, &countAllocInfo, &frame.drawCountBuffer,
+                    &frame.drawCountAlloc, nullptr);
+
+    VkDescriptorBufferInfo objectsInfo{frame.objectBuffer, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo meshesInfo{m_meshDataBuffer, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo indirectInfo{frame.indirectBuffer, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo countInfo{frame.drawCountBuffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet writes[4] = {
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.objectSet, 0, 0, 1,
+         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &objectsInfo, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.objectSet, 1, 0, 1,
+         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &meshesInfo, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.objectSet, 2, 0, 1,
+         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &indirectInfo, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.objectSet, 3, 0, 1,
+         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &countInfo, nullptr},
+    };
+    vkUpdateDescriptorSets(m_ctx.device(), 4, writes, 0, nullptr);
+  }
+  spdlog::info("Object/indirect buffers + set 2 created ({} objects)", kTotalObjects);
+}
+
+void Renderer::destroyObjectBuffers() {
+  for (Frame& frame : m_frames) {
+    if (frame.drawCountBuffer) {
+      vkDestroyBuffer(m_ctx.device(), frame.drawCountBuffer, nullptr);
+      vmaFreeMemory(m_ctx.allocator(), frame.drawCountAlloc);
+      frame.drawCountBuffer = VK_NULL_HANDLE;
+    }
+    if (frame.indirectBuffer) {
+      vkDestroyBuffer(m_ctx.device(), frame.indirectBuffer, nullptr);
+      vmaFreeMemory(m_ctx.allocator(), frame.indirectAlloc);
+      frame.indirectBuffer = VK_NULL_HANDLE;
+    }
+    if (frame.objectBuffer) {
+      vkDestroyBuffer(m_ctx.device(), frame.objectBuffer, nullptr);
+      vmaFreeMemory(m_ctx.allocator(), frame.objectAlloc);
+      frame.objectBuffer = VK_NULL_HANDLE;
+    }
+  }
 }
 
 void Renderer::destroyDynamicBuffers() {
   for (Frame& frame : m_frames) {
-    if (frame.instanceBuffer) {
-      vkDestroyBuffer(m_ctx.device(), frame.instanceBuffer, nullptr);
-      vmaFreeMemory(m_ctx.allocator(), frame.instanceAlloc);
-      frame.instanceBuffer = VK_NULL_HANDLE;
-    }
     if (frame.uboBuffer) {
       vkDestroyBuffer(m_ctx.device(), frame.uboBuffer, nullptr);
       vmaFreeMemory(m_ctx.allocator(), frame.uboAlloc);
@@ -361,10 +458,11 @@ void Renderer::createDescriptors() {
     vkAllocateDescriptorSets(device, &allocInfo, &m_postSets[i]);
   }
 
-  // scene pass: per-frame camera/light UBO (set 1)
+  // scene pass: per-frame camera/light UBO (set 1), also read by the cull compute
   VkDescriptorSetLayoutBinding uboBinding =
       descSetLayoutBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT |
+                               VK_SHADER_STAGE_COMPUTE_BIT);
   VkDescriptorSetLayoutCreateInfo uboLayoutCI{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
   uboLayoutCI.bindingCount = 1;
   uboLayoutCI.pBindings = &uboBinding;
@@ -440,10 +538,49 @@ void Renderer::createDescriptors() {
   writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   writes[1].pImageInfo = &shadowInfo;
   vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+
+  // Set 2: per-frame object/mesh/indirect SSBOs, shared by culling compute,
+  // scene and shadow passes.
+  VkDescriptorSetLayoutBinding objectBinding = descSetLayoutBinding(
+      0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT);
+  VkDescriptorSetLayoutBinding meshBinding = descSetLayoutBinding(
+      1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT);
+  VkDescriptorSetLayoutBinding indirectBinding = descSetLayoutBinding(
+      2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
+  VkDescriptorSetLayoutBinding countBinding = descSetLayoutBinding(
+      3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
+  VkDescriptorSetLayoutBinding objectBindings[4] = {objectBinding, meshBinding, indirectBinding,
+                                                    countBinding};
+  VkDescriptorSetLayoutCreateInfo objectLayoutCI{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  objectLayoutCI.bindingCount = 4;
+  objectLayoutCI.pBindings = objectBindings;
+  vkCreateDescriptorSetLayout(device, &objectLayoutCI, nullptr, &m_sceneObjectLayout);
+
+  VkDescriptorPoolSize objectPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxFramesInFlight * 4};
+  VkDescriptorPoolCreateInfo objectPoolCI{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  objectPoolCI.maxSets = kMaxFramesInFlight;
+  objectPoolCI.poolSizeCount = 1;
+  objectPoolCI.pPoolSizes = &objectPoolSize;
+  vkCreateDescriptorPool(device, &objectPoolCI, nullptr, &m_sceneObjectPool);
+
+  allocInfo.descriptorPool = m_sceneObjectPool;
+  allocInfo.descriptorSetCount = 1;
+  allocInfo.pSetLayouts = &m_sceneObjectLayout;
+  for (Frame& frame : m_frames) {
+    vkAllocateDescriptorSets(device, &allocInfo, &frame.objectSet);
+  }
 }
 
 void Renderer::destroyDescriptors() {
   VkDevice device = m_ctx.device();
+  if (m_sceneObjectPool) {
+    vkDestroyDescriptorPool(device, m_sceneObjectPool, nullptr);
+    m_sceneObjectPool = VK_NULL_HANDLE;
+  }
+  if (m_sceneObjectLayout) {
+    vkDestroyDescriptorSetLayout(device, m_sceneObjectLayout, nullptr);
+    m_sceneObjectLayout = VK_NULL_HANDLE;
+  }
   if (m_sceneSetPool) {
     vkDestroyDescriptorPool(device, m_sceneSetPool, nullptr);
     m_sceneSetPool = VK_NULL_HANDLE;
@@ -510,22 +647,14 @@ void Renderer::createPipelines() {
   }
 
   VertexLayout vertexLayout;
-  vertexLayout.bindings = {
-      {0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
-      {1, sizeof(InstanceData), VK_VERTEX_INPUT_RATE_INSTANCE},
-  };
+  vertexLayout.bindings = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX}};
   vertexLayout.attributes = {
       {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)},
       {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
       {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)},
-      {3, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, model) + 0 * sizeof(glm::vec4)},
-      {4, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, model) + 1 * sizeof(glm::vec4)},
-      {5, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, model) + 2 * sizeof(glm::vec4)},
-      {6, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, model) + 3 * sizeof(glm::vec4)},
-      {7, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, color)},
-      {8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, params)},
   };
-  std::vector<VkDescriptorSetLayout> sceneSetLayouts = {m_sceneSetLayout, m_sceneUboLayout};
+  std::vector<VkDescriptorSetLayout> sceneSetLayouts = {m_sceneSetLayout, m_sceneUboLayout,
+                                                        m_sceneObjectLayout};
   m_scenePipeline = Pipeline::create(m_ctx, vs, fs, vertexLayout, sceneSetLayouts, nullptr, 0,
                                      std::vector<VkFormat>{m_colorFormat}, m_depthFormat, m_samples);
 
@@ -539,20 +668,22 @@ void Renderer::createPipelines() {
     std::abort();
   }
   VkPushConstantRange shadowPushConstant{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4)};
-  // Depth-only shadow shader only consumes position + model; declare only those
-  // attributes so the validation layer doesn't warn about unconsumed locations.
   VertexLayout shadowVertexLayout;
-  shadowVertexLayout.bindings = vertexLayout.bindings;
-  shadowVertexLayout.attributes = {
-      {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)},
-      {3, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, model) + 0 * sizeof(glm::vec4)},
-      {4, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, model) + 1 * sizeof(glm::vec4)},
-      {5, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, model) + 2 * sizeof(glm::vec4)},
-      {6, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, model) + 3 * sizeof(glm::vec4)},
-  };
-  m_shadowPipeline = Pipeline::create(m_ctx, shadowVs, shadowFs, shadowVertexLayout, {},
-                                      &shadowPushConstant, 1, {}, m_depthFormat,
-                                      VK_SAMPLE_COUNT_1_BIT, 1.25f, 1.75f);
+  shadowVertexLayout.bindings = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX}};
+  shadowVertexLayout.attributes = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)}};
+  m_shadowPipeline = Pipeline::create(m_ctx, shadowVs, shadowFs, shadowVertexLayout,
+                                      {m_sceneObjectLayout}, &shadowPushConstant, 1, {},
+                                      m_depthFormat, VK_SAMPLE_COUNT_1_BIT, 1.25f, 1.75f);
+
+  // Compute frustum-culling pass.
+  auto cullCs = compileGlsl(loadShaderFile("cull.comp.glsl"), VK_SHADER_STAGE_COMPUTE_BIT,
+                            "cull.comp.glsl");
+  if (cullCs.empty()) {
+    spdlog::critical("Failed to compile cull shader");
+    std::abort();
+  }
+  m_cullPipeline =
+      Pipeline::createCompute(m_ctx, cullCs, {m_sceneUboLayout, m_sceneObjectLayout});
 
   std::string postVsSrc = loadShaderFile("post.vert.glsl");
   std::string postFsSrc = loadShaderFile("post.frag.glsl");
@@ -572,6 +703,7 @@ void Renderer::createPipelines() {
 void Renderer::destroyPipelines() {
   VkDevice device = m_ctx.device();
   m_postPipeline.destroy(device);
+  m_cullPipeline.destroy(device);
   m_shadowPipeline.destroy(device);
   m_scenePipeline.destroy(device);
 }
@@ -586,7 +718,16 @@ void Renderer::updateCamera(const App::Input& input) {
   }
 }
 
-void Renderer::fillInstances(float time, InstanceData* out) {
+void Renderer::fillObjects(float time, ObjectData* out) {
+  auto writeObject = [&](uint32_t idx, const glm::mat4& model, const glm::vec4& color,
+                         const glm::vec4& params, uint32_t meshId) {
+    float maxScale = std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
+                               glm::length(glm::vec3(model[2]))});
+    float radius = maxScale * m_meshes[meshId].bounds.w;
+    out[idx] = {model, color, params, glm::vec4(glm::vec3(model[3]), radius), meshId};
+  };
+
+  // Procedural cube grid (mesh 0).
   const float spacing = 1.8f;
   const glm::mat4 groupRot =
       glm::rotate(glm::mat4(1.0f), time * 0.4f, glm::vec3(0.0f, 1.0f, 0.0f));
@@ -603,48 +744,89 @@ void Renderer::fillInstances(float time, InstanceData* out) {
       float texIndex = static_cast<float>((i * 7 + j * 3) % 4);
       float metallic = static_cast<float>((i + j) % 3) * 0.35f;
       float roughness = 0.2f + 0.7f * (0.5f + 0.5f * std::sin(i * 2.1f + j * 1.7f));
-      out[idx++] = {model, glm::vec4(c, 1.0f),
-                    glm::vec4(texIndex, metallic, roughness, 0.0f)};
+      writeObject(idx++, model, glm::vec4(c, 1.0f),
+                  glm::vec4(texIndex, metallic, roughness, 0.0f), 0);
     }
   }
-}
 
-void Renderer::fillModelInstances(float time, InstanceData* out, uint32_t offset) {
-  const float spacing = 2.6f;
-  const glm::mat4 groupRot =
+  // Loaded glTF sphere grid (mesh 1, or the model's first mesh).
+  const uint32_t meshId = 1;
+  const float sphereSpacing = 2.6f;
+  const glm::mat4 sphereRot =
       glm::rotate(glm::mat4(1.0f), time * 0.2f, glm::vec3(0.0f, 1.0f, 0.0f));
-  const Material& material =
-      m_model.materials().empty() ? Material{} : m_model.materials()[0];
-  uint32_t idx = 0;
+  const Material& material = m_model.materials().empty() ? Material{} : m_model.materials()[0];
   for (int i = 0; i < kSphereGridSize; ++i) {
     for (int j = 0; j < kSphereGridSize; ++j) {
-      glm::vec3 pos((i - (kSphereGridSize - 1) * 0.5f) * spacing, 1.6f,
-                    (j - (kSphereGridSize - 1) * 0.5f) * spacing);
-      glm::mat4 model = groupRot * glm::translate(glm::mat4(1.0f), pos) *
+      glm::vec3 pos((i - (kSphereGridSize - 1) * 0.5f) * sphereSpacing, 1.6f,
+                    (j - (kSphereGridSize - 1) * 0.5f) * sphereSpacing);
+      glm::mat4 model = sphereRot * glm::translate(glm::mat4(1.0f), pos) *
                         glm::scale(glm::mat4(1.0f), glm::vec3(0.9f));
       float texIndex = (material.baseColorTex >= 0.0f)
                            ? static_cast<float>(m_modelTexBase) + material.baseColorTex
                            : 0.0f;
-      out[offset + idx++] = {model, material.color,
-                             glm::vec4(texIndex, material.metallic, material.roughness, 0.0f)};
+      writeObject(idx++, model, material.color,
+                  glm::vec4(texIndex, material.metallic, material.roughness, 0.0f), meshId);
     }
   }
 }
 
-void Renderer::buildDrawCalls() {
-  m_draws.clear();
-  // Procedural cube grid (16-bit indices).
-  m_draws.push_back({m_scene.vertexBuffer(), m_scene.indexBuffer(), VK_INDEX_TYPE_UINT16,
-                     m_scene.indexCount(), 0, 0, kInstanceCount});
-  // Loaded glTF model meshes (32-bit indices), one instance grid per mesh.
-  uint32_t firstInstance = kInstanceCount;
+void Renderer::buildGeometry() {
+  std::vector<Vertex> vertices = m_scene.cpuVertices();
+  const uint32_t baseVertex = static_cast<uint32_t>(vertices.size());
+  vertices.insert(vertices.end(), m_model.cpuVertices().begin(), m_model.cpuVertices().end());
+
+  std::vector<uint32_t> indices = m_scene.cpuIndices();
+  std::vector<uint32_t> modelIndices = m_model.cpuIndices();
+  for (uint32_t& index : modelIndices) index += baseVertex;
+  indices.insert(indices.end(), modelIndices.begin(), modelIndices.end());
+
+  m_geometryVertexBuffer =
+      createDeviceBuffer(m_ctx, vertices.size() * sizeof(Vertex),
+                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices.data(), m_geometryVertexAlloc);
+  m_geometryIndexBuffer =
+      createDeviceBuffer(m_ctx, indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                         indices.data(), m_geometryIndexAlloc);
+  spdlog::info("Concatenated geometry: {} verts, {} indices", vertices.size(), indices.size());
+}
+
+void Renderer::buildMeshData() {
+  m_meshes.clear();
+  // mesh 0 = cube
+  MeshData cube{};
+  cube.counts = glm::uvec4(m_scene.indexCount(), 0, 0, 0);
+  cube.bounds = glm::vec4(0.0f, 0.0f, 0.0f, 0.866f);
+  m_meshes.push_back(cube);
+  // model meshes, offset by the cube geometry in the concatenated buffers
+  const uint32_t firstIndex = m_scene.indexCount();
+  const uint32_t baseVertex = static_cast<uint32_t>(m_scene.cpuVertices().size());
   for (const MeshData& mesh : m_model.meshes()) {
-    m_draws.push_back({m_model.vertexBuffer(), m_model.indexBuffer(), VK_INDEX_TYPE_UINT32,
-                       mesh.counts.x, mesh.counts.y, firstInstance, kSphereCount});
-    firstInstance += kSphereCount;
+    MeshData md{};
+    md.counts = mesh.counts + glm::uvec4(0, firstIndex, baseVertex, 0);
+    md.bounds = mesh.bounds;
+    m_meshes.push_back(md);
   }
-  spdlog::info("{} draw calls built ({} cubes + {} model instances)", m_draws.size(),
-               kInstanceCount, kSphereCount);
+  m_meshDataBuffer =
+      createDeviceBuffer(m_ctx, m_meshes.size() * sizeof(MeshData),
+                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, m_meshes.data(), m_meshDataAlloc);
+  spdlog::info("{} mesh records in SSBO", m_meshes.size());
+}
+
+void Renderer::destroyGeometry() {
+  if (m_meshDataBuffer) {
+    vkDestroyBuffer(m_ctx.device(), m_meshDataBuffer, nullptr);
+    vmaFreeMemory(m_ctx.allocator(), m_meshDataAlloc);
+    m_meshDataBuffer = VK_NULL_HANDLE;
+  }
+  if (m_geometryIndexBuffer) {
+    vkDestroyBuffer(m_ctx.device(), m_geometryIndexBuffer, nullptr);
+    vmaFreeMemory(m_ctx.allocator(), m_geometryIndexAlloc);
+    m_geometryIndexBuffer = VK_NULL_HANDLE;
+  }
+  if (m_geometryVertexBuffer) {
+    vkDestroyBuffer(m_ctx.device(), m_geometryVertexBuffer, nullptr);
+    vmaFreeMemory(m_ctx.allocator(), m_geometryVertexAlloc);
+    m_geometryVertexBuffer = VK_NULL_HANDLE;
+  }
 }
 
 void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& eye) {
@@ -661,6 +843,7 @@ void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& 
   ubo->lightDir = glm::vec4(lightDir, 0.0f);
   ubo->lightColor = glm::vec4(3.0f, 2.9f, 2.7f, 1.0f); // HDR intensity
   ubo->ambient = glm::vec4(0.12f, 0.12f, 0.16f, 1.0f);
+  ubo->misc = glm::vec4(static_cast<float>(kTotalObjects), 0.0f, 0.0f, 0.0f);
 }
 
 void Renderer::drawFrame() {
@@ -693,14 +876,12 @@ void Renderer::drawFrame() {
   float aspect = static_cast<float>(m_swap.extent().width) /
                  static_cast<float>(std::max(1u, m_swap.extent().height));
   updateSceneUniforms(frame, aspect, m_camera.eye());
-  InstanceData* instances = static_cast<InstanceData*>(frame.instanceMapped);
-  fillInstances(m_app->time(), instances);
-  fillModelInstances(m_app->time(), instances, kInstanceCount);
+  fillObjects(m_app->time(), static_cast<ObjectData*>(frame.objectMapped));
   beginImGuiFrame();
 
   ResourceHandle present =
       buildGraph(cmd, m_swap.images()[m_imageIndex], m_swap.views()[m_imageIndex],
-                 m_postSets[m_frameIndex], frame.uboSet, frame.instanceBuffer, m_exposure);
+                 m_postSets[m_frameIndex], frame, m_exposure);
   m_graph.setTimestampPool(m_timestampPool, m_frameIndex * kMaxPasses * 2);
   m_graph.execute(cmd, present);
 
@@ -722,7 +903,10 @@ void Renderer::drawFrame() {
   submitInfo.pSignalSemaphoreInfos = &signalInfo;
   submitInfo.commandBufferInfoCount = 1;
   submitInfo.pCommandBufferInfos = &cmdInfo;
-  vkQueueSubmit2(m_ctx.graphicsQueue(), 1, &submitInfo, frame.inFlight);
+  VkResult submitResult = vkQueueSubmit2(m_ctx.graphicsQueue(), 1, &submitInfo, frame.inFlight);
+  if (submitResult != VK_SUCCESS) {
+    spdlog::error("vkQueueSubmit2 failed: {}", static_cast<int>(submitResult));
+  }
 
   VkSwapchainKHR swapchain = m_swap.handle();
   VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -732,6 +916,9 @@ void Renderer::drawFrame() {
   presentInfo.pSwapchains = &swapchain;
   presentInfo.pImageIndices = &m_imageIndex;
   result = vkQueuePresentKHR(m_ctx.graphicsQueue(), &presentInfo);
+  if (result != VK_SUCCESS && result != VK_ERROR_OUT_OF_DATE_KHR && result != VK_SUBOPTIMAL_KHR) {
+    spdlog::error("vkQueuePresentKHR failed: {}", static_cast<int>(result));
+  }
 
   if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || m_app->wasResized()) {
     m_app->clearResized();
@@ -744,8 +931,7 @@ void Renderer::drawFrame() {
 }
 
 ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageView swapView,
-                                    VkDescriptorSet postSet, VkDescriptorSet sceneUboSet,
-                                    VkBuffer instanceBuffer, float exposure) {
+                                    VkDescriptorSet postSet, Frame& frame, float exposure) {
   m_graph.clear();
   m_graph.setFrameIndex(static_cast<uint32_t>(m_frameCounter));
   m_colorHandle = kInvalidHandle;
@@ -754,7 +940,34 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
   m_shadowHandle = kInvalidHandle;
   m_presentHandle = kInvalidHandle;
 
-  // Shadow pass: render the instanced scene's depth from the light's POV.
+  // Compute pass: frustum-cull objects and write indirect draw commands.
+  m_graph.addPass(
+      "cull",
+      [](ResourceBuilder&) {},
+      [this, &frame](RecordContext& ctx) {
+        // Reset the draw count before the culling pass accumulates into it.
+        vkCmdFillBuffer(ctx.cmd(), frame.drawCountBuffer, 0, sizeof(uint32_t), 0);
+        VkBufferMemoryBarrier2 resetBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+        resetBarrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        resetBarrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        resetBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        resetBarrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        resetBarrier.buffer = frame.drawCountBuffer;
+        resetBarrier.offset = 0;
+        resetBarrier.size = VK_WHOLE_SIZE;
+        VkDependencyInfo resetDep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        resetDep.bufferMemoryBarrierCount = 1;
+        resetDep.pBufferMemoryBarriers = &resetBarrier;
+        vkCmdPipelineBarrier2(ctx.cmd(), &resetDep);
+
+        vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, m_cullPipeline.pipeline());
+        VkDescriptorSet sets[2] = {frame.uboSet, frame.objectSet};
+        vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, m_cullPipeline.layout(),
+                                0, 2, sets, 0, nullptr);
+        vkCmdDispatch(ctx.cmd(), (kTotalObjects + kCullWorkgroup - 1) / kCullWorkgroup, 1, 1);
+      });
+
+  // Shadow pass: render the culled scene's depth from the light's POV.
   m_graph.addPass(
       "shadow",
       [this](ResourceBuilder& b) {
@@ -764,7 +977,27 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
         m_shadowHandle = b.addExternalImage("shadowMap", m_shadowImage, m_shadowView, shadowDesc,
                                             VK_IMAGE_LAYOUT_UNDEFINED, ResourceUsage::DepthWrite);
       },
-      [this, instanceBuffer](RecordContext& ctx) {
+      [this, &frame](RecordContext& ctx) {
+        // Make the culling pass's buffer writes visible to the indirect draw.
+        VkBufferMemoryBarrier2 barriers[2]{};
+        for (VkBufferMemoryBarrier2& b : barriers) {
+          b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+          b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+          b.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+          b.dstStageMask =
+              VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+          b.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT |
+                            VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+          b.offset = 0;
+          b.size = VK_WHOLE_SIZE;
+        }
+        barriers[0].buffer = frame.indirectBuffer;
+        barriers[1].buffer = frame.drawCountBuffer;
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.bufferMemoryBarrierCount = 2;
+        dep.pBufferMemoryBarriers = barriers;
+        vkCmdPipelineBarrier2(ctx.cmd(), &dep);
+
         VkClearValue clearDepth;
         clearDepth.depthStencil = {1.0f, 0u};
         VkRenderingAttachmentInfo depthAtt =
@@ -777,14 +1010,14 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
         vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline.pipeline());
         vkCmdPushConstants(ctx.cmd(), m_shadowPipeline.layout(), VK_SHADER_STAGE_VERTEX_BIT, 0,
                            sizeof(glm::mat4), &m_lightVP);
-        for (const DrawCall& draw : m_draws) {
-          VkBuffer vertexBuffers[2] = {draw.vertexBuffer, instanceBuffer};
-          VkDeviceSize offsets[2] = {0, 0};
-          vkCmdBindVertexBuffers(ctx.cmd(), 0, 2, vertexBuffers, offsets);
-          vkCmdBindIndexBuffer(ctx.cmd(), draw.indexBuffer, 0, draw.indexType);
-          vkCmdDrawIndexed(ctx.cmd(), draw.indexCount, draw.instanceCount, draw.firstIndex, 0,
-                           draw.firstInstance);
-        }
+        VkDescriptorSet shadowSet = frame.objectSet;
+        vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                m_shadowPipeline.layout(), 0, 1, &shadowSet, 0, nullptr);
+        VkDeviceSize zero = 0;
+        vkCmdBindVertexBuffers(ctx.cmd(), 0, 1, &m_geometryVertexBuffer, &zero);
+        vkCmdBindIndexBuffer(ctx.cmd(), m_geometryIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.indirectBuffer, 0, frame.drawCountBuffer, 0,
+                                      kTotalObjects, sizeof(VkDrawIndexedIndirectCommand));
         vkCmdEndRendering(ctx.cmd());
       });
 
@@ -808,7 +1041,7 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
                                    ResourceUsage::DepthWrite);
         b.readImage(m_shadowHandle, ResourceUsage::DepthRead);
       },
-      [this, sceneUboSet, instanceBuffer](RecordContext& ctx) {
+      [this, &frame](RecordContext& ctx) {
         VkClearValue clearColor;
         clearColor.color = {{0.02f, 0.02f, 0.05f, 1.0f}};
         VkClearValue clearDepth;
@@ -829,18 +1062,14 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
         setViewportAndScissor(ctx.cmd(), ctx.extent(m_colorHandle));
 
         vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_scenePipeline.pipeline());
-        VkDescriptorSet sceneSets[2] = {m_sceneSet, sceneUboSet};
+        VkDescriptorSet sceneSets[3] = {m_sceneSet, frame.uboSet, frame.objectSet};
         vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                m_scenePipeline.layout(), 0, 2, sceneSets, 0, nullptr);
-
-        for (const DrawCall& draw : m_draws) {
-          VkBuffer vertexBuffers[2] = {draw.vertexBuffer, instanceBuffer};
-          VkDeviceSize offsets[2] = {0, 0};
-          vkCmdBindVertexBuffers(ctx.cmd(), 0, 2, vertexBuffers, offsets);
-          vkCmdBindIndexBuffer(ctx.cmd(), draw.indexBuffer, 0, draw.indexType);
-          vkCmdDrawIndexed(ctx.cmd(), draw.indexCount, draw.instanceCount, draw.firstIndex, 0,
-                           draw.firstInstance);
-        }
+                                m_scenePipeline.layout(), 0, 3, sceneSets, 0, nullptr);
+        VkDeviceSize zero = 0;
+        vkCmdBindVertexBuffers(ctx.cmd(), 0, 1, &m_geometryVertexBuffer, &zero);
+        vkCmdBindIndexBuffer(ctx.cmd(), m_geometryIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.indirectBuffer, 0, frame.drawCountBuffer, 0,
+                                      kTotalObjects, sizeof(VkDrawIndexedIndirectCommand));
         vkCmdEndRendering(ctx.cmd());
       });
 

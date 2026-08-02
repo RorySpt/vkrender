@@ -85,6 +85,10 @@ public:
   // Call after addPass and before execute; resource handles are then valid.
   void build();
 
+  // Debug accessors.
+  VkImage image(ResourceHandle handle) const { return m_resources[handle].image; }
+  VkImageView imageView(ResourceHandle handle) const { return m_resources[handle].view; }
+
   // Inserts barriers and records all passes in topological order. presentResource
   // (optional) receives the final transition to VK_IMAGE_LAYOUT_PRESENT_SRC_KHR.
   // Requires build() to have been called.

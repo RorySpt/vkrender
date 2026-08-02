@@ -1,12 +1,27 @@
 #version 450
 
 layout(location = 0) in vec3 inPos;
-layout(location = 3) in mat4 inModel;   // consumes locations 3..6
+
+struct ObjectData {
+    mat4 model;
+    vec4 color;
+    vec4 params;
+    vec4 bounds;
+    uint meshId;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+layout(set = 0, binding = 0) readonly buffer ObjectBuffer {
+    ObjectData objects[];
+} objectBuffer;
 
 layout(push_constant) uniform PushConstants {
     mat4 lightVP;
 } pc;
 
 void main() {
-    gl_Position = pc.lightVP * inModel * vec4(inPos, 1.0);
+    ObjectData obj = objectBuffer.objects[gl_InstanceIndex];
+    gl_Position = pc.lightVP * obj.model * vec4(inPos, 1.0);
 }

@@ -175,6 +175,11 @@ void Scene::destroy(Context& ctx) {
 }
 
 bool Scene::createGeometry(Context& ctx) {
+  m_cpuVertices.assign(kCubeVertices.begin(), kCubeVertices.end());
+  m_cpuIndices.reserve(kCubeIndices.size());
+  for (uint16_t index : kCubeIndices) {
+    m_cpuIndices.push_back(index);
+  }
   m_vertexBuffer = createDeviceBuffer(
       ctx, sizeof(kCubeVertices), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, kCubeVertices.data(),
       m_vertexAlloc);
