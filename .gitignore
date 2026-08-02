@@ -9,3 +9,6 @@
 /.claude/settings.local.json
 /.idea/
 *.user
+
+# ImGui runtime layout state
+imgui.ini
