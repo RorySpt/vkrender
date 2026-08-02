@@ -39,6 +39,7 @@ public:
   VkSurfaceKHR surface() const { return m_surface; }
   bool enableValidation() const { return m_enableValidation; }
   VmaAllocator allocator() const { return m_allocator; }
+  VkPipelineCache pipelineCache() const { return m_pipelineCache; }
 
   VkSurfaceFormatKHR chooseSurfaceFormat() const;
   VkPresentModeKHR choosePresentMode() const;
@@ -49,6 +50,8 @@ private:
   void pickPhysicalDevice();
   void createDevice();
   void createAllocator();
+  void createPipelineCache();
+  void savePipelineCache();
   void setupDebugMessenger();
 
   VkInstance m_instance = VK_NULL_HANDLE;
@@ -58,6 +61,7 @@ private:
   uint32_t m_queueFamily = 0;
   VkSurfaceKHR m_surface = VK_NULL_HANDLE;
   VmaAllocator m_allocator = VK_NULL_HANDLE;
+  VkPipelineCache m_pipelineCache = VK_NULL_HANDLE;
   VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;
   PFN_vkSetDebugUtilsObjectNameEXT m_setObjectName = nullptr;
   bool m_enableValidation = false;

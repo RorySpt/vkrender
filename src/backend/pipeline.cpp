@@ -121,8 +121,8 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs,
   pipelineCI.pDynamicState = &dynamicState;
   pipelineCI.layout = result.m_layout;
 
-  VkResult vkResult = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineCI, nullptr,
-                                                &result.m_pipeline);
+  VkResult vkResult = vkCreateGraphicsPipelines(device, ctx.pipelineCache(), 1, &pipelineCI,
+                                                nullptr, &result.m_pipeline);
   if (vkResult != VK_SUCCESS) {
     spdlog::critical("vkCreateGraphicsPipelines failed: {}", static_cast<int>(vkResult));
   }

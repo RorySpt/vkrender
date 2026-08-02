@@ -6,6 +6,7 @@
 #include "rhi/resource_pool.hpp"
 #include "backend/pipeline.hpp"
 #include "backend/scene.hpp"
+#include "backend/model.hpp"
 
 #include <array>
 #include <filesystem>
@@ -48,9 +49,23 @@ private:
   static constexpr int kGridSize = 10;
   static constexpr uint32_t kInstanceCount =
       static_cast<uint32_t>(kGridSize) * static_cast<uint32_t>(kGridSize);
-  static constexpr uint32_t kBindlessTextureCount = 8;
+  static constexpr int kSphereGridSize = 5;
+  static constexpr uint32_t kSphereCount =
+      static_cast<uint32_t>(kSphereGridSize) * static_cast<uint32_t>(kSphereGridSize);
+  static constexpr uint32_t kTotalObjects = kInstanceCount + kSphereCount;
+  static constexpr uint32_t kBindlessTextureCount = 16;
   static constexpr uint32_t kShadowMapSize = 2048;
   static constexpr uint32_t kMaxPasses = 4; // shadow, scene, post, ui
+
+  struct DrawCall {
+    VkBuffer vertexBuffer = VK_NULL_HANDLE;
+    VkBuffer indexBuffer = VK_NULL_HANDLE;
+    VkIndexType indexType = VK_INDEX_TYPE_UINT32;
+    uint32_t indexCount = 0;
+    uint32_t firstIndex = 0;
+    uint32_t firstInstance = 0;
+    uint32_t instanceCount = 0;
+  };
 
   struct Frame {
     VkCommandPool cmdPool = VK_NULL_HANDLE;
@@ -80,6 +95,8 @@ private:
   void destroyDescriptors();
   void updateCamera(const App::Input& input);
   void fillInstances(float time, InstanceData* out);
+  void fillModelInstances(float time, InstanceData* out, uint32_t offset);
+  void buildDrawCalls();
   void updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& eye);
   void createShadowMap();
   void destroyShadowMap();
@@ -98,6 +115,9 @@ private:
   ResourcePool m_pool;
   RenderGraph m_graph;
   Scene m_scene;
+  Model m_model;
+  std::vector<DrawCall> m_draws;
+  uint32_t m_modelTexBase = 0;
   Pipeline m_scenePipeline;
   Pipeline m_shadowPipeline;
   Pipeline m_postPipeline;

@@ -12,3 +12,6 @@
 
 # ImGui runtime layout state
 imgui.ini
+
+# Vulkan pipeline cache (runtime generated)
+vkengine_pipelines.cache

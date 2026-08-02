@@ -31,8 +31,12 @@ target_include_directories(imgui PUBLIC "${CMAKE_SOURCE_DIR}/third_party/imgui")
 target_compile_definitions(imgui PUBLIC GLFW_INCLUDE_VULKAN)
 target_link_libraries(imgui PUBLIC glfw Vulkan::Headers VulkanLoader)
 
+# cgltf: single-header glTF 2.0 loader
+add_library(cgltf INTERFACE)
+target_include_directories(cgltf INTERFACE "${CMAKE_SOURCE_DIR}/third_party/cgltf")
+
 # third-party headers are treated as system so their warnings stay out of /W4
-foreach(_dep Vulkan::Headers VulkanLoader ShaderCompiler glfw VulkanMemoryAllocator glm::glm spdlog::spdlog stb imgui)
+foreach(_dep Vulkan::Headers VulkanLoader ShaderCompiler glfw VulkanMemoryAllocator glm::glm spdlog::spdlog stb imgui cgltf)
   vkengine_mark_system(${_dep})
 endforeach()
 
@@ -43,9 +47,11 @@ add_executable(vkengine
   src/core/swapchain.cpp
   src/core/renderer.cpp
   src/rhi/resource_pool.cpp
+  src/rhi/texture.cpp
   src/graph/render_graph.cpp
   src/backend/pipeline.cpp
   src/backend/scene.cpp
+  src/backend/model.cpp
   src/backend/vma.cpp
 )
 
@@ -57,6 +63,7 @@ target_include_directories(vkengine BEFORE PRIVATE "${vulkan-headers_SOURCE_DIR}
 
 target_compile_definitions(vkengine PRIVATE
   VKENGINE_SHADER_DIR="${CMAKE_SOURCE_DIR}/src/shaders"
+  VKENGINE_ASSET_DIR="${CMAKE_SOURCE_DIR}/third_party/assets"
   GLFW_INCLUDE_VULKAN
 )
 
@@ -70,6 +77,7 @@ target_link_libraries(vkengine PRIVATE
   spdlog::spdlog
   stb
   imgui
+  cgltf
 )
 
 vkengine_enable_warnings(vkengine)

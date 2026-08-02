@@ -167,6 +167,8 @@ void Scene::destroy(Context& ctx) {
   for (SceneTexture& t : m_textures) {
     vkDestroySampler(device, t.sampler, nullptr);
     vkDestroyImageView(device, t.view, nullptr);
+    vkDestroyImage(device, t.image, nullptr);
+    vmaFreeMemory(ctx.allocator(), t.allocation);
   }
   m_textures.clear();
   destroyBuffers(ctx);
@@ -274,12 +276,14 @@ bool Scene::createTextureImage(Context& ctx, const uint8_t* pixels, VkExtent2D d
 
   vmaDestroyBuffer(ctx.allocator(), staging, stagingAlloc);
 
+  // Keep the image alive: the view below references it, and the bindless
+  // descriptor set samples it for the lifetime of the scene.
+  out.image = image;
+  out.allocation = imageAlloc;
   VkImageViewCreateInfo viewInfo = imageViewCI(image, format, VK_IMAGE_ASPECT_COLOR_BIT);
   vkCreateImageView(ctx.device(), &viewInfo, nullptr, &out.view);
   VkSamplerCreateInfo samplerInfo = samplerCI(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, 0.25f);
   vkCreateSampler(ctx.device(), &samplerInfo, nullptr, &out.sampler);
-  vkDestroyImage(ctx.device(), image, nullptr);
-  vmaFreeMemory(ctx.allocator(), imageAlloc);
   return true;
 }
 

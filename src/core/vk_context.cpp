@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <set>
 #include <string>
 #include <vector>
@@ -109,6 +110,7 @@ void Context::initDevice() {
   pickPhysicalDevice();
   createDevice();
   createAllocator();
+  createPipelineCache();
   m_setObjectName = reinterpret_cast<PFN_vkSetDebugUtilsObjectNameEXT>(
       vkGetDeviceProcAddr(m_device, "vkSetDebugUtilsObjectNameEXT"));
 }
@@ -242,10 +244,45 @@ void Context::createAllocator() {
   }
 }
 
+void Context::createPipelineCache() {
+  m_pipelineCache = VK_NULL_HANDLE;
+  std::ifstream file("vkengine_pipelines.cache", std::ios::binary);
+  if (file) {
+    std::vector<char> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    VkPipelineCacheCreateInfo createInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    createInfo.initialDataSize = data.size();
+    createInfo.pInitialData = data.empty() ? nullptr : data.data();
+    if (vkCreatePipelineCache(m_device, &createInfo, nullptr, &m_pipelineCache) == VK_SUCCESS) {
+      spdlog::info("Loaded pipeline cache ({} bytes)", data.size());
+      return;
+    }
+  }
+  VkPipelineCacheCreateInfo createInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+  vkCreatePipelineCache(m_device, &createInfo, nullptr, &m_pipelineCache);
+}
+
+void Context::savePipelineCache() {
+  if (!m_pipelineCache) return;
+  size_t size = 0;
+  vkGetPipelineCacheData(m_device, m_pipelineCache, &size, nullptr);
+  std::vector<char> data(size);
+  if (size > 0) {
+    vkGetPipelineCacheData(m_device, m_pipelineCache, &size, data.data());
+  }
+  std::ofstream file("vkengine_pipelines.cache", std::ios::binary);
+  file.write(data.data(), data.size());
+  spdlog::info("Saved pipeline cache ({} bytes)", data.size());
+}
+
 void Context::destroy() {
   if (m_allocator) {
     vmaDestroyAllocator(m_allocator);
     m_allocator = VK_NULL_HANDLE;
+  }
+  if (m_pipelineCache) {
+    savePipelineCache();
+    vkDestroyPipelineCache(m_device, m_pipelineCache, nullptr);
+    m_pipelineCache = VK_NULL_HANDLE;
   }
   if (m_device) {
     vkDestroyDevice(m_device, nullptr);

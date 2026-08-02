@@ -10,7 +10,7 @@ layout(location = 5) in vec2 inMaterial; // metallic, roughness
 layout(location = 0) out vec4 outColor;
 
 // Bindless texture array (set 0) + shadow map.
-layout(set = 0, binding = 0) uniform sampler2D uTextures[8];
+layout(set = 0, binding = 0) uniform sampler2D uTextures[16];
 layout(set = 0, binding = 1) uniform sampler2DShadow uShadowMap;
 
 layout(set = 1, binding = 0) uniform SceneUBO {
@@ -71,14 +71,14 @@ void main() {
     float NdotL = max(dot(N, L), 0.0);
     float shadow = computeShadow(inWorldPos);
 
-    // Cook-Torrance direct lighting.
-    vec3 radiance = ubo.lightColor.rgb * NdotL * (1.0 - shadow);
+    // Cook-Torrance direct lighting. shadow is 1.0 where lit, 0.0 where occluded.
+    vec3 radiance = ubo.lightColor.rgb * NdotL * shadow;
     vec3 F = fresnelSchlick(max(dot(H, V), 0.0), F0);
     float NDF = distributionGGX(N, H, roughness);
     float G = geometrySmith(N, V, L, roughness);
     vec3 specular = (NDF * G * F) / max(4.0 * max(dot(N, V), 0.0) * NdotL, 0.001);
     vec3 kD = (1.0 - F) * (1.0 - metallic);
-    vec3 Lo = (kD * baseColor / PI + specular) * radiance;
+    vec3 Lo = (kD * baseColor + specular) * radiance;
 
     // IBL placeholder: constant hemispheric ambient term.
     vec3 ambientColor = ubo.ambient.rgb * baseColor * (0.5 + 0.5 * N.y);
