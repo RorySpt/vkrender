@@ -236,17 +236,36 @@ void RenderGraph::build() {
   }
 }
 
+void RenderGraph::setTimestampPool(VkQueryPool pool, uint32_t baseOffset) {
+  m_timestampPool = pool;
+  m_timestampBase = baseOffset;
+}
+
 void RenderGraph::execute(VkCommandBuffer cmd, ResourceHandle presentResource) {
   // 1. Derive the dependency DAG and sort it.
   buildEdges();
   topologicalSort();
 
   // 2. Record passes in topological order, inserting barriers first.
+  if (m_timestampPool) {
+    vkCmdResetQueryPool(cmd, m_timestampPool, m_timestampBase,
+                        static_cast<uint32_t>(m_passes.size()) * 2);
+  }
+  uint32_t query = 0;
   for (uint32_t passIndex : m_order) {
+    if (m_timestampPool) {
+      vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, m_timestampPool,
+                           m_timestampBase + query * 2);
+    }
     const PassRecord& pass = m_passes[passIndex];
     insertBarriers(pass, cmd);
     RecordContext ctx(*this, cmd, passIndex);
     pass.record(ctx);
+    if (m_timestampPool) {
+      vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, m_timestampPool,
+                           m_timestampBase + query * 2 + 1);
+    }
+    ++query;
   }
 
   // 3. Transition the presentation image out of the rendering layout.

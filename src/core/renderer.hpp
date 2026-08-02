@@ -48,6 +48,7 @@ private:
       static_cast<uint32_t>(kGridSize) * static_cast<uint32_t>(kGridSize);
   static constexpr uint32_t kBindlessTextureCount = 8;
   static constexpr uint32_t kShadowMapSize = 2048;
+  static constexpr uint32_t kMaxPasses = 4; // shadow, scene, post, ui
 
   struct Frame {
     VkCommandPool cmdPool = VK_NULL_HANDLE;
@@ -80,6 +81,10 @@ private:
   void updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& eye);
   void createShadowMap();
   void destroyShadowMap();
+  void initImGui();
+  void destroyImGui();
+  void beginImGuiFrame();
+  void readbackTimestamps();
   ResourceHandle buildGraph(VkCommandBuffer cmd, VkImage swapImage, VkImageView swapView,
                             VkDescriptorSet postSet, VkDescriptorSet sceneUboSet,
                             VkBuffer instanceBuffer, float exposure);
@@ -136,6 +141,14 @@ private:
   VkFormat m_depthFormat = VK_FORMAT_D32_SFLOAT;
   VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_4_BIT;
   float m_exposure = 1.0f;
+
+  // Dear ImGui debug overlay.
+  VkDescriptorPool m_imguiPool = VK_NULL_HANDLE;
+
+  // Per-pass GPU timestamps.
+  VkQueryPool m_timestampPool = VK_NULL_HANDLE;
+  float m_timestampPeriod = 1.0f; // ns per timestamp tick
+  std::array<float, kMaxPasses> m_passTimesMs{};
 };
 
 } // namespace vkengine

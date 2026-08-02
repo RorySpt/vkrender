@@ -18,8 +18,21 @@ include(cmake/deps.cmake)
 add_library(stb INTERFACE)
 target_include_directories(stb INTERFACE "${CMAKE_SOURCE_DIR}/third_party/stb")
 
+# Dear ImGui (pinned commit) + GLFW/Vulkan backends
+add_library(imgui STATIC
+  third_party/imgui/imgui.cpp
+  third_party/imgui/imgui_draw.cpp
+  third_party/imgui/imgui_tables.cpp
+  third_party/imgui/imgui_widgets.cpp
+  third_party/imgui/imgui_impl_glfw.cpp
+  third_party/imgui/imgui_impl_vulkan.cpp
+)
+target_include_directories(imgui PUBLIC "${CMAKE_SOURCE_DIR}/third_party/imgui")
+target_compile_definitions(imgui PUBLIC GLFW_INCLUDE_VULKAN)
+target_link_libraries(imgui PUBLIC glfw Vulkan::Headers VulkanLoader)
+
 # third-party headers are treated as system so their warnings stay out of /W4
-foreach(_dep Vulkan::Headers VulkanLoader ShaderCompiler glfw VulkanMemoryAllocator glm::glm spdlog::spdlog stb)
+foreach(_dep Vulkan::Headers VulkanLoader ShaderCompiler glfw VulkanMemoryAllocator glm::glm spdlog::spdlog stb imgui)
   vkengine_mark_system(${_dep})
 endforeach()
 
@@ -56,6 +69,7 @@ target_link_libraries(vkengine PRIVATE
   glm::glm
   spdlog::spdlog
   stb
+  imgui
 )
 
 vkengine_enable_warnings(vkengine)

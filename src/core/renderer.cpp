@@ -4,9 +4,15 @@
 #include "core/vk_context.hpp"
 #include "core/vk_helpers.hpp"
 
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_vulkan.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+
+constexpr const char* kPassNames[] = {"shadow", "scene", "post", "ui"};
 
 namespace vkengine {
 
@@ -25,12 +31,14 @@ bool Renderer::init(App& app) {
   createDynamicBuffers();
   createPipelines();
   createFrames();
+  initImGui();
   return true;
 }
 
 void Renderer::destroy() {
   if (!m_app) return; // already destroyed (idempotent for the destructor path)
   vkDeviceWaitIdle(m_ctx.device());
+  destroyImGui();
   destroyFrames();
   destroyPipelines();
   destroyDynamicBuffers();
@@ -39,6 +47,10 @@ void Renderer::destroy() {
   m_pool.destroy();
   destroyPresentSemaphores();
   destroyShadowMap();
+  if (m_timestampPool) {
+    vkDestroyQueryPool(m_ctx.device(), m_timestampPool, nullptr);
+    m_timestampPool = VK_NULL_HANDLE;
+  }
   m_swap.destroy(m_ctx);
   m_app = nullptr;
 }
@@ -110,6 +122,111 @@ void Renderer::destroyPresentSemaphores() {
     vkDestroySemaphore(m_ctx.device(), semaphore, nullptr);
   }
   m_presentSemaphores.clear();
+}
+
+void Renderer::initImGui() {
+  VkDevice device = m_ctx.device();
+
+  // GPU timestamp queries: 2 queries per pass, per frame in flight.
+  VkPhysicalDeviceProperties props{};
+  vkGetPhysicalDeviceProperties(m_ctx.physicalDevice(), &props);
+  m_timestampPeriod = props.limits.timestampPeriod;
+  VkQueryPoolCreateInfo queryCI{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+  queryCI.queryType = VK_QUERY_TYPE_TIMESTAMP;
+  queryCI.queryCount = kMaxPasses * 2 * kMaxFramesInFlight;
+  vkCreateQueryPool(device, &queryCI, nullptr, &m_timestampPool);
+
+  // ImGui descriptor pool (standard example sizes).
+  VkDescriptorPoolSize poolSizes[] = {
+      {VK_DESCRIPTOR_TYPE_SAMPLER, 1000},
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1000},
+      {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1000},
+      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1000},
+      {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1000},
+      {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 1000},
+      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1000},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1000},
+      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1000},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1000},
+      {VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1000},
+  };
+  VkDescriptorPoolCreateInfo poolCI{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  poolCI.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+  poolCI.maxSets = 1000 * IM_ARRAYSIZE(poolSizes);
+  poolCI.poolSizeCount = IM_ARRAYSIZE(poolSizes);
+  poolCI.pPoolSizes = poolSizes;
+  vkCreateDescriptorPool(device, &poolCI, nullptr, &m_imguiPool);
+
+  IMGUI_CHECKVERSION();
+  ImGui::CreateContext();
+  ImGui::StyleColorsDark();
+  ImGui_ImplGlfw_InitForVulkan(m_app->window(), true);
+
+  VkFormat swapFormat = m_swap.format();
+  ImGui_ImplVulkan_InitInfo info{};
+  info.ApiVersion = VK_API_VERSION_1_3;
+  info.Instance = m_ctx.instance();
+  info.PhysicalDevice = m_ctx.physicalDevice();
+  info.Device = device;
+  info.QueueFamily = m_ctx.queueFamily();
+  info.Queue = m_ctx.graphicsQueue();
+  info.DescriptorPool = m_imguiPool;
+  info.MinImageCount = kMaxFramesInFlight;
+  info.ImageCount = kMaxFramesInFlight;
+  info.PipelineInfoMain.RenderPass = VK_NULL_HANDLE;
+  info.PipelineInfoMain.Subpass = 0;
+  info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+  info.PipelineInfoMain.PipelineRenderingCreateInfo.sType =
+      VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
+  info.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+  info.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &swapFormat;
+  info.UseDynamicRendering = true;
+  ImGui_ImplVulkan_Init(&info);
+  spdlog::info("ImGui initialized (dynamic rendering, {} passes timestamped)", kMaxPasses);
+}
+
+void Renderer::destroyImGui() {
+  if (!m_imguiPool) return;
+  ImGui_ImplVulkan_Shutdown();
+  ImGui_ImplGlfw_Shutdown();
+  ImGui::DestroyContext();
+  vkDestroyDescriptorPool(m_ctx.device(), m_imguiPool, nullptr);
+  m_imguiPool = VK_NULL_HANDLE;
+}
+
+void Renderer::beginImGuiFrame() {
+  ImGui_ImplVulkan_NewFrame();
+  ImGui_ImplGlfw_NewFrame();
+  ImGui::NewFrame();
+
+  ImGui::Begin("vkengine");
+  float fps = ImGui::GetIO().Framerate;
+  ImGui::Text("FPS: %.1f  (%.3f ms/frame)", fps, 1000.0f / std::max(fps, 0.001f));
+  ImGui::Separator();
+  for (uint32_t i = 0; i < kMaxPasses; ++i) {
+    ImGui::Text("%s pass: %.3f ms", kPassNames[i], m_passTimesMs[i]);
+  }
+  ImGui::Separator();
+  ImGui::Text("Instances: %u", kInstanceCount);
+  ImGui::Text("Transient images: %zu", m_pool.size());
+  ImGui::End();
+
+  ImGui::Render();
+}
+
+void Renderer::readbackTimestamps() {
+  if (!m_timestampPool) return;
+  std::array<uint64_t, kMaxPasses * 2> timestamps{};
+  VkResult result = vkGetQueryPoolResults(
+      m_ctx.device(), m_timestampPool, m_frameIndex * kMaxPasses * 2, kMaxPasses * 2,
+      sizeof(timestamps), timestamps.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+  if (result != VK_SUCCESS) return;
+  for (uint32_t i = 0; i < kMaxPasses; ++i) {
+    uint64_t start = timestamps[i * 2];
+    uint64_t end = timestamps[i * 2 + 1];
+    m_passTimesMs[i] = (end > start) ? static_cast<float>((end - start) * m_timestampPeriod / 1e6)
+                                     : 0.0f;
+  }
 }
 
 void Renderer::createFrames() {
@@ -375,8 +492,20 @@ void Renderer::createPipelines() {
     std::abort();
   }
   VkPushConstantRange shadowPushConstant{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4)};
-  m_shadowPipeline = Pipeline::create(m_ctx, shadowVs, shadowFs, vertexLayout, {}, &shadowPushConstant,
-                                      1, {}, m_depthFormat, VK_SAMPLE_COUNT_1_BIT, 1.25f, 1.75f);
+  // Depth-only shadow shader only consumes position + model; declare only those
+  // attributes so the validation layer doesn't warn about unconsumed locations.
+  VertexLayout shadowVertexLayout;
+  shadowVertexLayout.bindings = vertexLayout.bindings;
+  shadowVertexLayout.attributes = {
+      {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)},
+      {3, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, model) + 0 * sizeof(glm::vec4)},
+      {4, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, model) + 1 * sizeof(glm::vec4)},
+      {5, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, model) + 2 * sizeof(glm::vec4)},
+      {6, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstanceData, model) + 3 * sizeof(glm::vec4)},
+  };
+  m_shadowPipeline = Pipeline::create(m_ctx, shadowVs, shadowFs, shadowVertexLayout, {},
+                                      &shadowPushConstant, 1, {}, m_depthFormat,
+                                      VK_SAMPLE_COUNT_1_BIT, 1.25f, 1.75f);
 
   std::string postVsSrc = loadShaderFile("post.vert.glsl");
   std::string postFsSrc = loadShaderFile("post.frag.glsl");
@@ -453,6 +582,9 @@ void Renderer::drawFrame() {
   VkDevice device = m_ctx.device();
   Frame& frame = m_frames[m_frameIndex];
   vkWaitForFences(device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX);
+  // The query range for this frame is first written by an earlier frame; skip the
+  // readback until every range has been used at least once.
+  if (m_frameCounter >= kMaxFramesInFlight) readbackTimestamps();
 
   VkResult result = vkAcquireNextImageKHR(device, m_swap.handle(), UINT64_MAX,
                                           frame.imageAvailable, VK_NULL_HANDLE, &m_imageIndex);
@@ -476,10 +608,12 @@ void Renderer::drawFrame() {
                  static_cast<float>(std::max(1u, m_swap.extent().height));
   updateSceneUniforms(frame, aspect, m_camera.eye());
   fillInstances(m_app->time(), static_cast<InstanceData*>(frame.instanceMapped));
+  beginImGuiFrame();
 
   ResourceHandle present =
       buildGraph(cmd, m_swap.images()[m_imageIndex], m_swap.views()[m_imageIndex],
                  m_postSets[m_frameIndex], frame.uboSet, frame.instanceBuffer, m_exposure);
+  m_graph.setTimestampPool(m_timestampPool, m_frameIndex * kMaxPasses * 2);
   m_graph.execute(cmd, present);
 
   vkEndCommandBuffer(cmd);
@@ -651,6 +785,24 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
         vkCmdPushConstants(ctx.cmd(), m_postPipeline.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(params), &params);
         vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
+        vkCmdEndRendering(ctx.cmd());
+      });
+
+  // UI pass: ImGui debug overlay composited over the post output.
+  m_graph.addPass(
+      "ui",
+      [this](ResourceBuilder& b) {
+        b.writeImage(m_presentHandle, ResourceUsage::ColorWrite);
+      },
+      [this](RecordContext& ctx) {
+        VkClearValue clearColor;
+        clearColor.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+        VkRenderingAttachmentInfo colorAtt =
+            renderingAttachment(ctx.imageView(m_presentHandle), ctx.layout(m_presentHandle),
+                                VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, clearColor);
+        VkRenderingInfo renderingInfo = renderingCI(ctx.extent(m_presentHandle), &colorAtt, 1, nullptr);
+        vkCmdBeginRendering(ctx.cmd(), &renderingInfo);
+        ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), ctx.cmd());
         vkCmdEndRendering(ctx.cmd());
       });
 

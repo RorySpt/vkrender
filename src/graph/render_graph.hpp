@@ -73,6 +73,10 @@ public:
   void clear();
   void setFrameIndex(uint32_t frameIndex) { m_frameIndex = frameIndex; }
 
+  // Optional per-pass GPU timestamps: the graph writes two VK_QUERY_TYPE_TIMESTAMP
+  // queries per pass, starting at (baseOffset + 2*passIndex), in execution order.
+  void setTimestampPool(VkQueryPool pool, uint32_t baseOffset);
+
   using DeclareFn = std::function<void(ResourceBuilder&)>;
   using RecordFn = std::function<void(RecordContext&)>;
   void addPass(std::string_view name, DeclareFn declare, RecordFn record);
@@ -124,6 +128,8 @@ private:
   std::vector<uint32_t> m_indegree;
   std::vector<uint32_t> m_order;
   uint32_t m_frameIndex = 0;
+  VkQueryPool m_timestampPool = VK_NULL_HANDLE;
+  uint32_t m_timestampBase = 0;
 
   friend class ResourceBuilder;
   friend class RecordContext;
