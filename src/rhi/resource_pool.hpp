@@ -41,6 +41,9 @@ public:
   VkImageView view(uint32_t slot) const { return m_slots[slot].view; }
   size_t size() const { return m_slots.size(); }
 
+  uint64_t hits() const { return m_hits; }
+  uint64_t misses() const { return m_misses; }
+
 private:
   struct Slot {
     ImageDesc desc;
@@ -53,6 +56,8 @@ private:
 
   Context* m_ctx = nullptr;
   std::vector<Slot> m_slots;
+  uint64_t m_hits = 0;
+  uint64_t m_misses = 0;
 };
 
 } // namespace vkengine

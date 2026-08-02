@@ -11,11 +11,23 @@ include(FetchContent)
 set(VKENGINE_DEPS_CACHE "${CMAKE_SOURCE_DIR}/third_party/downloads"
     CACHE PATH "Local tarball cache used by FetchContent")
 
-# --- vulkan-headers (KhronosGroup/Vulkan-Headers, tag vulkan-sdk-1.4.328.1) ---
-FetchContent_Declare(vulkan-headers
-  URL "file://${VKENGINE_DEPS_CACHE}/vulkan-headers.tar.gz"
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-)
+# Declares a FetchContent dependency from the local tarball cache when present
+# (this machine), otherwise falls back to the canonical GitHub archive URL
+# (normal machines / CI). This keeps the dependency set reproducible in both cases.
+macro(vkengine_declare_tarball fetch_name file_name repo tag)
+  set(_url "file://${VKENGINE_DEPS_CACHE}/${file_name}.tar.gz")
+  if(NOT EXISTS "${VKENGINE_DEPS_CACHE}/${file_name}.tar.gz")
+    set(_url "https://github.com/${repo}/archive/refs/tags/${tag}.tar.gz")
+  endif()
+  FetchContent_Declare(${fetch_name} URL "${_url}" DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+endmacro()
+
+vkengine_declare_tarball(vulkan-headers vulkan-headers KhronosGroup/Vulkan-Headers vulkan-sdk-1.4.328.1)
+vkengine_declare_tarball(glfw glfw glfw/glfw 3.4)
+vkengine_declare_tarball(VulkanMemoryAllocator VMA GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator v3.2.1)
+vkengine_declare_tarball(glm glm g-truc/glm 1.0.1)
+vkengine_declare_tarball(spdlog spdlog gabime/spdlog v1.17.0)
+
 FetchContent_MakeAvailable(vulkan-headers)
 
 # --- GLFW ---
@@ -23,35 +35,19 @@ set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(glfw
-  URL "file://${VKENGINE_DEPS_CACHE}/glfw.tar.gz"
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-)
 FetchContent_MakeAvailable(glfw)
 
 # --- Vulkan Memory Allocator (header-only, INTERFACE target VulkanMemoryAllocator) ---
-FetchContent_Declare(VulkanMemoryAllocator
-  URL "file://${VKENGINE_DEPS_CACHE}/VMA.tar.gz"
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-)
 FetchContent_MakeAvailable(VulkanMemoryAllocator)
 target_compile_definitions(VulkanMemoryAllocator INTERFACE VMA_STATIC_VULKAN_FUNCTIONS=1)
 
 # --- glm ---
-FetchContent_Declare(glm
-  URL "file://${VKENGINE_DEPS_CACHE}/glm.tar.gz"
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-)
 FetchContent_MakeAvailable(glm)
 
 # --- spdlog ---
 set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
 set(SPDLOG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(spdlog
-  URL "file://${VKENGINE_DEPS_CACHE}/spdlog.tar.gz"
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-)
 FetchContent_MakeAvailable(spdlog)
 
 # --- Vulkan loader + shader compiler ---

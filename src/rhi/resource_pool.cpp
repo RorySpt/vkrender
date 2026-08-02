@@ -32,9 +32,11 @@ uint32_t ResourcePool::acquire(const ImageDesc& desc, uint32_t frameIndex) {
     Slot& slot = m_slots[i];
     if (slot.desc == desc && (frameIndex - slot.frameLastUsed) >= kMaxFramesInFlight) {
       slot.frameLastUsed = frameIndex;
+      ++m_hits;
       return static_cast<uint32_t>(i);
     }
   }
+  ++m_misses;
   m_slots.push_back(createSlot(desc, frameIndex));
   return static_cast<uint32_t>(m_slots.size() - 1);
 }

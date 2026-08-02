@@ -8,6 +8,8 @@
 #include "backend/scene.hpp"
 
 #include <array>
+#include <filesystem>
+#include <map>
 
 namespace vkengine {
 
@@ -85,6 +87,7 @@ private:
   void destroyImGui();
   void beginImGuiFrame();
   void readbackTimestamps();
+  void checkShaderHotReload();
   ResourceHandle buildGraph(VkCommandBuffer cmd, VkImage swapImage, VkImageView swapView,
                             VkDescriptorSet postSet, VkDescriptorSet sceneUboSet,
                             VkBuffer instanceBuffer, float exposure);
@@ -149,6 +152,9 @@ private:
   VkQueryPool m_timestampPool = VK_NULL_HANDLE;
   float m_timestampPeriod = 1.0f; // ns per timestamp tick
   std::array<float, kMaxPasses> m_passTimesMs{};
+
+  // Shader hot-reload bookkeeping (filename -> last modification time).
+  std::map<std::string, std::filesystem::file_time_type> m_shaderMtimes;
 };
 
 } // namespace vkengine

@@ -11,8 +11,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
 
 constexpr const char* kPassNames[] = {"shadow", "scene", "post", "ui"};
+
+constexpr const char* kShaderFiles[] = {"scene.vert.glsl", "scene.frag.glsl", "shadow.vert.glsl",
+                                        "shadow.frag.glsl", "post.vert.glsl", "post.frag.glsl"};
 
 namespace vkengine {
 
@@ -208,7 +212,12 @@ void Renderer::beginImGuiFrame() {
   }
   ImGui::Separator();
   ImGui::Text("Instances: %u", kInstanceCount);
-  ImGui::Text("Transient images: %zu", m_pool.size());
+  uint64_t hits = m_pool.hits();
+  uint64_t misses = m_pool.misses();
+  float hitRate = (hits + misses) > 0 ? 100.0f * static_cast<float>(hits) /
+                                            static_cast<float>(hits + misses)
+                                      : 0.0f;
+  ImGui::Text("Transient images: %zu (hit %.1f%%)", m_pool.size(), hitRate);
   ImGui::End();
 
   ImGui::Render();
@@ -452,7 +461,36 @@ void Renderer::destroyDescriptors() {
   }
 }
 
+void Renderer::checkShaderHotReload() {
+  bool changed = false;
+  for (const char* name : kShaderFiles) {
+    std::error_code ec;
+    auto mtime =
+        std::filesystem::last_write_time(std::filesystem::path(VKENGINE_SHADER_DIR) / name, ec);
+    if (ec) continue;
+    auto& last = m_shaderMtimes[name];
+    if (last != mtime) {
+      last = mtime;
+      changed = true;
+    }
+  }
+  if (changed) {
+    spdlog::info("Shader change detected, rebuilding pipelines");
+    vkDeviceWaitIdle(m_ctx.device());
+    destroyPipelines();
+    createPipelines();
+    spdlog::info("Pipelines rebuilt");
+  }
+}
+
 void Renderer::createPipelines() {
+  // Record current shader mtimes so the first hot-reload check is a no-op.
+  for (const char* name : kShaderFiles) {
+    std::error_code ec;
+    auto mtime =
+        std::filesystem::last_write_time(std::filesystem::path(VKENGINE_SHADER_DIR) / name, ec);
+    if (!ec) m_shaderMtimes[name] = mtime;
+  }
   std::string vsSrc = loadShaderFile("scene.vert.glsl");
   std::string fsSrc = loadShaderFile("scene.frag.glsl");
   auto vs = compileGlsl(vsSrc, VK_SHADER_STAGE_VERTEX_BIT, "scene.vert.glsl");
@@ -579,6 +617,7 @@ void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& 
 }
 
 void Renderer::drawFrame() {
+  checkShaderHotReload();
   VkDevice device = m_ctx.device();
   Frame& frame = m_frames[m_frameIndex];
   vkWaitForFences(device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX);
