@@ -1,0 +1,11 @@
+# Build output
+/build/
+/cmake-build-debug/
+
+# Downloaded dependency tarballs (recreate with scripts/download_deps.sh)
+/third_party/downloads/
+
+# Local tool configuration
+/.claude/settings.local.json
+/.idea/
+*.user

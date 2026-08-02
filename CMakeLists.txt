@@ -1,0 +1,61 @@
+cmake_minimum_required(VERSION 3.28)
+project(vkengine VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# clang-cl / MSVC: link the DLL C runtime (/MD, /MDd in debug) so all statically
+# linked dependencies (shaderc_combined.lib) agree on one CRT.
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+endif()
+
+include(cmake/compiler_warnings.cmake)
+include(cmake/deps.cmake)
+
+# vendored single-header libraries
+add_library(stb INTERFACE)
+target_include_directories(stb INTERFACE "${CMAKE_SOURCE_DIR}/third_party/stb")
+
+# third-party headers are treated as system so their warnings stay out of /W4
+foreach(_dep Vulkan::Headers VulkanLoader ShaderCompiler glfw VulkanMemoryAllocator glm::glm spdlog::spdlog stb)
+  vkengine_mark_system(${_dep})
+endforeach()
+
+add_executable(vkengine
+  src/main.cpp
+  src/core/app.cpp
+  src/core/vk_context.cpp
+  src/core/swapchain.cpp
+  src/core/renderer.cpp
+  src/rhi/resource_pool.cpp
+  src/graph/render_graph.cpp
+  src/backend/pipeline.cpp
+  src/backend/scene.cpp
+  src/backend/vma.cpp
+)
+
+# src/ as an include root so headers are referenced as core/..., graph/...
+target_include_directories(vkengine PRIVATE "${CMAKE_SOURCE_DIR}/src")
+# The fetched vulkan-headers must win over anything the SDK or GLFW pulls in,
+# so their include dir is forced to the front of the search path.
+target_include_directories(vkengine BEFORE PRIVATE "${vulkan-headers_SOURCE_DIR}/include")
+
+target_compile_definitions(vkengine PRIVATE
+  VKENGINE_SHADER_DIR="${CMAKE_SOURCE_DIR}/src/shaders"
+  GLFW_INCLUDE_VULKAN
+)
+
+target_link_libraries(vkengine PRIVATE
+  Vulkan::Headers
+  VulkanLoader
+  ShaderCompiler
+  glfw
+  VulkanMemoryAllocator
+  glm::glm
+  spdlog::spdlog
+  stb
+)
+
+vkengine_enable_warnings(vkengine)

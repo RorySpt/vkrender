@@ -1,0 +1,35 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 28, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "windows-clang-cl",
+      "displayName": "Windows clang-cl (MSVC ABI)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/windows-clang-cl",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl"
+      },
+      "environment": {
+        "PATH": "$penv{PATH};C:/Program Files/LLVM/bin"
+      }
+    },
+    {
+      "name": "linux-clang",
+      "displayName": "Linux clang + glibc",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-clang",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows-clang-cl", "configurePreset": "windows-clang-cl" },
+    { "name": "linux-clang", "configurePreset": "linux-clang" }
+  ]
+}

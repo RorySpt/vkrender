@@ -1,0 +1,134 @@
+#include "backend/pipeline.hpp"
+
+#include "core/log.hpp"
+#include "core/vk_context.hpp"
+#include "core/vk_helpers.hpp"
+
+#include <shaderc/shaderc.hpp>
+
+#include <filesystem>
+#include <fstream>
+
+namespace vkengine {
+
+std::vector<uint32_t> compileGlsl(const std::string& source, VkShaderStageFlagBits stage,
+                                  const char* filename) {
+  shaderc::Compiler compiler;
+  shaderc::CompileOptions options;
+  options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
+  options.SetTargetSpirv(shaderc_spirv_version_1_6);
+  options.SetOptimizationLevel(shaderc_optimization_level_performance);
+
+  shaderc_shader_kind kind = shaderc_vertex_shader;
+  if (stage == VK_SHADER_STAGE_VERTEX_BIT) kind = shaderc_vertex_shader;
+  else if (stage == VK_SHADER_STAGE_FRAGMENT_BIT) kind = shaderc_fragment_shader;
+  else if (stage == VK_SHADER_STAGE_COMPUTE_BIT) kind = shaderc_compute_shader;
+
+  shaderc::SpvCompilationResult result =
+      compiler.CompileGlslToSpv(source.data(), source.size(), kind, filename, options);
+  if (result.GetCompilationStatus() != shaderc_compilation_status_success) {
+    spdlog::error("shaderc failed to compile {}: {}", filename, result.GetErrorMessage());
+    return {};
+  }
+  return {result.cbegin(), result.cend()};
+}
+
+std::string loadShaderFile(const char* filename) {
+  std::filesystem::path path = VKENGINE_SHADER_DIR;
+  path /= filename;
+  std::ifstream file(path, std::ios::binary);
+  if (!file) {
+    spdlog::error("shader file not found: {}", path.string());
+    return {};
+  }
+  return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+}
+
+Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs,
+                          const std::vector<uint32_t>& fs, const VertexLayout& vertexLayout,
+                          const std::vector<VkDescriptorSetLayout>& setLayouts,
+                          const VkPushConstantRange* pushConstants, uint32_t pcCount,
+                          VkFormat colorFormat, VkFormat depthFormat, VkSampleCountFlagBits samples) {
+  VkDevice device = ctx.device();
+  Pipeline result;
+
+  auto createModule = [&](const std::vector<uint32_t>& spirv) {
+    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    ci.codeSize = spirv.size() * sizeof(uint32_t);
+    ci.pCode = spirv.data();
+    VkShaderModule module = VK_NULL_HANDLE;
+    vkCreateShaderModule(device, &ci, nullptr, &module);
+    return module;
+  };
+
+  VkShaderModule vsModule = createModule(vs);
+  VkShaderModule fsModule = createModule(fs);
+
+  VkPipelineShaderStageCreateInfo stages[2] = {
+      shaderStageCI(VK_SHADER_STAGE_VERTEX_BIT, vsModule),
+      shaderStageCI(VK_SHADER_STAGE_FRAGMENT_BIT, fsModule)};
+
+  VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+  vertexInput.vertexBindingDescriptionCount = static_cast<uint32_t>(vertexLayout.bindings.size());
+  vertexInput.pVertexBindingDescriptions = vertexLayout.bindings.data();
+  vertexInput.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertexLayout.attributes.size());
+  vertexInput.pVertexAttributeDescriptions = vertexLayout.attributes.data();
+
+  VkPipelineInputAssemblyStateCreateInfo inputAssembly = inputAssemblyCI();
+  VkPipelineViewportStateCreateInfo viewportState = viewportStateCI();
+  VkPipelineRasterizationStateCreateInfo rasterization = rasterCI(VK_CULL_MODE_NONE);
+  VkPipelineMultisampleStateCreateInfo multisample = multisampleCI(samples);
+  VkPipelineDepthStencilStateCreateInfo depthStencil = depthStencilCI(depthFormat != VK_FORMAT_UNDEFINED);
+  VkPipelineColorBlendAttachmentState blendAttachment = colorBlendAttachmentCI();
+  VkPipelineColorBlendStateCreateInfo colorBlend = colorBlendCI(blendAttachment);
+  VkPipelineDynamicStateCreateInfo dynamicState = dynamicStateCI();
+
+  VkPipelineLayoutCreateInfo layoutCI =
+      pipelineLayoutCI(setLayouts.data(), static_cast<uint32_t>(setLayouts.size()),
+                       pushConstants, pcCount);
+  vkCreatePipelineLayout(device, &layoutCI, nullptr, &result.m_layout);
+
+  VkFormat colorFormats[1] = {colorFormat};
+  VkPipelineRenderingCreateInfo renderingInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+  renderingInfo.colorAttachmentCount = 1;
+  renderingInfo.pColorAttachmentFormats = colorFormats;
+  renderingInfo.depthAttachmentFormat = depthFormat;
+  renderingInfo.stencilAttachmentFormat = VK_FORMAT_UNDEFINED;
+
+  VkGraphicsPipelineCreateInfo pipelineCI{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+  pipelineCI.pNext = &renderingInfo;
+  pipelineCI.stageCount = 2;
+  pipelineCI.pStages = stages;
+  pipelineCI.pVertexInputState = &vertexInput;
+  pipelineCI.pInputAssemblyState = &inputAssembly;
+  pipelineCI.pViewportState = &viewportState;
+  pipelineCI.pRasterizationState = &rasterization;
+  pipelineCI.pMultisampleState = &multisample;
+  pipelineCI.pDepthStencilState = &depthStencil;
+  pipelineCI.pColorBlendState = &colorBlend;
+  pipelineCI.pDynamicState = &dynamicState;
+  pipelineCI.layout = result.m_layout;
+
+  VkResult vkResult = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineCI, nullptr,
+                                                &result.m_pipeline);
+  if (vkResult != VK_SUCCESS) {
+    spdlog::critical("vkCreateGraphicsPipelines failed: {}", static_cast<int>(vkResult));
+  }
+
+  vkDestroyShaderModule(device, fsModule, nullptr);
+  vkDestroyShaderModule(device, vsModule, nullptr);
+  return result;
+}
+
+void Pipeline::destroy(VkDevice device) {
+  if (m_pipeline) {
+    vkDestroyPipeline(device, m_pipeline, nullptr);
+    m_pipeline = VK_NULL_HANDLE;
+  }
+  if (m_layout) {
+    vkDestroyPipelineLayout(device, m_layout, nullptr);
+    m_layout = VK_NULL_HANDLE;
+  }
+}
+
+} // namespace vkengine
