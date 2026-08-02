@@ -29,8 +29,9 @@ public:
                          const std::vector<uint32_t>& fs, const VertexLayout& vertexLayout,
                          const std::vector<VkDescriptorSetLayout>& setLayouts,
                          const VkPushConstantRange* pushConstants, uint32_t pcCount,
-                         VkFormat colorFormat, VkFormat depthFormat,
-                         VkSampleCountFlagBits samples);
+                         const std::vector<VkFormat>& colorFormats, VkFormat depthFormat,
+                         VkSampleCountFlagBits samples, float depthBiasConstant = 0.0f,
+                         float depthBiasSlope = 0.0f);
 
   void destroy(VkDevice device);
   bool valid() const { return m_pipeline != VK_NULL_HANDLE; }

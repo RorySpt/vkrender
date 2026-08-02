@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstddef>
 #include <cstring>
 
 namespace vkengine {
@@ -41,12 +40,11 @@ glm::mat4 Camera::proj(float aspect) const {
 }
 
 // ---------------------------------------------------------------------------
-// Buffer / geometry helpers
+// Geometry
 // ---------------------------------------------------------------------------
 
 namespace {
 
-// Creates a device-local buffer and fills it from a host-visible staging buffer.
 VkBuffer createDeviceBuffer(Context& ctx, VkDeviceSize size, VkBufferUsageFlags usage,
                             const void* data, VmaAllocation& outAllocation) {
   VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -114,6 +112,46 @@ constexpr std::array<uint16_t, 36> kCubeIndices = {{
     20, 22, 21, 20, 23, 22, // -Y
 }};
 
+// Deterministic 2D hash for the noise texture.
+float hash2D(uint32_t x, uint32_t y) {
+  uint32_t n = x * 374761393u + y * 668265263u;
+  n = (n ^ (n >> 13)) * 1274126177u;
+  return static_cast<float>(n & 0xFFFFFFu) / 16777216.0f;
+}
+
+// Builds a single mip level of an 8-bit RGBA texture.
+std::vector<uint8_t> makeTexture(uint32_t dim, int kind) {
+  std::vector<uint8_t> pixels(dim * dim * 4);
+  for (uint32_t y = 0; y < dim; ++y) {
+    for (uint32_t x = 0; x < dim; ++x) {
+      glm::vec3 c{0.0f};
+      if (kind == 0) { // checkerboard
+        bool checker = ((x / 32) + (y / 32)) % 2 == 0;
+        c = checker ? glm::vec3(0.85f, 0.55f, 0.30f) : glm::vec3(0.20f, 0.30f, 0.70f);
+        if (x % 32 == 0 || y % 32 == 0) c = glm::mix(c, glm::vec3(0.05f), 0.6f);
+      } else if (kind == 1) { // vertical stripes
+        bool stripe = (x / 24) % 2 == 0;
+        c = stripe ? glm::vec3(0.15f, 0.75f, 0.65f) : glm::vec3(0.55f, 0.20f, 0.70f);
+        if (x % 24 == 0) c = glm::mix(c, glm::vec3(0.05f), 0.5f);
+      } else if (kind == 2) { // concentric rings
+        float r = std::hypot(static_cast<float>(x) - dim * 0.5f,
+                             static_cast<float>(y) - dim * 0.5f);
+        bool ring = (static_cast<int>(r / 18.0f)) % 2 == 0;
+        c = ring ? glm::vec3(0.80f, 0.25f, 0.20f) : glm::vec3(0.90f, 0.75f, 0.20f);
+      } else { // value noise
+        float n = hash2D(x / 8, y / 8) * 0.5f + 0.5f;
+        c = glm::vec3(n * 0.5f, n * 0.7f, n);
+      }
+      size_t i = (size_t(y) * dim + x) * 4;
+      pixels[i + 0] = static_cast<uint8_t>(glm::clamp(c.r, 0.0f, 1.0f) * 255.0f);
+      pixels[i + 1] = static_cast<uint8_t>(glm::clamp(c.g, 0.0f, 1.0f) * 255.0f);
+      pixels[i + 2] = static_cast<uint8_t>(glm::clamp(c.b, 0.0f, 1.0f) * 255.0f);
+      pixels[i + 3] = 255;
+    }
+  }
+  return pixels;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -121,33 +159,16 @@ constexpr std::array<uint16_t, 36> kCubeIndices = {{
 // ---------------------------------------------------------------------------
 
 bool Scene::init(Context& ctx) {
-  return createGeometry(ctx) && createTexture(ctx) && createDescriptors(ctx);
+  return createGeometry(ctx) && createTextures(ctx);
 }
 
 void Scene::destroy(Context& ctx) {
   VkDevice device = ctx.device();
-  if (m_pool) {
-    vkDestroyDescriptorPool(device, m_pool, nullptr); // frees m_set
-    m_pool = VK_NULL_HANDLE;
-    m_set = VK_NULL_HANDLE;
+  for (SceneTexture& t : m_textures) {
+    vkDestroySampler(device, t.sampler, nullptr);
+    vkDestroyImageView(device, t.view, nullptr);
   }
-  if (m_setLayout) {
-    vkDestroyDescriptorSetLayout(device, m_setLayout, nullptr);
-    m_setLayout = VK_NULL_HANDLE;
-  }
-  if (m_sampler) {
-    vkDestroySampler(device, m_sampler, nullptr);
-    m_sampler = VK_NULL_HANDLE;
-  }
-  if (m_textureView) {
-    vkDestroyImageView(device, m_textureView, nullptr);
-    m_textureView = VK_NULL_HANDLE;
-  }
-  if (m_textureImage) {
-    vkDestroyImage(device, m_textureImage, nullptr);
-    vmaFreeMemory(ctx.allocator(), m_textureAlloc);
-    m_textureImage = VK_NULL_HANDLE;
-  }
+  m_textures.clear();
   destroyBuffers(ctx);
 }
 
@@ -175,31 +196,29 @@ void Scene::destroyBuffers(Context& ctx) {
   }
 }
 
-bool Scene::createTexture(Context& ctx) {
+bool Scene::createTextures(Context& ctx) {
   constexpr uint32_t dim = 256;
-  std::vector<uint8_t> pixels(dim * dim * 4);
-  for (uint32_t y = 0; y < dim; ++y) {
-    for (uint32_t x = 0; x < dim; ++x) {
-      bool checker = ((x / 32) + (y / 32)) % 2 == 0;
-      glm::vec3 c = checker ? glm::vec3(0.85f, 0.55f, 0.30f) : glm::vec3(0.20f, 0.30f, 0.70f);
-      // thin grid lines to make the rotation obvious
-      if (x % 32 == 0 || y % 32 == 0) c = glm::mix(c, glm::vec3(0.05f), 0.6f);
-      size_t i = (size_t(y) * dim + x) * 4;
-      pixels[i + 0] = static_cast<uint8_t>(c.r * 255.0f);
-      pixels[i + 1] = static_cast<uint8_t>(c.g * 255.0f);
-      pixels[i + 2] = static_cast<uint8_t>(c.b * 255.0f);
-      pixels[i + 3] = 255;
-    }
+  m_textures.resize(4);
+  for (size_t i = 0; i < m_textures.size(); ++i) {
+    std::vector<uint8_t> pixels = makeTexture(dim, static_cast<int>(i));
+    if (!createTextureImage(ctx, pixels.data(), {dim, dim}, m_textures[i])) return false;
   }
+  spdlog::info("{} procedural textures created", m_textures.size());
+  return true;
+}
 
-  VkDeviceSize size = pixels.size();
+bool Scene::createTextureImage(Context& ctx, const uint8_t* pixels, VkExtent2D dims,
+                               SceneTexture& out) {
+  const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+  const VkDeviceSize size = static_cast<VkDeviceSize>(dims.width) * dims.height * 4;
+
   VkImageCreateInfo imageInfo =
-      imageCI(VK_FORMAT_R8G8B8A8_UNORM, {dim, dim},
-              VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+      imageCI(format, dims, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+  VkImage image = VK_NULL_HANDLE;
+  VmaAllocation imageAlloc = VK_NULL_HANDLE;
   VmaAllocationCreateInfo imageAllocInfo{};
   imageAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-  vmaCreateImage(ctx.allocator(), &imageInfo, &imageAllocInfo, &m_textureImage, &m_textureAlloc,
-                 nullptr);
+  vmaCreateImage(ctx.allocator(), &imageInfo, &imageAllocInfo, &image, &imageAlloc, nullptr);
 
   VkBufferCreateInfo stagingInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
   stagingInfo.size = size;
@@ -213,7 +232,7 @@ bool Scene::createTexture(Context& ctx) {
 
   void* mapped = nullptr;
   vmaMapMemory(ctx.allocator(), stagingAlloc, &mapped);
-  std::memcpy(mapped, pixels.data(), size);
+  std::memcpy(mapped, pixels, size);
   vmaUnmapMemory(ctx.allocator(), stagingAlloc);
 
   ctx.immediateSubmit([&](VkCommandBuffer cmd) {
@@ -224,7 +243,7 @@ bool Scene::createTexture(Context& ctx) {
     toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toTransfer.image = m_textureImage;
+    toTransfer.image = image;
     toTransfer.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkDependencyInfo dep1{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     dep1.imageMemoryBarrierCount = 1;
@@ -233,9 +252,8 @@ bool Scene::createTexture(Context& ctx) {
 
     VkBufferImageCopy region{};
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageExtent = {dim, dim, 1};
-    vkCmdCopyBufferToImage(cmd, staging, m_textureImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                           &region);
+    region.imageExtent = {dims.width, dims.height, 1};
+    vkCmdCopyBufferToImage(cmd, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
     VkImageMemoryBarrier2 toShaderRead{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     toShaderRead.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
@@ -246,7 +264,7 @@ bool Scene::createTexture(Context& ctx) {
     toShaderRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     toShaderRead.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     toShaderRead.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toShaderRead.image = m_textureImage;
+    toShaderRead.image = image;
     toShaderRead.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkDependencyInfo dep2{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     dep2.imageMemoryBarrierCount = 1;
@@ -256,44 +274,12 @@ bool Scene::createTexture(Context& ctx) {
 
   vmaDestroyBuffer(ctx.allocator(), staging, stagingAlloc);
 
-  VkImageViewCreateInfo viewInfo =
-      imageViewCI(m_textureImage, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
-  vkCreateImageView(ctx.device(), &viewInfo, nullptr, &m_textureView);
-
+  VkImageViewCreateInfo viewInfo = imageViewCI(image, format, VK_IMAGE_ASPECT_COLOR_BIT);
+  vkCreateImageView(ctx.device(), &viewInfo, nullptr, &out.view);
   VkSamplerCreateInfo samplerInfo = samplerCI(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, 0.25f);
-  vkCreateSampler(ctx.device(), &samplerInfo, nullptr, &m_sampler);
-  return true;
-}
-
-bool Scene::createDescriptors(Context& ctx) {
-  VkDescriptorSetLayoutBinding binding =
-      descSetLayoutBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
-  VkDescriptorSetLayoutCreateInfo layoutCI{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  layoutCI.bindingCount = 1;
-  layoutCI.pBindings = &binding;
-  vkCreateDescriptorSetLayout(ctx.device(), &layoutCI, nullptr, &m_setLayout);
-
-  VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
-  VkDescriptorPoolCreateInfo poolCI{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-  poolCI.maxSets = 1;
-  poolCI.poolSizeCount = 1;
-  poolCI.pPoolSizes = &poolSize;
-  vkCreateDescriptorPool(ctx.device(), &poolCI, nullptr, &m_pool);
-
-  VkDescriptorSetAllocateInfo allocInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-  allocInfo.descriptorPool = m_pool;
-  allocInfo.descriptorSetCount = 1;
-  allocInfo.pSetLayouts = &m_setLayout;
-  vkAllocateDescriptorSets(ctx.device(), &allocInfo, &m_set);
-
-  VkDescriptorImageInfo imageInfo{m_sampler, m_textureView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  write.dstSet = m_set;
-  write.dstBinding = 0;
-  write.descriptorCount = 1;
-  write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  write.pImageInfo = &imageInfo;
-  vkUpdateDescriptorSets(ctx.device(), 1, &write, 0, nullptr);
+  vkCreateSampler(ctx.device(), &samplerInfo, nullptr, &out.sampler);
+  vkDestroyImage(ctx.device(), image, nullptr);
+  vmaFreeMemory(ctx.allocator(), imageAlloc);
   return true;
 }
 

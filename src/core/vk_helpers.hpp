@@ -176,11 +176,12 @@ inline VkPipelineLayoutCreateInfo pipelineLayoutCI(const VkDescriptorSetLayout* 
 }
 
 inline VkDescriptorSetLayoutBinding descSetLayoutBinding(uint32_t binding, VkDescriptorType type,
-                                                         VkShaderStageFlags stage) {
+                                                         VkShaderStageFlags stage,
+                                                         uint32_t descriptorCount = 1) {
   VkDescriptorSetLayoutBinding b{};
   b.binding = binding;
   b.descriptorType = type;
-  b.descriptorCount = 1;
+  b.descriptorCount = descriptorCount;
   b.stageFlags = stage;
   return b;
 }

@@ -2,6 +2,8 @@
 
 #include "core/vk_types.hpp"
 
+#include <vector>
+
 namespace vkengine {
 
 class Context;
@@ -29,9 +31,9 @@ private:
   glm::vec3 m_target{0.0f, 0.0f, 0.0f};
 };
 
-// A textured cube plus its descriptor set ({ texture } in set 0), uploaded to
-// device-local memory. The texture is a procedurally generated checkerboard so
-// the demo needs no on-disk assets.
+// Unit cube geometry plus a set of procedural textures. The textures are exposed
+// as views/samplers for the renderer's bindless descriptor array; the scene no
+// longer owns any descriptor sets.
 class Scene {
 public:
   bool init(Context& ctx);
@@ -40,14 +42,21 @@ public:
   VkBuffer vertexBuffer() const { return m_vertexBuffer; }
   VkBuffer indexBuffer() const { return m_indexBuffer; }
   uint32_t indexCount() const { return m_indexCount; }
-  VkSampler sampler() const { return m_sampler; }
-  VkDescriptorSetLayout setLayout() const { return m_setLayout; }
-  VkDescriptorSet set() const { return m_set; }
+
+  size_t textureCount() const { return m_textures.size(); }
+  VkImageView textureView(size_t i) const { return m_textures[i].view; }
+  VkSampler textureSampler(size_t i) const { return m_textures[i].sampler; }
 
 private:
+  struct SceneTexture {
+    VkImageView view = VK_NULL_HANDLE;
+    VkSampler sampler = VK_NULL_HANDLE;
+  };
+
   bool createGeometry(Context& ctx);
-  bool createTexture(Context& ctx);
-  bool createDescriptors(Context& ctx);
+  bool createTextures(Context& ctx);
+  bool createTextureImage(Context& ctx, const uint8_t* pixels, VkExtent2D dims,
+                          SceneTexture& out);
   void destroyBuffers(Context& ctx);
 
   VkBuffer m_vertexBuffer = VK_NULL_HANDLE;
@@ -56,14 +65,7 @@ private:
   VmaAllocation m_indexAlloc = VK_NULL_HANDLE;
   uint32_t m_indexCount = 0;
 
-  VkImage m_textureImage = VK_NULL_HANDLE;
-  VmaAllocation m_textureAlloc = VK_NULL_HANDLE;
-  VkImageView m_textureView = VK_NULL_HANDLE;
-  VkSampler m_sampler = VK_NULL_HANDLE;
-
-  VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE;
-  VkDescriptorPool m_pool = VK_NULL_HANDLE;
-  VkDescriptorSet m_set = VK_NULL_HANDLE;
+  std::vector<SceneTexture> m_textures;
 };
 
 } // namespace vkengine

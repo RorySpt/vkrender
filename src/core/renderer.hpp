@@ -30,6 +30,7 @@ public:
 private:
   struct SceneUBO {
     glm::mat4 viewProj;
+    glm::mat4 lightVP;
     glm::vec4 cameraPos;
     glm::vec4 lightDir; // direction toward the directional light (normalized)
     glm::vec4 lightColor;
@@ -39,11 +40,14 @@ private:
   struct InstanceData {
     glm::mat4 model;
     glm::vec4 color;
+    glm::vec4 params; // x = texture index, y = metallic, z = roughness
   };
 
   static constexpr int kGridSize = 10;
   static constexpr uint32_t kInstanceCount =
       static_cast<uint32_t>(kGridSize) * static_cast<uint32_t>(kGridSize);
+  static constexpr uint32_t kBindlessTextureCount = 8;
+  static constexpr uint32_t kShadowMapSize = 2048;
 
   struct Frame {
     VkCommandPool cmdPool = VK_NULL_HANDLE;
@@ -74,6 +78,8 @@ private:
   void updateCamera(const App::Input& input);
   void fillInstances(float time, InstanceData* out);
   void updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& eye);
+  void createShadowMap();
+  void destroyShadowMap();
   ResourceHandle buildGraph(VkCommandBuffer cmd, VkImage swapImage, VkImageView swapView,
                             VkDescriptorSet postSet, VkDescriptorSet sceneUboSet,
                             VkBuffer instanceBuffer, float exposure);
@@ -85,14 +91,17 @@ private:
   RenderGraph m_graph;
   Scene m_scene;
   Pipeline m_scenePipeline;
+  Pipeline m_shadowPipeline;
   Pipeline m_postPipeline;
   Camera m_camera;
+  glm::mat4 m_lightVP = glm::mat4(1.0f);
 
   // Graph resource handles: members (not stack locals) because the graph's
   // declare/record lambdas run inside execute(), after buildGraph() returns.
   ResourceHandle m_colorHandle = kInvalidHandle;
   ResourceHandle m_resolveHandle = kInvalidHandle;
   ResourceHandle m_depthHandle = kInvalidHandle;
+  ResourceHandle m_shadowHandle = kInvalidHandle;
   ResourceHandle m_presentHandle = kInvalidHandle;
 
   std::array<Frame, kMaxFramesInFlight> m_frames;
@@ -111,6 +120,17 @@ private:
   // Per-frame scene UBO (camera, lights) in descriptor set 1.
   VkDescriptorSetLayout m_sceneUboLayout = VK_NULL_HANDLE;
   VkDescriptorPool m_sceneUboPool = VK_NULL_HANDLE;
+
+  // Bindless scene set 0: texture array (PARTIALLY_BOUND) + shadow map sampler.
+  VkDescriptorSetLayout m_sceneSetLayout = VK_NULL_HANDLE;
+  VkDescriptorPool m_sceneSetPool = VK_NULL_HANDLE;
+  VkDescriptorSet m_sceneSet = VK_NULL_HANDLE;
+
+  // Persistent 2D shadow map (depth only) + shadow comparison sampler.
+  VkImage m_shadowImage = VK_NULL_HANDLE;
+  VmaAllocation m_shadowAlloc = VK_NULL_HANDLE;
+  VkImageView m_shadowView = VK_NULL_HANDLE;
+  VkSampler m_shadowSampler = VK_NULL_HANDLE;
 
   VkFormat m_colorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
   VkFormat m_depthFormat = VK_FORMAT_D32_SFLOAT;

@@ -10,6 +10,7 @@ enum class ResourceUsage {
   ColorWrite,   // color attachment (write)
   DepthWrite,   // depth attachment (write)
   ShaderRead,   // sampled in a shader (read)
+  DepthRead,    // depth image sampled as a shadow map (read)
   TransferWrite // vkCmdCopy* destination (write)
 };
 
@@ -42,6 +43,12 @@ inline UsageSpec usageSpec(ResourceUsage usage) {
     case ResourceUsage::ShaderRead:
       s.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
       s.stage = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT;
+      s.access = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+      s.isWrite = false;
+      break;
+    case ResourceUsage::DepthRead:
+      s.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+      s.stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
       s.access = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
       s.isWrite = false;
       break;

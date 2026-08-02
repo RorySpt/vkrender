@@ -48,7 +48,9 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs,
                           const std::vector<uint32_t>& fs, const VertexLayout& vertexLayout,
                           const std::vector<VkDescriptorSetLayout>& setLayouts,
                           const VkPushConstantRange* pushConstants, uint32_t pcCount,
-                          VkFormat colorFormat, VkFormat depthFormat, VkSampleCountFlagBits samples) {
+                          const std::vector<VkFormat>& colorFormats, VkFormat depthFormat,
+                          VkSampleCountFlagBits samples, float depthBiasConstant,
+                          float depthBiasSlope) {
   VkDevice device = ctx.device();
   Pipeline result;
 
@@ -77,10 +79,21 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs,
   VkPipelineInputAssemblyStateCreateInfo inputAssembly = inputAssemblyCI();
   VkPipelineViewportStateCreateInfo viewportState = viewportStateCI();
   VkPipelineRasterizationStateCreateInfo rasterization = rasterCI(VK_CULL_MODE_NONE);
+  rasterization.depthBiasEnable =
+      (depthBiasConstant != 0.0f || depthBiasSlope != 0.0f) ? VK_TRUE : VK_FALSE;
+  rasterization.depthBiasConstantFactor = depthBiasConstant;
+  rasterization.depthBiasSlopeFactor = depthBiasSlope;
   VkPipelineMultisampleStateCreateInfo multisample = multisampleCI(samples);
   VkPipelineDepthStencilStateCreateInfo depthStencil = depthStencilCI(depthFormat != VK_FORMAT_UNDEFINED);
-  VkPipelineColorBlendAttachmentState blendAttachment = colorBlendAttachmentCI();
-  VkPipelineColorBlendStateCreateInfo colorBlend = colorBlendCI(blendAttachment);
+  VkPipelineColorBlendAttachmentState blendAttachment;
+  VkPipelineColorBlendStateCreateInfo colorBlend;
+  if (colorFormats.empty()) {
+    colorBlend = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    colorBlend.attachmentCount = 0;
+  } else {
+    blendAttachment = colorBlendAttachmentCI();
+    colorBlend = colorBlendCI(blendAttachment);
+  }
   VkPipelineDynamicStateCreateInfo dynamicState = dynamicStateCI();
 
   VkPipelineLayoutCreateInfo layoutCI =
@@ -88,10 +101,9 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs,
                        pushConstants, pcCount);
   vkCreatePipelineLayout(device, &layoutCI, nullptr, &result.m_layout);
 
-  VkFormat colorFormats[1] = {colorFormat};
   VkPipelineRenderingCreateInfo renderingInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-  renderingInfo.colorAttachmentCount = 1;
-  renderingInfo.pColorAttachmentFormats = colorFormats;
+  renderingInfo.colorAttachmentCount = static_cast<uint32_t>(colorFormats.size());
+  renderingInfo.pColorAttachmentFormats = colorFormats.data();
   renderingInfo.depthAttachmentFormat = depthFormat;
   renderingInfo.stencilAttachmentFormat = VK_FORMAT_UNDEFINED;
 

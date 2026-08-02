@@ -1,25 +1,87 @@
 #version 450
+#extension GL_EXT_nonuniform_qualifier : require
 
 layout(location = 0) in vec2 inUv;
 layout(location = 1) in vec3 inWorldPos;
 layout(location = 2) in vec3 inWorldNormal;
 layout(location = 3) in vec4 inColor;
+layout(location = 4) in flat uint inTexIndex;
+layout(location = 5) in vec2 inMaterial; // metallic, roughness
 layout(location = 0) out vec4 outColor;
 
-layout(set = 0, binding = 0) uniform sampler2D uTexture;
+// Bindless texture array (set 0) + shadow map.
+layout(set = 0, binding = 0) uniform sampler2D uTextures[8];
+layout(set = 0, binding = 1) uniform sampler2DShadow uShadowMap;
+
 layout(set = 1, binding = 0) uniform SceneUBO {
     mat4 viewProj;
+    mat4 lightVP;
     vec4 cameraPos;
     vec4 lightDir;   // normalized direction toward the directional light
     vec4 lightColor;
     vec4 ambient;
 } ubo;
 
+const float PI = 3.14159265359;
+
+vec3 fresnelSchlick(float cosTheta, vec3 F0) {
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+float distributionGGX(vec3 N, vec3 H, float roughness) {
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float NdotH = max(dot(N, H), 0.0);
+    float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    return a2 / (PI * denom * denom);
+}
+
+float geometrySchlickGGX(float NdotV, float roughness) {
+    float r = roughness + 1.0;
+    float k = (r * r) / 8.0;
+    return NdotV / (NdotV * (1.0 - k) + k);
+}
+
+float geometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
+    return geometrySchlickGGX(max(dot(N, V), 0.0), roughness) *
+           geometrySchlickGGX(max(dot(N, L), 0.0), roughness);
+}
+
+float computeShadow(vec3 worldPos) {
+    vec4 lightPos = ubo.lightVP * vec4(worldPos, 1.0);
+    vec3 ndc = lightPos.xyz / lightPos.w;
+    vec3 uvz = ndc * 0.5 + 0.5;
+    if (uvz.x < 0.0 || uvz.x > 1.0 || uvz.y < 0.0 || uvz.y > 1.0 || uvz.z < 0.0 || uvz.z > 1.0) {
+        return 1.0; // outside the shadow volume -> fully lit
+    }
+    return texture(uShadowMap, uvz);
+}
+
 void main() {
-    vec3 n = normalize(inWorldNormal);
-    vec3 toLight = normalize(ubo.lightDir.xyz);
-    float ndotl = max(dot(n, toLight), 0.0);
-    vec3 base = texture(uTexture, inUv).rgb * inColor.rgb;
-    vec3 color = base * (ubo.ambient.rgb + ubo.lightColor.rgb * ndotl);
-    outColor = vec4(color, 1.0);
+    vec3 N = normalize(inWorldNormal);
+    vec3 V = normalize(ubo.cameraPos.xyz - inWorldPos);
+    vec3 L = normalize(ubo.lightDir.xyz);
+    vec3 H = normalize(V + L);
+
+    vec3 baseColor = texture(uTextures[nonuniformEXT(inTexIndex)], inUv).rgb * inColor.rgb;
+    float metallic = clamp(inMaterial.x, 0.0, 1.0);
+    float roughness = clamp(inMaterial.y, 0.04, 1.0);
+
+    vec3 F0 = mix(vec3(0.04), baseColor, metallic);
+    float NdotL = max(dot(N, L), 0.0);
+    float shadow = computeShadow(inWorldPos);
+
+    // Cook-Torrance direct lighting.
+    vec3 radiance = ubo.lightColor.rgb * NdotL * (1.0 - shadow);
+    vec3 F = fresnelSchlick(max(dot(H, V), 0.0), F0);
+    float NDF = distributionGGX(N, H, roughness);
+    float G = geometrySmith(N, V, L, roughness);
+    vec3 specular = (NDF * G * F) / max(4.0 * max(dot(N, V), 0.0) * NdotL, 0.001);
+    vec3 kD = (1.0 - F) * (1.0 - metallic);
+    vec3 Lo = (kD * baseColor / PI + specular) * radiance;
+
+    // IBL placeholder: constant hemispheric ambient term.
+    vec3 ambientColor = ubo.ambient.rgb * baseColor * (0.5 + 0.5 * N.y);
+
+    outColor = vec4(ambientColor + Lo, 1.0);
 }

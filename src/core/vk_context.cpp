@@ -143,12 +143,18 @@ void Context::pickPhysicalDevice() {
     }
     if (!usable) continue;
 
-    // required features: dynamic rendering + synchronization2 (Vulkan 1.3)
+    // required features: dynamic rendering + synchronization2 (Vulkan 1.3),
+    // descriptor indexing (bindless texture arrays)
+    VkPhysicalDeviceDescriptorIndexingFeatures indexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
     VkPhysicalDeviceVulkan13Features v13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    v13.pNext = &indexing;
     features2.pNext = &v13;
     vkGetPhysicalDeviceFeatures2(device, &features2);
-    if (!v13.dynamicRendering || !v13.synchronization2) continue;
+    if (!v13.dynamicRendering || !v13.synchronization2 ||
+        !indexing.shaderSampledImageArrayNonUniformIndexing) {
+      continue;
+    }
 
     int score = 0;
     if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) score += 1000;
@@ -192,9 +198,15 @@ void Context::createDevice() {
   queueInfo.queueCount = 1;
   queueInfo.pQueuePriorities = &priority;
 
+  VkPhysicalDeviceDescriptorIndexingFeatures indexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
+  indexing.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+  indexing.runtimeDescriptorArray = VK_TRUE;
+  indexing.descriptorBindingPartiallyBound = VK_TRUE;
+
   VkPhysicalDeviceVulkan13Features v13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
   v13.synchronization2 = VK_TRUE;
   v13.dynamicRendering = VK_TRUE;
+  v13.pNext = &indexing;
 
   VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
   features2.pNext = &v13;
