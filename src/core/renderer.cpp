@@ -812,8 +812,9 @@ void Renderer::fillObjects(float time, ObjectData* out) {
       glm::mat4 model = groupRot * glm::translate(glm::mat4(1.0f), pos) *
                         glm::scale(glm::mat4(1.0f), glm::vec3(0.7f, h, 0.7f));
       float a = std::atan2(static_cast<float>(i), static_cast<float>(j));
-      // Muted but readable pastel instance colors (desaturated, mid-brightness).
-      glm::vec3 c = 0.55f + 0.35f * glm::vec3(std::cos(a), std::cos(a + 2.1f), std::cos(a + 4.2f));
+      // Muted warm-tinted instance colors: low saturation, no neon/magenta.
+      glm::vec3 c = 0.6f + 0.25f * glm::vec3(std::cos(a), std::cos(a + 2.1f), std::cos(a + 4.2f));
+      c = glm::mix(c, glm::vec3(0.62f, 0.57f, 0.50f), 0.4f);
       float texIndex = static_cast<float>((i * 7 + j * 3) % 4);
       float metallic = static_cast<float>((i + j) % 3) * 0.35f;
       float roughness = 0.2f + 0.7f * (0.5f + 0.5f * std::sin(i * 2.1f + j * 1.7f));
@@ -932,7 +933,7 @@ void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& 
   ubo->lightVP = m_lightVP;
   ubo->cameraPos = glm::vec4(eye, 1.0f);
   ubo->lightDir = glm::vec4(lightDir, 0.0f);
-  ubo->lightColor = glm::vec4(2.6f, 2.5f, 2.35f, 1.0f); // HDR intensity
+  ubo->lightColor = glm::vec4(3.2f, 2.8f, 2.2f, 1.0f);   // HDR intensity (warm sunlight)
   ubo->ambient = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);     // IBL intensity scale
   ubo->misc = glm::vec4(static_cast<float>(kTotalObjects), 0.0f, 0.0f, 0.0f);
 }

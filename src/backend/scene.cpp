@@ -142,13 +142,13 @@ std::vector<uint8_t> makeTexture(uint32_t dim, int kind) {
     for (uint32_t x = 0; x < dim; ++x) {
       glm::vec3 c{0.0f};
       if (kind == 0) { // checkerboard: warm cream / slate
-        bool checker = ((x / 16) + (y / 16)) % 2 == 0;
+        bool checker = ((x / 32) + (y / 32)) % 2 == 0;
         c = checker ? glm::vec3(0.85f, 0.80f, 0.70f) : glm::vec3(0.38f, 0.41f, 0.45f);
-        if (x % 16 == 0 || y % 16 == 0) c = glm::mix(c, glm::vec3(0.12f), 0.5f);
+        if (x % 32 == 0 || y % 32 == 0) c = glm::mix(c, glm::vec3(0.12f), 0.5f);
       } else if (kind == 1) { // vertical stripes: sage / light gray
-        bool stripe = (x / 16) % 2 == 0;
+        bool stripe = (x / 24) % 2 == 0;
         c = stripe ? glm::vec3(0.52f, 0.58f, 0.56f) : glm::vec3(0.70f, 0.67f, 0.62f);
-        if (x % 16 == 0) c = glm::mix(c, glm::vec3(0.10f), 0.4f);
+        if (x % 24 == 0) c = glm::mix(c, glm::vec3(0.10f), 0.4f);
       } else if (kind == 2) { // concentric rings: terracotta / sand
         float r = std::hypot(static_cast<float>(x) - dim * 0.5f,
                              static_cast<float>(y) - dim * 0.5f);

@@ -144,7 +144,7 @@ bool Texture::createFromPixels(Context& ctx, const uint8_t* pixels, VkExtent2D d
       imageViewCI(m_image, format, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_mips, 1);
   vkCreateImageView(device, &viewInfo, nullptr, &m_view);
   VkSamplerCreateInfo samplerInfo = samplerCI(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT,
-                                              static_cast<float>(m_mips), 8.0f);
+                                              static_cast<float>(m_mips), 16.0f);
   vkCreateSampler(device, &samplerInfo, nullptr, &m_sampler);
   return true;
 }

@@ -20,9 +20,9 @@ void main() {
     // differs across drivers. This is the same procedural sky used to build
     // the environment cubemap consumed by the PBR shader.
     float h = clamp(dir.y, 0.0, 1.0);
-    vec3 sky = mix(vec3(0.22, 0.29, 0.46), vec3(0.06, 0.18, 0.62),
+    vec3 sky = mix(vec3(0.50, 0.46, 0.40), vec3(0.09, 0.21, 0.55),
                    pow(h, 0.65));
-    sky += vec3(0.95, 0.55, 0.26) * pow(1.0 - h, 4.0) * 0.18;
+    sky += vec3(0.92, 0.62, 0.30) * pow(1.0 - h, 4.0) * 0.24;
     vec3 sunDir = normalize(vec3(0.5, 1.0, 0.3));
     float sunDot = dot(dir, sunDir);
     sky += vec3(1.0, 0.95, 0.85) * (pow(max(sunDot, 0.0), 2000.0) * 24.0 +
