@@ -40,6 +40,9 @@ glm::mat4 Camera::proj(float aspect) const {
   // so flip the projection's Y scale to keep an upright camera image.
   glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(60.0f), aspect, 0.1f, 100.0f);
   proj[1][1] *= -1.0f;
+  // TAA: subpixel jitter shifts the clip position (in NDC units).
+  proj[2][0] += m_jitter.x;
+  proj[2][1] += m_jitter.y;
   return proj;
 }
 

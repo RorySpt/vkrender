@@ -1,6 +1,7 @@
 #version 450
 
 layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec2 outVelocity; // zero: the sky has no motion
 
 layout(set = 0, binding = 5) uniform samplerCube uEnv;
 
@@ -30,4 +31,5 @@ void main() {
                                    pow(max(sunDot, 0.0), 12.0) * 0.08);
     if (dir.y < 0.0) sky = vec3(0.055, 0.045, 0.035);
     outColor = vec4(sky, 1.0);
+    outVelocity = vec2(0.0);
 }

@@ -33,26 +33,30 @@ public:
 
 private:
   struct SceneUBO {
-    glm::mat4 viewProj;
+    glm::mat4 viewProj;      // jittered (TAA samples at subpixel offsets)
+    glm::mat4 prevViewProj;  // previous frame's jittered view-projection
+    glm::vec4 jitter;        // xy = current NDC jitter (TAA)
+    glm::vec4 prevJitter;    // xy = previous frame's NDC jitter
     glm::mat4 lightVP;
     glm::vec4 cameraPos;
     glm::vec4 lightDir; // direction toward the directional light (normalized)
     glm::vec4 lightColor;
     glm::vec4 ambient;
-    glm::vec4 misc; // x = object count (for compute culling)
+    glm::vec4 misc; // x = object count, y = point light count
   };
 
   // Per-object data consumed by both the culling compute pass and the vertex
   // shader (read from a storage buffer, not vertex attributes).
   struct ObjectData {
     glm::mat4 model;
+    glm::mat4 prevModel; // previous frame's model matrix (TAA motion vectors)
     glm::vec4 color;
     glm::vec4 params;  // x = texture index, y = metallic, z = roughness
     glm::vec4 bounds;  // xyz = world-space center, w = world-space radius
     uint32_t meshId;
     uint32_t pad[3];
   };
-  static_assert(sizeof(ObjectData) == 128);
+  static_assert(sizeof(ObjectData) == 192);
 
   // Data-driven scene object: transform + material + mesh reference. The demo
   // scene is built by buildScene(); fillObjects turns each into an ObjectData.
@@ -77,7 +81,7 @@ private:
 
   static constexpr uint32_t kBindlessTextureCount = 16;
   static constexpr uint32_t kShadowMapSize = 2048;
-  static constexpr uint32_t kMaxPasses = 5; // cull, shadow, scene, post, ui
+  static constexpr uint32_t kMaxPasses = 6; // cull, shadow, scene, taa, post, ui
   static constexpr uint32_t kCullWorkgroup = 64;
   static constexpr uint32_t kMaxPointLights = 8;
 
@@ -125,6 +129,8 @@ private:
   void updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& eye);
   void createShadowMap();
   void destroyShadowMap();
+  void createTaaHistory();
+  void destroyTaaHistory();
   void initImGui();
   void destroyImGui();
   void beginImGuiFrame();
@@ -155,19 +161,28 @@ private:
   Pipeline m_shadowPipeline;
   Pipeline m_cullPipeline;
   Pipeline m_postPipeline;
+  Pipeline m_taaPipeline;
   Camera m_camera;
   glm::mat4 m_lightVP = glm::mat4(1.0f);
   uint32_t m_groundMeshId = 0; // mesh record of the ground plane (in m_meshes)
   std::vector<SceneObject> m_sceneObjects; // data-driven scene (built by buildScene)
   std::vector<PointLight> m_pointLights;   // point lights (written to the lights SSBO)
+  glm::mat4 m_prevViewProj = glm::mat4(1.0f); // TAA: previous frame's view-proj
+  glm::vec2 m_prevJitter{0.0f, 0.0f};
+  std::vector<glm::mat4> m_prevModels; // per-object previous model (TAA velocity)
 
   // Graph resource handles: members (not stack locals) because the graph's
   // declare/record lambdas run inside execute(), after buildGraph() returns.
   ResourceHandle m_colorHandle = kInvalidHandle;
   ResourceHandle m_resolveHandle = kInvalidHandle;
+  ResourceHandle m_velocityColorHandle = kInvalidHandle; // MSAA motion-vector target
+  ResourceHandle m_velocityHandle = kInvalidHandle;      // resolved motion vectors
   ResourceHandle m_depthHandle = kInvalidHandle;
   ResourceHandle m_shadowHandle = kInvalidHandle;
   ResourceHandle m_presentHandle = kInvalidHandle;
+  ResourceHandle m_taaOutputHandle = kInvalidHandle;
+  ResourceHandle m_taaHistoryRead = kInvalidHandle;
+  ResourceHandle m_taaHistoryWrite = kInvalidHandle;
 
   std::array<Frame, kMaxFramesInFlight> m_frames;
   // One "rendering finished" semaphore per swapchain image: a semaphore is only
@@ -181,6 +196,11 @@ private:
   VkDescriptorSetLayout m_postSetLayout = VK_NULL_HANDLE;
   VkDescriptorPool m_postPool = VK_NULL_HANDLE;
   std::array<VkDescriptorSet, kMaxFramesInFlight> m_postSets{};
+
+  // TAA pass: current color + motion vectors + history.
+  VkDescriptorSetLayout m_taaSetLayout = VK_NULL_HANDLE;
+  VkDescriptorPool m_taaPool = VK_NULL_HANDLE;
+  std::array<VkDescriptorSet, kMaxFramesInFlight> m_taaSets{};
 
   // Per-frame scene UBO (camera, lights) in descriptor set 1.
   VkDescriptorSetLayout m_sceneUboLayout = VK_NULL_HANDLE;
@@ -208,6 +228,14 @@ private:
   VmaAllocation m_shadowAlloc = VK_NULL_HANDLE;
   VkImageView m_shadowView = VK_NULL_HANDLE;
   VkSampler m_shadowSampler = VK_NULL_HANDLE;
+
+  // TAA history images (two ping-pong buffers) + a per-frame motion-vector
+  // format for the scene pass's second MSAA attachment.
+  VkImage m_taaHistory[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+  VmaAllocation m_taaHistoryAlloc[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+  VkImageView m_taaHistoryView[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+  uint32_t m_taaHistoryIndex = 0;
+  VkFormat m_velocityFormat = VK_FORMAT_R16G16_SFLOAT;
 
   VkFormat m_colorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
   VkFormat m_depthFormat = VK_FORMAT_D32_SFLOAT;

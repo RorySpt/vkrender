@@ -7,7 +7,9 @@ layout(location = 2) in vec3 inWorldNormal;
 layout(location = 3) in vec4 inColor;
 layout(location = 4) in flat uint inTexIndex;
 layout(location = 5) in vec2 inMaterial; // metallic, roughness
+layout(location = 6) in vec2 inVelocity; // screen-space motion (UV units)
 layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec2 outVelocity;
 
 // Bindless texture array (set 0) + shadow map + IBL resources.
 layout(set = 0, binding = 0) uniform sampler2D uTextures[16];
@@ -18,6 +20,9 @@ layout(set = 0, binding = 4) uniform sampler2D uBrdfLut;
 
 layout(set = 1, binding = 0) uniform SceneUBO {
     mat4 viewProj;
+    mat4 prevViewProj;
+    vec4 jitter;       // xy = current NDC jitter (TAA)
+    vec4 prevJitter;   // xy = previous frame's NDC jitter
     mat4 lightVP;
     vec4 cameraPos;
     vec4 lightDir;   // normalized direction toward the directional light
@@ -127,4 +132,5 @@ void main() {
     vec3 specularIBL = prefiltered * (F * brdf.x + brdf.y);
     vec3 ambient = max((kD * diffuseIBL + specularIBL) * ubo.ambient.rgb, vec3(0.0));
     outColor = vec4(max(ambient + Lo, vec3(0.0)), 1.0);
+    outVelocity = inVelocity; // passthrough to the resolved motion-vector target
 }

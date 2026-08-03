@@ -14,11 +14,12 @@
 #include <cstring>
 #include <filesystem>
 
-constexpr const char* kPassNames[] = {"cull", "shadow", "scene", "post", "ui"};
+constexpr const char* kPassNames[] = {"cull", "shadow", "scene", "taa", "post", "ui"};
 
 constexpr const char* kShaderFiles[] = {"scene.vert.glsl", "scene.frag.glsl", "shadow.vert.glsl",
                                         "shadow.frag.glsl", "post.vert.glsl", "post.frag.glsl",
-                                        "cull.comp.glsl", "sky.vert.glsl", "sky.frag.glsl"};
+                                        "cull.comp.glsl", "sky.vert.glsl", "sky.frag.glsl",
+                                        "taa.vert.glsl", "taa.frag.glsl"};
 
 // Push constants for the sky background pass: unproject each fragment to a world
 // ray and sample the environment cubemap along it.
@@ -46,6 +47,7 @@ bool Renderer::init(App& app) {
   }
   m_ibl.init(m_ctx);
   createShadowMap();
+  createTaaHistory();
   createDescriptors();
   createDynamicBuffers();
   buildGeometry();
@@ -74,6 +76,7 @@ void Renderer::destroy() {
   m_pool.destroy();
   destroyPresentSemaphores();
   destroyShadowMap();
+  destroyTaaHistory();
   if (m_timestampPool) {
     vkDestroyQueryPool(m_ctx.device(), m_timestampPool, nullptr);
     m_timestampPool = VK_NULL_HANDLE;
@@ -126,12 +129,69 @@ void Renderer::createSwapchain() {
   m_swap.create(m_ctx, size.width, size.height);
 }
 
+void Renderer::createTaaHistory() {
+  VkDevice device = m_ctx.device();
+  for (int i = 0; i < 2; ++i) {
+    VkImageCreateInfo imageInfo = imageCI(m_colorFormat, m_swap.extent(),
+                                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                              VK_IMAGE_USAGE_SAMPLED_BIT);
+    VmaAllocationCreateInfo allocInfo{};
+    allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    vmaCreateImage(m_ctx.allocator(), &imageInfo, &allocInfo, &m_taaHistory[i],
+                   &m_taaHistoryAlloc[i], nullptr);
+    VkImageViewCreateInfo viewInfo =
+        imageViewCI(m_taaHistory[i], m_colorFormat, VK_IMAGE_ASPECT_COLOR_BIT);
+    vkCreateImageView(device, &viewInfo, nullptr, &m_taaHistoryView[i]);
+  }
+  // Present the ping-pong images in the layouts the first TAA pass expects:
+  // history[0] is read first (as if previously written), history[1] is written
+  // first (as if previously read).
+  m_ctx.immediateSubmit([&](VkCommandBuffer cmd) {
+    VkImageMemoryBarrier2 barriers[2]{};
+    for (VkImageMemoryBarrier2& b : barriers) {
+      b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+      b.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+      b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+      b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+      b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    }
+    barriers[0].image = m_taaHistory[0];
+    barriers[0].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    barriers[1].image = m_taaHistory[1];
+    barriers[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 2;
+    dep.pImageMemoryBarriers = barriers;
+    vkCmdPipelineBarrier2(cmd, &dep);
+  });
+  m_taaHistoryIndex = 0;
+}
+
+void Renderer::destroyTaaHistory() {
+  VkDevice device = m_ctx.device();
+  for (int i = 0; i < 2; ++i) {
+    if (m_taaHistoryView[i]) {
+      vkDestroyImageView(device, m_taaHistoryView[i], nullptr);
+      m_taaHistoryView[i] = VK_NULL_HANDLE;
+    }
+    if (m_taaHistory[i]) {
+      vkDestroyImage(device, m_taaHistory[i], nullptr);
+      vmaFreeMemory(m_ctx.allocator(), m_taaHistoryAlloc[i]);
+      m_taaHistory[i] = VK_NULL_HANDLE;
+    }
+  }
+}
+
 void Renderer::recreateSwapchain() {
   vkDeviceWaitIdle(m_ctx.device());
   m_pool.reset(); // old-size transient attachments no longer needed
+  destroyTaaHistory();
   destroyPresentSemaphores();
   m_swap.destroy(m_ctx);
   createSwapchain();
+  createTaaHistory();
   createPresentSemaphores();
   spdlog::info("Swapchain recreated: {}x{}", m_swap.extent().width, m_swap.extent().height);
 }
@@ -294,6 +354,19 @@ void Renderer::destroyFrames() {
 }
 
 namespace {
+
+// Halton radical-inverse sequence for the TAA subpixel jitter.
+float halton(uint32_t index, uint32_t base) {
+  float result = 0.0f;
+  float f = 1.0f / static_cast<float>(base);
+  uint32_t i = index;
+  while (i > 0) {
+    result += f * static_cast<float>(i % base);
+    i /= base;
+    f /= static_cast<float>(base);
+  }
+  return result;
+}
 
 void createHostBuffer(VmaAllocator allocator, VkDeviceSize size, VkBufferUsageFlags usage,
                       VkBuffer& buffer, VmaAllocation& allocation, void*& mapped) {
@@ -484,6 +557,32 @@ void Renderer::createDescriptors() {
     vkAllocateDescriptorSets(device, &allocInfo, &m_postSets[i]);
   }
 
+  // TAA pass: current color + motion vectors + history (3 combined samplers).
+  VkDescriptorSetLayoutBinding taaBindings[3] = {
+      descSetLayoutBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+      descSetLayoutBinding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+      descSetLayoutBinding(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+  };
+  VkDescriptorSetLayoutCreateInfo taaLayoutCI{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  taaLayoutCI.bindingCount = 3;
+  taaLayoutCI.pBindings = taaBindings;
+  vkCreateDescriptorSetLayout(device, &taaLayoutCI, nullptr, &m_taaSetLayout);
+
+  VkDescriptorPoolSize taaPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                   kMaxFramesInFlight * 3};
+  VkDescriptorPoolCreateInfo taaPoolCI{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  taaPoolCI.maxSets = kMaxFramesInFlight;
+  taaPoolCI.poolSizeCount = 1;
+  taaPoolCI.pPoolSizes = &taaPoolSize;
+  vkCreateDescriptorPool(device, &taaPoolCI, nullptr, &m_taaPool);
+
+  allocInfo.descriptorPool = m_taaPool;
+  allocInfo.descriptorSetCount = 1;
+  allocInfo.pSetLayouts = &m_taaSetLayout;
+  for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+    vkAllocateDescriptorSets(device, &allocInfo, &m_taaSets[i]);
+  }
+
   // scene pass: per-frame camera/light UBO (set 1), also read by the cull compute
   VkDescriptorSetLayoutBinding uboBinding =
       descSetLayoutBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -671,6 +770,14 @@ void Renderer::createDescriptors() {
 
 void Renderer::destroyDescriptors() {
   VkDevice device = m_ctx.device();
+  if (m_taaPool) {
+    vkDestroyDescriptorPool(device, m_taaPool, nullptr);
+    m_taaPool = VK_NULL_HANDLE;
+  }
+  if (m_taaSetLayout) {
+    vkDestroyDescriptorSetLayout(device, m_taaSetLayout, nullptr);
+    m_taaSetLayout = VK_NULL_HANDLE;
+  }
   if (m_lightsPool) {
     vkDestroyDescriptorPool(device, m_lightsPool, nullptr);
     m_lightsPool = VK_NULL_HANDLE;
@@ -762,7 +869,8 @@ void Renderer::createPipelines() {
   std::vector<VkDescriptorSetLayout> sceneSetLayouts = {m_sceneSetLayout, m_sceneUboLayout,
                                                         m_sceneObjectLayout, m_lightsLayout};
   m_scenePipeline = Pipeline::create(m_ctx, vs, fs, vertexLayout, sceneSetLayouts, nullptr, 0,
-                                     std::vector<VkFormat>{m_colorFormat}, m_depthFormat, m_samples);
+                                     std::vector<VkFormat>{m_colorFormat, m_velocityFormat},
+                                     m_depthFormat, m_samples);
 
   // Sky background: fullscreen triangle sampling the environment cubemap,
   // drawn first in the scene pass with depth test/write disabled.
@@ -777,7 +885,8 @@ void Renderer::createPipelines() {
   VertexLayout emptyLayout;
   VkPushConstantRange skyPushConstant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SkyPC)};
   m_skyPipeline = Pipeline::create(m_ctx, skyVs, skyFs, emptyLayout, {m_sceneSetLayout},
-                                   &skyPushConstant, 1, std::vector<VkFormat>{m_colorFormat},
+                                   &skyPushConstant, 1,
+                                   std::vector<VkFormat>{m_colorFormat, m_velocityFormat},
                                    m_depthFormat, m_samples, 0.0f, 0.0f, /*depthTest=*/false);
 
   // Depth-only shadow pass: same instanced geometry, light-space push constant.
@@ -819,6 +928,19 @@ void Renderer::createPipelines() {
   m_postPipeline = Pipeline::create(m_ctx, postVs, postFs, emptyLayout, {m_postSetLayout},
                                     &postPushConstant, 1, std::vector<VkFormat>{m_swap.format()},
                                     VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT);
+
+  // TAA pass: reproject + clamp history, then blend with the current frame.
+  auto taaVs = compileGlsl(loadShaderFile("taa.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT,
+                           "taa.vert.glsl");
+  auto taaFs = compileGlsl(loadShaderFile("taa.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT,
+                           "taa.frag.glsl");
+  if (taaVs.empty() || taaFs.empty()) {
+    spdlog::critical("Failed to compile taa shaders");
+    std::abort();
+  }
+  m_taaPipeline = Pipeline::create(m_ctx, taaVs, taaFs, emptyLayout, {m_taaSetLayout}, nullptr, 0,
+                                   std::vector<VkFormat>{m_colorFormat, m_colorFormat},
+                                   VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT);
 }
 
 void Renderer::destroyPipelines() {
@@ -828,6 +950,7 @@ void Renderer::destroyPipelines() {
   m_shadowPipeline.destroy(device);
   m_skyPipeline.destroy(device);
   m_scenePipeline.destroy(device);
+  m_taaPipeline.destroy(device);
 }
 
 void Renderer::updateCamera(const App::Input& input) {
@@ -914,12 +1037,12 @@ void Renderer::buildScene() {
 }
 
 void Renderer::fillObjects(float time, ObjectData* out) {
-  auto writeObject = [&](uint32_t idx, const glm::mat4& model, const glm::vec4& color,
-                         const glm::vec4& params, uint32_t meshId) {
+  auto writeObject = [&](uint32_t idx, const glm::mat4& model, const glm::mat4& prevModel,
+                         const glm::vec4& color, const glm::vec4& params, uint32_t meshId) {
     float maxScale = std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
                                glm::length(glm::vec3(model[2]))});
     float radius = maxScale * m_meshes[meshId].bounds.w;
-    out[idx] = {model, color, params, glm::vec4(glm::vec3(model[3]), radius), meshId};
+    out[idx] = {model, prevModel, color, params, glm::vec4(glm::vec3(model[3]), radius), meshId};
   };
 
   // Point lights are static; copy them into the host-visible SSBO each frame.
@@ -934,21 +1057,27 @@ void Renderer::fillObjects(float time, ObjectData* out) {
     }
   }
 
+  if (m_prevModels.size() != m_sceneObjects.size()) {
+    m_prevModels.assign(m_sceneObjects.size(), glm::mat4(1.0f));
+  }
+
   const glm::mat4 cubeGroupRot =
       glm::rotate(glm::mat4(1.0f), time * 0.4f, glm::vec3(0.0f, 1.0f, 0.0f));
   const glm::mat4 sphereGroupRot =
       glm::rotate(glm::mat4(1.0f), time * 0.2f, glm::vec3(0.0f, 1.0f, 0.0f));
 
   uint32_t idx = 0;
-  for (const SceneObject& o : m_sceneObjects) {
+  for (size_t i = 0; i < m_sceneObjects.size(); ++i) {
+    const SceneObject& o = m_sceneObjects[i];
     glm::mat4 model = glm::translate(glm::mat4(1.0f), o.pos) *
                       glm::rotate(glm::mat4(1.0f), o.rot.y, glm::vec3(0.0f, 1.0f, 0.0f)) *
                       glm::scale(glm::mat4(1.0f), o.scale);
     if (o.group == 0) model = cubeGroupRot * model;
     else if (o.group == 1) model = sphereGroupRot * model;
-    writeObject(idx++, model, o.color,
+    writeObject(idx++, model, m_prevModels[i], o.color,
                 glm::vec4(static_cast<float>(o.texIndex), o.metallic, o.roughness, 0.0f),
                 o.meshId);
+    m_prevModels[i] = model;
   }
 }
 
@@ -1031,8 +1160,18 @@ void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& 
   lightProj[1][1] *= -1.0f;
   m_lightVP = lightProj * lightView;
 
+  // TAA subpixel jitter: Halton(2,3) over ~one pixel, expressed in NDC units.
+  glm::vec2 jitterNDC((halton(m_frameCounter + 1, 2) - 0.5f) * 2.0f * 2.0f /
+                          static_cast<float>(m_swap.extent().width),
+                      (halton(m_frameCounter + 1, 3) - 0.5f) * 2.0f * 2.0f /
+                          static_cast<float>(m_swap.extent().height));
+  m_camera.setJitter(jitterNDC);
+
   SceneUBO* ubo = static_cast<SceneUBO*>(frame.uboMapped);
   ubo->viewProj = m_camera.proj(aspect) * m_camera.view();
+  ubo->prevViewProj = m_prevViewProj;
+  ubo->jitter = glm::vec4(jitterNDC, 0.0f, 0.0f);
+  ubo->prevJitter = glm::vec4(m_prevJitter, 0.0f, 0.0f);
   ubo->lightVP = m_lightVP;
   ubo->cameraPos = glm::vec4(eye, 1.0f);
   ubo->lightDir = glm::vec4(lightDir, 0.0f);
@@ -1040,6 +1179,9 @@ void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& 
   ubo->ambient = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);     // IBL intensity scale
   ubo->misc = glm::vec4(static_cast<float>(objectCount()),
                         static_cast<float>(m_pointLights.size()), 0.0f, 0.0f);
+
+  m_prevViewProj = ubo->viewProj;
+  m_prevJitter = jitterNDC;
 }
 
 void Renderer::drawFrame() {
@@ -1080,6 +1222,7 @@ void Renderer::drawFrame() {
                  m_postSets[m_frameIndex], frame, m_exposure);
   m_graph.setTimestampPool(m_timestampPool, m_frameIndex * kMaxPasses * 2);
   m_graph.execute(cmd, present);
+  m_taaHistoryIndex ^= 1; // next frame reads the history this frame wrote
 
   vkEndCommandBuffer(cmd);
 
@@ -1132,9 +1275,14 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
   m_graph.setFrameIndex(static_cast<uint32_t>(m_frameCounter));
   m_colorHandle = kInvalidHandle;
   m_resolveHandle = kInvalidHandle;
+  m_velocityColorHandle = kInvalidHandle;
+  m_velocityHandle = kInvalidHandle;
   m_depthHandle = kInvalidHandle;
   m_shadowHandle = kInvalidHandle;
   m_presentHandle = kInvalidHandle;
+  m_taaOutputHandle = kInvalidHandle;
+  m_taaHistoryRead = kInvalidHandle;
+  m_taaHistoryWrite = kInvalidHandle;
 
   // Compute pass: frustum-cull objects and write indirect draw commands.
   m_graph.addPass(
@@ -1217,7 +1365,8 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
         vkCmdEndRendering(ctx.cmd());
       });
 
-  // Scene pass: PBR + shadow sampling + bindless textures, MSAA resolved.
+  // Scene pass: PBR + shadow sampling + bindless textures + motion vectors,
+  // MSAA resolved into a color target and a velocity target.
   m_graph.addPass(
       "scene",
       [this](ResourceBuilder& b) {
@@ -1231,6 +1380,17 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
                                           VK_IMAGE_USAGE_SAMPLED_BIT,
                                       VK_SAMPLE_COUNT_1_BIT},
                                      ResourceUsage::ColorWrite);
+        m_velocityColorHandle =
+            b.addImage("velocityColor",
+                       {m_velocityFormat, m_swap.extent(), VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                        m_samples},
+                       ResourceUsage::ColorWrite);
+        m_velocityHandle =
+            b.addImage("velocityResolve",
+                       {m_velocityFormat, m_swap.extent(),
+                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                        VK_SAMPLE_COUNT_1_BIT},
+                       ResourceUsage::ColorWrite);
         m_depthHandle = b.addImage("sceneDepth",
                                    {m_depthFormat, m_swap.extent(),
                                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, m_samples},
@@ -1240,6 +1400,8 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
       [this, &frame](RecordContext& ctx) {
         VkClearValue clearColor;
         clearColor.color = {{0.02f, 0.02f, 0.05f, 1.0f}};
+        VkClearValue clearVelocity;
+        clearVelocity.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
         VkClearValue clearDepth;
         clearDepth.depthStencil = {1.0f, 0u};
         VkRenderingAttachmentInfo colorAtt =
@@ -1249,11 +1411,20 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
         colorAtt.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
         colorAtt.resolveImageView = ctx.imageView(m_resolveHandle);
         colorAtt.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        VkRenderingAttachmentInfo velocityAtt =
+            renderingAttachment(ctx.imageView(m_velocityColorHandle),
+                                ctx.layout(m_velocityColorHandle), VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                VK_ATTACHMENT_STORE_OP_DONT_CARE, clearVelocity);
+        velocityAtt.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+        velocityAtt.resolveImageView = ctx.imageView(m_velocityHandle);
+        velocityAtt.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkRenderingAttachmentInfo depthAtt =
             renderingAttachment(ctx.imageView(m_depthHandle), ctx.layout(m_depthHandle),
                                 VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_DONT_CARE,
                                 clearDepth);
-        VkRenderingInfo renderingInfo = renderingCI(ctx.extent(m_colorHandle), &colorAtt, 1, &depthAtt);
+        VkRenderingAttachmentInfo attachments[2] = {colorAtt, velocityAtt};
+        VkRenderingInfo renderingInfo =
+            renderingCI(ctx.extent(m_colorHandle), attachments, 2, &depthAtt);
         vkCmdBeginRendering(ctx.cmd(), &renderingInfo);
         setViewportAndScissor(ctx.cmd(), ctx.extent(m_colorHandle));
 
@@ -1287,17 +1458,83 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
         vkCmdEndRendering(ctx.cmd());
       });
 
+  // TAA pass: reproject the history along the motion vectors, clamp it to the
+  // current 3x3 neighborhood, blend, and write both the composited output and
+  // the next history buffer (ping-pong).
+  m_graph.addPass(
+      "taa",
+      [this](ResourceBuilder& b) {
+        b.readImage(m_resolveHandle, ResourceUsage::ShaderRead);
+        b.readImage(m_velocityHandle, ResourceUsage::ShaderRead);
+        ImageDesc historyDesc{m_colorFormat, m_swap.extent(),
+                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
+        // The read image was written last frame (COLOR_ATTACHMENT), the write
+        // image was read last frame (SHADER_READ_ONLY). Frames are serialized
+        // by the in-flight fence, so these initial layouts are valid.
+        m_taaHistoryRead = b.addExternalImage(
+            "taaHistoryRead", m_taaHistory[m_taaHistoryIndex], m_taaHistoryView[m_taaHistoryIndex],
+            historyDesc, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, ResourceUsage::ShaderRead);
+        m_taaHistoryWrite =
+            b.addExternalImage("taaHistoryWrite", m_taaHistory[1 - m_taaHistoryIndex],
+                               m_taaHistoryView[1 - m_taaHistoryIndex], historyDesc,
+                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, ResourceUsage::ColorWrite);
+        m_taaOutputHandle =
+            b.addImage("taaOutput",
+                       {m_colorFormat, m_swap.extent(),
+                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                        VK_SAMPLE_COUNT_1_BIT},
+                       ResourceUsage::ColorWrite);
+      },
+      [this](RecordContext& ctx) {
+        VkDescriptorImageInfo currentInfo{m_scene.textureSampler(0),
+                                          ctx.imageView(m_resolveHandle), ctx.layout(m_resolveHandle)};
+        VkDescriptorImageInfo velocityInfo{m_scene.textureSampler(0),
+                                           ctx.imageView(m_velocityHandle), ctx.layout(m_velocityHandle)};
+        VkDescriptorImageInfo historyInfo{m_scene.textureSampler(0),
+                                          ctx.imageView(m_taaHistoryRead), ctx.layout(m_taaHistoryRead)};
+        VkDescriptorImageInfo imageInfos[3] = {currentInfo, velocityInfo, historyInfo};
+        VkWriteDescriptorSet writes[3]{};
+        for (int i = 0; i < 3; ++i) {
+          writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+          writes[i].dstSet = m_taaSets[m_frameIndex];
+          writes[i].dstBinding = i;
+          writes[i].descriptorCount = 1;
+          writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+          writes[i].pImageInfo = &imageInfos[i];
+        }
+        vkUpdateDescriptorSets(m_ctx.device(), 3, writes, 0, nullptr);
+
+        VkClearValue clearColor;
+        clearColor.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+        VkRenderingAttachmentInfo colorAtt =
+            renderingAttachment(ctx.imageView(m_taaOutputHandle), ctx.layout(m_taaOutputHandle),
+                                VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, clearColor);
+        VkRenderingAttachmentInfo historyAtt = renderingAttachment(
+            ctx.imageView(m_taaHistoryWrite), ctx.layout(m_taaHistoryWrite),
+            VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, clearColor);
+        VkRenderingAttachmentInfo attachments[2] = {colorAtt, historyAtt};
+        VkRenderingInfo renderingInfo =
+            renderingCI(ctx.extent(m_taaOutputHandle), attachments, 2, nullptr);
+        vkCmdBeginRendering(ctx.cmd(), &renderingInfo);
+        setViewportAndScissor(ctx.cmd(), ctx.extent(m_taaOutputHandle));
+        vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_taaPipeline.pipeline());
+        vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                m_taaPipeline.layout(), 0, 1, &m_taaSets[m_frameIndex], 0, nullptr);
+        vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
+        vkCmdEndRendering(ctx.cmd());
+      });
+
   m_graph.addPass(
       "post",
       [this, swapImage, swapView](ResourceBuilder& b) {
-        b.readImage(m_resolveHandle, ResourceUsage::ShaderRead);
+        b.readImage(m_taaOutputHandle, ResourceUsage::ShaderRead);
         ImageDesc swapDesc{m_swap.format(), m_swap.extent(), VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
         m_presentHandle = b.addExternalImage("swapchain", swapImage, swapView, swapDesc,
                                              VK_IMAGE_LAYOUT_UNDEFINED, ResourceUsage::ColorWrite);
       },
       [this, postSet, exposure](RecordContext& ctx) {
-        VkDescriptorImageInfo imageInfo{m_scene.textureSampler(0), ctx.imageView(m_resolveHandle),
-                                        ctx.layout(m_resolveHandle)};
+        VkDescriptorImageInfo imageInfo{m_scene.textureSampler(0), ctx.imageView(m_taaOutputHandle),
+                                        ctx.layout(m_taaOutputHandle)};
         VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         write.dstSet = postSet;
         write.dstBinding = 0;

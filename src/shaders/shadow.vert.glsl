@@ -4,6 +4,7 @@ layout(location = 0) in vec3 inPos;
 
 struct ObjectData {
     mat4 model;
+    mat4 prevModel;
     vec4 color;
     vec4 params;
     vec4 bounds;

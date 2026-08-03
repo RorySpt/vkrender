@@ -86,15 +86,14 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs,
   VkPipelineMultisampleStateCreateInfo multisample = multisampleCI(samples);
   VkPipelineDepthStencilStateCreateInfo depthStencil =
       depthStencilCI(depthFormat != VK_FORMAT_UNDEFINED && depthTest);
-  VkPipelineColorBlendAttachmentState blendAttachment;
-  VkPipelineColorBlendStateCreateInfo colorBlend;
-  if (colorFormats.empty()) {
-    colorBlend = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    colorBlend.attachmentCount = 0;
-  } else {
-    blendAttachment = colorBlendAttachmentCI();
-    colorBlend = colorBlendCI(blendAttachment);
+  // One blend attachment state per color attachment (all identical, no blend).
+  std::vector<VkPipelineColorBlendAttachmentState> blendAttachments;
+  if (!colorFormats.empty()) {
+    blendAttachments.assign(colorFormats.size(), colorBlendAttachmentCI());
   }
+  VkPipelineColorBlendStateCreateInfo colorBlend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+  colorBlend.attachmentCount = static_cast<uint32_t>(blendAttachments.size());
+  colorBlend.pAttachments = blendAttachments.empty() ? nullptr : blendAttachments.data();
   VkPipelineDynamicStateCreateInfo dynamicState = dynamicStateCI();
 
   VkPipelineLayoutCreateInfo layoutCI =

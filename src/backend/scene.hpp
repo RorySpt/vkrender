@@ -20,6 +20,7 @@ class Camera {
 public:
   void orbit(float yawDelta, float pitchDelta);
   void dolly(float scrollDelta);
+  void setJitter(glm::vec2 jitter) { m_jitter = jitter; }
 
   glm::mat4 view() const;
   glm::mat4 proj(float aspect) const;
@@ -30,6 +31,7 @@ private:
   float m_pitch = 0.35f;
   float m_distance = 26.0f;
   glm::vec3 m_target{0.0f, 0.0f, 0.0f};
+  glm::vec2 m_jitter{0.0f, 0.0f}; // TAA subpixel jitter (NDC units)
 };
 
 // Cube + ground-plane geometry and a set of procedural textures. Textures carry

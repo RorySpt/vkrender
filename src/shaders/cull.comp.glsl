@@ -4,6 +4,7 @@ layout(local_size_x = 64) in;
 
 struct ObjectData {
     mat4 model;
+    mat4 prevModel;
     vec4 color;
     vec4 params;
     vec4 bounds;  // xyz = world center, w = world radius
@@ -28,12 +29,15 @@ struct DrawCommand {
 
 layout(set = 0, binding = 0) uniform SceneUBO {
     mat4 viewProj;
+    mat4 prevViewProj;
+    vec4 jitter;       // xy = current NDC jitter (TAA)
+    vec4 prevJitter;   // xy = previous frame's NDC jitter
     mat4 lightVP;
     vec4 cameraPos;
     vec4 lightDir;
     vec4 lightColor;
     vec4 ambient;
-    vec4 misc;  // x = object count
+    vec4 misc;  // x = object count, y = point light count
 } ubo;
 
 layout(set = 1, binding = 0) readonly buffer ObjectBuffer { ObjectData objects[]; };
