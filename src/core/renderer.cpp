@@ -35,6 +35,7 @@ bool Renderer::init(App& app) {
   if (!m_model.loadFromFile(m_ctx, std::string(VKENGINE_ASSET_DIR) + "/sphere.glb")) {
     return false;
   }
+  m_ibl.init(m_ctx);
   createShadowMap();
   createDescriptors();
   createDynamicBuffers();
@@ -57,6 +58,7 @@ void Renderer::destroy() {
   destroyObjectBuffers();
   destroyDynamicBuffers();
   destroyDescriptors();
+  m_ibl.destroy(m_ctx);
   m_model.destroy(m_ctx);
   m_scene.destroy(m_ctx);
   m_pool.destroy();
@@ -481,26 +483,33 @@ void Renderer::createDescriptors() {
     vkAllocateDescriptorSets(device, &allocInfo, &frame.uboSet);
   }
 
-  // Bindless scene set 0: texture array (PARTIALLY_BOUND) + shadow map.
+  // Bindless scene set 0: texture array (PARTIALLY_BOUND), shadow map, IBL.
   VkDescriptorSetLayoutBinding textureBinding = descSetLayoutBinding(
       0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT,
       kBindlessTextureCount);
   VkDescriptorSetLayoutBinding shadowBinding = descSetLayoutBinding(
       1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
-  VkDescriptorSetLayoutBinding bindings[2] = {textureBinding, shadowBinding};
-  VkDescriptorBindingFlags bindingFlags[2] = {VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, 0};
+  VkDescriptorSetLayoutBinding irradianceBinding = descSetLayoutBinding(
+      2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
+  VkDescriptorSetLayoutBinding prefilterBinding = descSetLayoutBinding(
+      3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
+  VkDescriptorSetLayoutBinding brdfBinding = descSetLayoutBinding(
+      4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
+  VkDescriptorSetLayoutBinding bindings[5] = {textureBinding, shadowBinding, irradianceBinding,
+                                              prefilterBinding, brdfBinding};
+  VkDescriptorBindingFlags bindingFlags[5] = {VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, 0, 0, 0, 0};
   VkDescriptorSetLayoutBindingFlagsCreateInfo flagsCI{
       VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
-  flagsCI.bindingCount = 2;
+  flagsCI.bindingCount = 5;
   flagsCI.pBindingFlags = bindingFlags;
   VkDescriptorSetLayoutCreateInfo sceneSetLayoutCI{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
   sceneSetLayoutCI.pNext = &flagsCI;
-  sceneSetLayoutCI.bindingCount = 2;
+  sceneSetLayoutCI.bindingCount = 5;
   sceneSetLayoutCI.pBindings = bindings;
   vkCreateDescriptorSetLayout(device, &sceneSetLayoutCI, nullptr, &m_sceneSetLayout);
 
   VkDescriptorPoolSize scenePoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                     kBindlessTextureCount + 1};
+                                     kBindlessTextureCount + 4};
   VkDescriptorPoolCreateInfo scenePoolCI{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   scenePoolCI.maxSets = 1;
   scenePoolCI.poolSizeCount = 1;
@@ -522,7 +531,7 @@ void Renderer::createDescriptors() {
   for (const Texture& tex : m_model.textures()) {
     textureInfos.push_back({tex.sampler(), tex.view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
   }
-  VkWriteDescriptorSet writes[2];
+  VkWriteDescriptorSet writes[5];
   writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
   writes[0].dstSet = m_sceneSet;
   writes[0].dstBinding = 0;
@@ -531,13 +540,37 @@ void Renderer::createDescriptors() {
   writes[0].pImageInfo = textureInfos.data();
   VkDescriptorImageInfo shadowInfo{m_shadowSampler, m_shadowView,
                                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo irradianceInfo{m_ibl.irradianceSampler(), m_ibl.irradianceView(),
+                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo prefilterInfo{m_ibl.prefilterSampler(), m_ibl.prefilterView(),
+                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo brdfInfo{m_ibl.brdfSampler(), m_ibl.brdfView(),
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
   writes[1].dstSet = m_sceneSet;
   writes[1].dstBinding = 1;
   writes[1].descriptorCount = 1;
   writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   writes[1].pImageInfo = &shadowInfo;
-  vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+  writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  writes[2].dstSet = m_sceneSet;
+  writes[2].dstBinding = 2;
+  writes[2].descriptorCount = 1;
+  writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  writes[2].pImageInfo = &irradianceInfo;
+  writes[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  writes[3].dstSet = m_sceneSet;
+  writes[3].dstBinding = 3;
+  writes[3].descriptorCount = 1;
+  writes[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  writes[3].pImageInfo = &prefilterInfo;
+  writes[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  writes[4].dstSet = m_sceneSet;
+  writes[4].dstBinding = 4;
+  writes[4].descriptorCount = 1;
+  writes[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  writes[4].pImageInfo = &brdfInfo;
+  vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
 
   // Set 2: per-frame object/mesh/indirect SSBOs, shared by culling compute,
   // scene and shadow passes.
@@ -842,7 +875,7 @@ void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& 
   ubo->cameraPos = glm::vec4(eye, 1.0f);
   ubo->lightDir = glm::vec4(lightDir, 0.0f);
   ubo->lightColor = glm::vec4(3.0f, 2.9f, 2.7f, 1.0f); // HDR intensity
-  ubo->ambient = glm::vec4(0.12f, 0.12f, 0.16f, 1.0f);
+  ubo->ambient = glm::vec4(0.8f, 0.8f, 0.9f, 1.0f);   // IBL intensity scale
   ubo->misc = glm::vec4(static_cast<float>(kTotalObjects), 0.0f, 0.0f, 0.0f);
 }
 

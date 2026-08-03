@@ -52,6 +52,7 @@ add_executable(vkengine
   src/backend/pipeline.cpp
   src/backend/scene.cpp
   src/backend/model.cpp
+  src/backend/ibl.cpp
   src/backend/vma.cpp
 )
 

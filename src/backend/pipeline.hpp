@@ -34,7 +34,9 @@ public:
                          float depthBiasSlope = 0.0f);
 
   static Pipeline createCompute(Context& ctx, const std::vector<uint32_t>& cs,
-                                const std::vector<VkDescriptorSetLayout>& setLayouts);
+                                const std::vector<VkDescriptorSetLayout>& setLayouts,
+                                const VkPushConstantRange* pushConstants = nullptr,
+                                uint32_t pcCount = 0);
 
   void destroy(VkDevice device);
   bool valid() const { return m_pipeline != VK_NULL_HANDLE; }

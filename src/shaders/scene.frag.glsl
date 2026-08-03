@@ -9,9 +9,12 @@ layout(location = 4) in flat uint inTexIndex;
 layout(location = 5) in vec2 inMaterial; // metallic, roughness
 layout(location = 0) out vec4 outColor;
 
-// Bindless texture array (set 0) + shadow map.
+// Bindless texture array (set 0) + shadow map + IBL resources.
 layout(set = 0, binding = 0) uniform sampler2D uTextures[16];
 layout(set = 0, binding = 1) uniform sampler2DShadow uShadowMap;
+layout(set = 0, binding = 2) uniform samplerCube uIrradiance;
+layout(set = 0, binding = 3) uniform samplerCube uPrefilter;
+layout(set = 0, binding = 4) uniform sampler2D uBrdfLut;
 
 layout(set = 1, binding = 0) uniform SceneUBO {
     mat4 viewProj;
@@ -80,8 +83,15 @@ void main() {
     vec3 kD = (1.0 - F) * (1.0 - metallic);
     vec3 Lo = (kD * baseColor + specular) * radiance;
 
-    // IBL placeholder: constant hemispheric ambient term.
-    vec3 ambientColor = ubo.ambient.rgb * baseColor * (0.5 + 0.5 * N.y);
+    // Image-based lighting: irradiance (diffuse) + prefiltered specular + BRDF LUT.
+    const float MAX_REFLECTION_LOD = 6.0;
+    vec3 irradiance = texture(uIrradiance, N).rgb;
+    vec3 diffuseIBL = irradiance * baseColor;
+    vec3 R = reflect(-V, N);
+    vec3 prefiltered = textureLod(uPrefilter, R, roughness * MAX_REFLECTION_LOD).rgb;
+    vec2 brdf = texture(uBrdfLut, vec2(max(dot(N, V), 0.0), roughness)).rg;
+    vec3 specularIBL = prefiltered * (F * brdf.x + brdf.y);
+    vec3 ambient = (kD * diffuseIBL + specularIBL) * ubo.ambient.rgb;
 
-    outColor = vec4(ambientColor + Lo, 1.0);
+    outColor = vec4(ambient + Lo, 1.0);
 }

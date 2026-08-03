@@ -7,6 +7,7 @@
 #include "backend/pipeline.hpp"
 #include "backend/scene.hpp"
 #include "backend/model.hpp"
+#include "backend/ibl.hpp"
 
 #include <array>
 #include <filesystem>
@@ -121,6 +122,7 @@ private:
   RenderGraph m_graph;
   Scene m_scene;
   Model m_model;
+  Ibl m_ibl;
   uint32_t m_modelTexBase = 0;
   // Concatenated geometry for indirect drawing.
   VkBuffer m_geometryVertexBuffer = VK_NULL_HANDLE;

@@ -144,7 +144,8 @@ void Pipeline::destroy(VkDevice device) {
 }
 
 Pipeline Pipeline::createCompute(Context& ctx, const std::vector<uint32_t>& cs,
-                                 const std::vector<VkDescriptorSetLayout>& setLayouts) {
+                                 const std::vector<VkDescriptorSetLayout>& setLayouts,
+                                 const VkPushConstantRange* pushConstants, uint32_t pcCount) {
   VkDevice device = ctx.device();
   Pipeline result;
 
@@ -156,7 +157,8 @@ Pipeline Pipeline::createCompute(Context& ctx, const std::vector<uint32_t>& cs,
 
   VkPipelineShaderStageCreateInfo stage = shaderStageCI(VK_SHADER_STAGE_COMPUTE_BIT, module);
   VkPipelineLayoutCreateInfo layoutCI =
-      pipelineLayoutCI(setLayouts.data(), static_cast<uint32_t>(setLayouts.size()), nullptr, 0);
+      pipelineLayoutCI(setLayouts.data(), static_cast<uint32_t>(setLayouts.size()), pushConstants,
+                       pcCount);
   vkCreatePipelineLayout(device, &layoutCI, nullptr, &result.m_layout);
 
   VkComputePipelineCreateInfo computeCI{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
