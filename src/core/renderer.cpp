@@ -1194,7 +1194,7 @@ void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& 
   ubo->lightVP = m_lightVP;
   ubo->cameraPos = glm::vec4(eye, 1.0f);
   ubo->lightDir = glm::vec4(lightDir, 0.0f);
-  ubo->lightColor = glm::vec4(3.2f, 2.8f, 2.2f, 1.0f);   // HDR intensity (warm sunlight)
+  ubo->lightColor = glm::vec4(2.8f, 2.45f, 1.9f, 1.0f);   // HDR intensity (warm sunlight)
   ubo->ambient = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);     // IBL intensity scale
   ubo->misc = glm::vec4(static_cast<float>(objectCount()),
                         static_cast<float>(m_pointLights.size()), 0.0f, 0.0f);
