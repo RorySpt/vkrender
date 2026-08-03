@@ -63,10 +63,11 @@ void main() {
 
     // Motion vector in UV space with the subpixel jitter cancelled, so static
     // geometry has zero velocity and the TAA history accumulates cleanly.
+    // proj[2][0/1] += jitter shifts NDC by -jitter, so subtract the jitter delta.
     vec4 prevClip = ubo.prevViewProj * prevWorld;
     vec2 curNd = curClip.xy / curClip.w;
     vec2 prevNd = prevClip.xy / prevClip.w;
-    outVelocity = (prevNd - curNd + (ubo.jitter.xy - ubo.prevJitter.xy)) * 0.5;
+    outVelocity = (prevNd - curNd + (ubo.prevJitter.xy - ubo.jitter.xy)) * 0.5;
 
     outWorldPos = world.xyz;
     outWorldNormal = mat3(obj.model) * decodeOctahedral(inOctNormal);

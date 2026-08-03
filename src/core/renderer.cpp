@@ -1160,10 +1160,10 @@ void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& 
   lightProj[1][1] *= -1.0f;
   m_lightVP = lightProj * lightView;
 
-  // TAA subpixel jitter: Halton(2,3) over ~one pixel, expressed in NDC units.
-  glm::vec2 jitterNDC((halton(m_frameCounter + 1, 2) - 0.5f) * 2.0f * 2.0f /
+  // TAA subpixel jitter: Halton(2,3) over a 1-pixel span (±0.5px), in NDC units.
+  glm::vec2 jitterNDC((halton(m_frameCounter + 1, 2) - 0.5f) * 2.0f /
                           static_cast<float>(m_swap.extent().width),
-                      (halton(m_frameCounter + 1, 3) - 0.5f) * 2.0f * 2.0f /
+                      (halton(m_frameCounter + 1, 3) - 0.5f) * 2.0f /
                           static_cast<float>(m_swap.extent().height));
   m_camera.setJitter(jitterNDC);
 
