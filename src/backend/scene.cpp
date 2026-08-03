@@ -89,7 +89,15 @@ VkBuffer createDeviceBuffer(Context& ctx, VkDeviceSize size, VkBufferUsageFlags 
   return buffer;
 }
 
-const std::array<Vertex, 24> kCubeVertices = {{
+// Float source data for the procedural meshes; encoded into the 16-byte
+// compressed Vertex format at build time.
+struct FloatVertex {
+  glm::vec3 pos;
+  glm::vec3 normal;
+  glm::vec2 uv;
+};
+
+const std::array<FloatVertex, 24> kCubeVertices = {{
     // +Z (normal +z)
     {{-0.5f, -0.5f, 0.5f}, {0, 0, 1}, {0.0f, 1.0f}}, {{0.5f, -0.5f, 0.5f}, {0, 0, 1}, {1.0f, 1.0f}},
     {{0.5f, 0.5f, 0.5f}, {0, 0, 1}, {1.0f, 0.0f}},   {{-0.5f, 0.5f, 0.5f}, {0, 0, 1}, {0.0f, 0.0f}},
@@ -121,7 +129,7 @@ constexpr std::array<uint16_t, 36> kCubeIndices = {{
 
 // Ground plane quad: 30x30 world units at y = -0.02 (just below the cubes so no
 // coplanar faces z-fight), UVs tiling every 4 world units.
-const std::array<Vertex, 4> kPlaneVertices = {{
+const std::array<FloatVertex, 4> kPlaneVertices = {{
     {{-15.0f, -0.02f, -15.0f}, {0, 1, 0}, {0.0f, 0.0f}},
     {{ 15.0f, -0.02f, -15.0f}, {0, 1, 0}, {4.0f, 0.0f}},
     {{ 15.0f, -0.02f,  15.0f}, {0, 1, 0}, {4.0f, 4.0f}},
@@ -194,13 +202,19 @@ void Scene::destroy(Context& ctx) {
 }
 
 bool Scene::createGeometry(Context& ctx) {
-  m_cpuVertices.assign(kCubeVertices.begin(), kCubeVertices.end());
+  m_cpuVertices.clear();
+  m_cpuVertices.reserve(kCubeVertices.size() + kPlaneVertices.size());
+  for (const FloatVertex& v : kCubeVertices) {
+    m_cpuVertices.push_back(Vertex::make(v.pos, v.normal, v.uv));
+  }
   m_cpuIndices.reserve(kCubeIndices.size() + kPlaneIndices.size());
   for (uint16_t index : kCubeIndices) {
     m_cpuIndices.push_back(index);
   }
   const uint32_t planeVertexBase = static_cast<uint32_t>(m_cpuVertices.size());
-  m_cpuVertices.insert(m_cpuVertices.end(), kPlaneVertices.begin(), kPlaneVertices.end());
+  for (const FloatVertex& v : kPlaneVertices) {
+    m_cpuVertices.push_back(Vertex::make(v.pos, v.normal, v.uv));
+  }
   for (uint16_t index : kPlaneIndices) {
     m_cpuIndices.push_back(planeVertexBase + index);
   }

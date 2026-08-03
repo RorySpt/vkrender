@@ -3,16 +3,50 @@
 #include "core/vk_types.hpp"
 #include "rhi/texture.hpp"
 
+#include <glm/gtc/packing.hpp>
+
+#include <cstdint>
+#include <cmath>
 #include <vector>
 
 namespace vkengine {
 
 class Context;
 
+// Compressed vertex: 16 bytes per vertex (vs 32 for float pos/normal/uv).
+//  - position: 3x half float
+//  - normal:   octahedral encoding, 2x half float
+//  - uv:       2x half float
 struct Vertex {
-  glm::vec3 pos;
-  glm::vec3 normal;
-  glm::vec2 uv;
+  std::uint16_t pos[3];
+  std::uint16_t oct[2];
+  std::uint16_t uv[2];
+  std::uint16_t pad; // align to 16 bytes
+
+  static Vertex make(const glm::vec3& p, const glm::vec3& n, const glm::vec2& u) {
+    glm::vec2 oct = encodeOctahedral(n);
+    Vertex v{};
+    v.pos[0] = glm::packHalf1x16(p.x);
+    v.pos[1] = glm::packHalf1x16(p.y);
+    v.pos[2] = glm::packHalf1x16(p.z);
+    v.oct[0] = glm::packHalf1x16(oct.x);
+    v.oct[1] = glm::packHalf1x16(oct.y);
+    v.uv[0] = glm::packHalf1x16(u.x);
+    v.uv[1] = glm::packHalf1x16(u.y);
+    return v;
+  }
+
+private:
+  static glm::vec2 encodeOctahedral(const glm::vec3& n) {
+    const float l1 = std::abs(n.x) + std::abs(n.y) + std::abs(n.z);
+    glm::vec3 v(n.x / l1, n.y / l1, n.z / l1);
+    glm::vec2 o(v.x, v.y);
+    if (v.z < 0.0f) {
+      o.x = (1.0f - std::abs(v.y)) * (v.x >= 0.0f ? 1.0f : -1.0f);
+      o.y = (1.0f - std::abs(v.x)) * (v.y >= 0.0f ? 1.0f : -1.0f);
+    }
+    return o;
+  }
 };
 
 // Simple orbit camera around a target point.

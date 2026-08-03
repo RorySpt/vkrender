@@ -1,8 +1,8 @@
 #version 450
 
-layout(location = 0) in vec3 inPos;
-layout(location = 1) in vec3 inNormal;
-layout(location = 2) in vec2 inUv;
+layout(location = 0) in vec3 inPos;      // half-float position
+layout(location = 1) in vec2 inOctNormal; // octahedral-encoded normal
+layout(location = 2) in vec2 inUv;        // half-float uv
 
 struct ObjectData {
     mat4 model;
@@ -41,6 +41,18 @@ layout(location = 4) out flat uint outTexIndex;
 layout(location = 5) out vec2 outMaterial; // metallic, roughness
 layout(location = 6) out vec2 outVelocity; // screen-space motion (UV units)
 
+// Decode an octahedral-encoded unit normal back to a 3D vector.
+vec3 decodeOctahedral(vec2 o) {
+    vec3 v = vec3(o, 1.0 - abs(o.x) - abs(o.y));
+    if (v.z < 0.0) {
+        float tx = (1.0 - abs(v.y)) * (v.x >= 0.0 ? 1.0 : -1.0);
+        float ty = (1.0 - abs(v.x)) * (v.y >= 0.0 ? 1.0 : -1.0);
+        v.x = tx;
+        v.y = ty;
+    }
+    return normalize(v);
+}
+
 void main() {
     ObjectData obj = objectBuffer.objects[gl_InstanceIndex];
     vec4 world = obj.model * vec4(inPos, 1.0);
@@ -57,7 +69,7 @@ void main() {
     outVelocity = (prevNd - curNd + (ubo.jitter.xy - ubo.prevJitter.xy)) * 0.5;
 
     outWorldPos = world.xyz;
-    outWorldNormal = mat3(obj.model) * inNormal;
+    outWorldNormal = mat3(obj.model) * decodeOctahedral(inOctNormal);
     outUv = inUv;
     outColor = obj.color;
     outTexIndex = uint(obj.params.x);

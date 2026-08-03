@@ -862,9 +862,9 @@ void Renderer::createPipelines() {
   VertexLayout vertexLayout;
   vertexLayout.bindings = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX}};
   vertexLayout.attributes = {
-      {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)},
-      {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
-      {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)},
+      {0, 0, VK_FORMAT_R16G16B16_SFLOAT, offsetof(Vertex, pos)},
+      {1, 0, VK_FORMAT_R16G16_SFLOAT, offsetof(Vertex, oct)},
+      {2, 0, VK_FORMAT_R16G16_SFLOAT, offsetof(Vertex, uv)},
   };
   std::vector<VkDescriptorSetLayout> sceneSetLayouts = {m_sceneSetLayout, m_sceneUboLayout,
                                                         m_sceneObjectLayout, m_lightsLayout};
@@ -901,7 +901,7 @@ void Renderer::createPipelines() {
   VkPushConstantRange shadowPushConstant{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4)};
   VertexLayout shadowVertexLayout;
   shadowVertexLayout.bindings = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX}};
-  shadowVertexLayout.attributes = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)}};
+  shadowVertexLayout.attributes = {{0, 0, VK_FORMAT_R16G16B16_SFLOAT, offsetof(Vertex, pos)}};
   m_shadowPipeline = Pipeline::create(m_ctx, shadowVs, shadowFs, shadowVertexLayout,
                                       {m_sceneObjectLayout}, &shadowPushConstant, 1, {},
                                       m_depthFormat, VK_SAMPLE_COUNT_1_BIT, 1.0f, 1.0f);

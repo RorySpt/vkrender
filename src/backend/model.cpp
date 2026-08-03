@@ -124,11 +124,12 @@ bool Model::loadFromFile(Context& ctx, const std::string& path) {
       const uint32_t baseVertex = static_cast<uint32_t>(vertices.size());
       const uint32_t firstIndex = static_cast<uint32_t>(indices.size());
       for (cgltf_size v = 0; v < posAcc->count; ++v) {
-        Vertex vertex{};
-        cgltf_accessor_read_float(posAcc, v, &vertex.pos.x, 3);
-        if (nrmAcc && v < nrmAcc->count) cgltf_accessor_read_float(nrmAcc, v, &vertex.normal.x, 3);
-        if (uvAcc && v < uvAcc->count) cgltf_accessor_read_float(uvAcc, v, &vertex.uv.x, 2);
-        vertices.push_back(vertex);
+        glm::vec3 p{0.0f}, n{0.0f, 0.0f, 1.0f};
+        glm::vec2 u{0.0f};
+        cgltf_accessor_read_float(posAcc, v, &p.x, 3);
+        if (nrmAcc && v < nrmAcc->count) cgltf_accessor_read_float(nrmAcc, v, &n.x, 3);
+        if (uvAcc && v < uvAcc->count) cgltf_accessor_read_float(uvAcc, v, &u.x, 2);
+        vertices.push_back(Vertex::make(p, n, u));
       }
       const cgltf_size indexCount = prim->indices ? prim->indices->count : posAcc->count;
       for (cgltf_size i = 0; i < indexCount; ++i) {
