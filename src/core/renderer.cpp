@@ -186,6 +186,13 @@ void Renderer::destroyTaaHistory() {
 
 void Renderer::recreateSwapchain() {
   vkDeviceWaitIdle(m_ctx.device());
+  // If the surface has collapsed to zero size (e.g. during minimize), keep the
+  // existing swapchain; creating one with a 0x0 extent would fail.
+  VkExtent2D fbSize = m_app->framebufferSize();
+  if (fbSize.width == 0 || fbSize.height == 0) {
+    spdlog::info("Swapchain recreate deferred (surface size is zero)");
+    return;
+  }
   m_pool.reset(); // old-size transient attachments no longer needed
   destroyTaaHistory();
   destroyPresentSemaphores();
@@ -1186,6 +1193,16 @@ void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& 
 
 void Renderer::drawFrame() {
   checkShaderHotReload();
+  // Minimized or zero-size surface: there is nothing to render to. Wait for a
+  // window event (restore/resize) instead of spinning or rebuilding the
+  // swapchain with an invalid 0x0 extent.
+  VkExtent2D fbSize = m_app->framebufferSize();
+  if (m_app->iconified() || fbSize.width == 0 || fbSize.height == 0 ||
+      m_swap.handle() == VK_NULL_HANDLE) {
+    glfwWaitEvents();
+    return;
+  }
+
   VkDevice device = m_ctx.device();
   Frame& frame = m_frames[m_frameIndex];
   vkWaitForFences(device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX);

@@ -17,6 +17,8 @@ public:
 
   bool shouldClose() const { return glfwWindowShouldClose(m_window); }
   void pollEvents() { glfwPollEvents(); }
+  // True while the window is minimized/iconified (no drawable surface).
+  bool iconified() const { return glfwGetWindowAttrib(m_window, GLFW_ICONIFIED) != 0; }
 
   GLFWwindow* window() const { return m_window; }
   VkExtent2D framebufferSize() const;

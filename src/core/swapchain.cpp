@@ -21,6 +21,11 @@ void Swapchain::create(Context& ctx, uint32_t width, uint32_t height) {
 
   m_format = ctx.chooseSurfaceFormat().format;
   m_extent = ctx.chooseExtent(width, height);
+  if (m_extent.width == 0 || m_extent.height == 0) {
+    // Surface has no area (window minimized); defer creation rather than abort.
+    spdlog::warn("Swapchain creation deferred (extent {}x{})", m_extent.width, m_extent.height);
+    return;
+  }
   VkPresentModeKHR presentMode = ctx.choosePresentMode();
 
   VkSwapchainCreateInfoKHR createInfo{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
