@@ -69,10 +69,17 @@ private:
     uint8_t pad[3] = {0, 0, 0};
   };
 
+  // Point light: pos.w = influence radius, color.w = intensity.
+  struct PointLight {
+    glm::vec4 pos;
+    glm::vec4 color;
+  };
+
   static constexpr uint32_t kBindlessTextureCount = 16;
   static constexpr uint32_t kShadowMapSize = 2048;
   static constexpr uint32_t kMaxPasses = 5; // cull, shadow, scene, post, ui
   static constexpr uint32_t kCullWorkgroup = 64;
+  static constexpr uint32_t kMaxPointLights = 8;
 
   uint32_t objectCount() const { return static_cast<uint32_t>(m_sceneObjects.size()); }
 
@@ -152,6 +159,7 @@ private:
   glm::mat4 m_lightVP = glm::mat4(1.0f);
   uint32_t m_groundMeshId = 0; // mesh record of the ground plane (in m_meshes)
   std::vector<SceneObject> m_sceneObjects; // data-driven scene (built by buildScene)
+  std::vector<PointLight> m_pointLights;   // point lights (written to the lights SSBO)
 
   // Graph resource handles: members (not stack locals) because the graph's
   // declare/record lambdas run inside execute(), after buildGraph() returns.
@@ -186,6 +194,14 @@ private:
   VkDescriptorSetLayout m_sceneSetLayout = VK_NULL_HANDLE;
   VkDescriptorPool m_sceneSetPool = VK_NULL_HANDLE;
   VkDescriptorSet m_sceneSet = VK_NULL_HANDLE;
+
+  // Point-light SSBO (set 3): host-visible, fixed max array + count in misc.y.
+  VkBuffer m_lightsBuffer = VK_NULL_HANDLE;
+  VmaAllocation m_lightsAlloc = VK_NULL_HANDLE;
+  void* m_lightsMapped = nullptr;
+  VkDescriptorSetLayout m_lightsLayout = VK_NULL_HANDLE;
+  VkDescriptorPool m_lightsPool = VK_NULL_HANDLE;
+  VkDescriptorSet m_lightsSet = VK_NULL_HANDLE;
 
   // Persistent 2D shadow map (depth only) + shadow comparison sampler.
   VkImage m_shadowImage = VK_NULL_HANDLE;

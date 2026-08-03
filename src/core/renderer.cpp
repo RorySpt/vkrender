@@ -238,6 +238,7 @@ void Renderer::beginImGuiFrame() {
   }
   ImGui::Separator();
   ImGui::Text("Draw objects: %u", objectCount());
+  ImGui::Text("Point lights: %zu", m_pointLights.size());
   uint64_t hits = m_pool.hits();
   uint64_t misses = m_pool.misses();
   float hitRate = (hits + misses) > 0 ? 100.0f * static_cast<float>(hits) /
@@ -445,10 +446,20 @@ void Renderer::destroyDynamicBuffers() {
       frame.uboBuffer = VK_NULL_HANDLE;
     }
   }
+  if (m_lightsBuffer) {
+    vkDestroyBuffer(m_ctx.device(), m_lightsBuffer, nullptr);
+    vmaFreeMemory(m_ctx.allocator(), m_lightsAlloc);
+    m_lightsBuffer = VK_NULL_HANDLE;
+  }
 }
 
 void Renderer::createDescriptors() {
   VkDevice device = m_ctx.device();
+
+  // Point-light SSBO must exist before the set-3 descriptor below is written.
+  createHostBuffer(m_ctx.allocator(), kMaxPointLights * sizeof(PointLight),
+                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, m_lightsBuffer, m_lightsAlloc,
+                   m_lightsMapped);
 
   // post pass: scene resolve color, sampled (set 0)
   VkDescriptorSetLayoutBinding binding =
@@ -626,10 +637,48 @@ void Renderer::createDescriptors() {
   for (Frame& frame : m_frames) {
     vkAllocateDescriptorSets(device, &allocInfo, &frame.objectSet);
   }
+
+  // Set 3: point-light SSBO (read by the scene fragment shader).
+  VkDescriptorSetLayoutBinding lightBinding =
+      descSetLayoutBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT);
+  VkDescriptorSetLayoutCreateInfo lightLayoutCI{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  lightLayoutCI.bindingCount = 1;
+  lightLayoutCI.pBindings = &lightBinding;
+  vkCreateDescriptorSetLayout(device, &lightLayoutCI, nullptr, &m_lightsLayout);
+
+  VkDescriptorPoolSize lightPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+  VkDescriptorPoolCreateInfo lightPoolCI{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  lightPoolCI.maxSets = 1;
+  lightPoolCI.poolSizeCount = 1;
+  lightPoolCI.pPoolSizes = &lightPoolSize;
+  vkCreateDescriptorPool(device, &lightPoolCI, nullptr, &m_lightsPool);
+
+  VkDescriptorSetAllocateInfo lightAllocInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  lightAllocInfo.descriptorPool = m_lightsPool;
+  lightAllocInfo.descriptorSetCount = 1;
+  lightAllocInfo.pSetLayouts = &m_lightsLayout;
+  vkAllocateDescriptorSets(device, &lightAllocInfo, &m_lightsSet);
+
+  VkDescriptorBufferInfo lightsInfo{m_lightsBuffer, 0, VK_WHOLE_SIZE};
+  VkWriteDescriptorSet lightWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  lightWrite.dstSet = m_lightsSet;
+  lightWrite.dstBinding = 0;
+  lightWrite.descriptorCount = 1;
+  lightWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+  lightWrite.pBufferInfo = &lightsInfo;
+  vkUpdateDescriptorSets(device, 1, &lightWrite, 0, nullptr);
 }
 
 void Renderer::destroyDescriptors() {
   VkDevice device = m_ctx.device();
+  if (m_lightsPool) {
+    vkDestroyDescriptorPool(device, m_lightsPool, nullptr);
+    m_lightsPool = VK_NULL_HANDLE;
+  }
+  if (m_lightsLayout) {
+    vkDestroyDescriptorSetLayout(device, m_lightsLayout, nullptr);
+    m_lightsLayout = VK_NULL_HANDLE;
+  }
   if (m_sceneObjectPool) {
     vkDestroyDescriptorPool(device, m_sceneObjectPool, nullptr);
     m_sceneObjectPool = VK_NULL_HANDLE;
@@ -711,7 +760,7 @@ void Renderer::createPipelines() {
       {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)},
   };
   std::vector<VkDescriptorSetLayout> sceneSetLayouts = {m_sceneSetLayout, m_sceneUboLayout,
-                                                        m_sceneObjectLayout};
+                                                        m_sceneObjectLayout, m_lightsLayout};
   m_scenePipeline = Pipeline::create(m_ctx, vs, fs, vertexLayout, sceneSetLayouts, nullptr, 0,
                                      std::vector<VkFormat>{m_colorFormat}, m_depthFormat, m_samples);
 
@@ -849,7 +898,19 @@ void Renderer::buildScene() {
   ground.group = 2;
   m_sceneObjects.push_back(ground);
 
-  spdlog::info("Scene built: {} objects", m_sceneObjects.size());
+  // Point lights around the scene (warm/cool contrast).
+  m_pointLights.clear();
+  auto addLight = [&](glm::vec3 p, float radius, glm::vec3 c, float intensity) {
+    m_pointLights.push_back({glm::vec4(p, radius), glm::vec4(c, intensity)});
+  };
+  addLight({6.0f, 4.0f, 6.0f}, 12.0f, {1.0f, 0.62f, 0.28f}, 2.0f);  // warm orange
+  addLight({-6.0f, 3.0f, -6.0f}, 12.0f, {0.35f, 0.55f, 1.0f}, 1.6f); // cool blue
+  addLight({0.0f, 6.0f, -8.0f}, 10.0f, {0.25f, 0.85f, 0.7f}, 1.1f);  // teal
+  addLight({-7.0f, 2.0f, 5.0f}, 10.0f, {1.0f, 0.9f, 0.7f}, 1.2f);    // warm white
+  addLight({7.0f, 5.0f, -4.0f}, 10.0f, {0.9f, 0.45f, 0.35f}, 1.2f);  // warm pink-red
+
+  spdlog::info("Scene built: {} objects, {} point lights", m_sceneObjects.size(),
+               m_pointLights.size());
 }
 
 void Renderer::fillObjects(float time, ObjectData* out) {
@@ -860,6 +921,18 @@ void Renderer::fillObjects(float time, ObjectData* out) {
     float radius = maxScale * m_meshes[meshId].bounds.w;
     out[idx] = {model, color, params, glm::vec4(glm::vec3(model[3]), radius), meshId};
   };
+
+  // Point lights are static; copy them into the host-visible SSBO each frame.
+  uint32_t lightCount = static_cast<uint32_t>(m_pointLights.size());
+  for (uint32_t i = 0; i < kMaxPointLights; ++i) {
+    PointLight& dst = static_cast<PointLight*>(m_lightsMapped)[i];
+    if (i < lightCount) {
+      dst = m_pointLights[i];
+    } else {
+      dst.pos = glm::vec4(0.0f, -1000.0f, 0.0f, 1.0f); // far away, zero contribution
+      dst.color = glm::vec4(0.0f);
+    }
+  }
 
   const glm::mat4 cubeGroupRot =
       glm::rotate(glm::mat4(1.0f), time * 0.4f, glm::vec3(0.0f, 1.0f, 0.0f));
@@ -965,7 +1038,8 @@ void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& 
   ubo->lightDir = glm::vec4(lightDir, 0.0f);
   ubo->lightColor = glm::vec4(3.2f, 2.8f, 2.2f, 1.0f);   // HDR intensity (warm sunlight)
   ubo->ambient = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);     // IBL intensity scale
-  ubo->misc = glm::vec4(static_cast<float>(objectCount()), 0.0f, 0.0f, 0.0f);
+  ubo->misc = glm::vec4(static_cast<float>(objectCount()),
+                        static_cast<float>(m_pointLights.size()), 0.0f, 0.0f);
 }
 
 void Renderer::drawFrame() {
@@ -1202,9 +1276,9 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
         vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
 
         vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_scenePipeline.pipeline());
-        VkDescriptorSet sceneSets[3] = {m_sceneSet, frame.uboSet, frame.objectSet};
+        VkDescriptorSet sceneSets[4] = {m_sceneSet, frame.uboSet, frame.objectSet, m_lightsSet};
         vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                m_scenePipeline.layout(), 0, 3, sceneSets, 0, nullptr);
+                                m_scenePipeline.layout(), 0, 4, sceneSets, 0, nullptr);
         VkDeviceSize zero = 0;
         vkCmdBindVertexBuffers(ctx.cmd(), 0, 1, &m_geometryVertexBuffer, &zero);
         vkCmdBindIndexBuffer(ctx.cmd(), m_geometryIndexBuffer, 0, VK_INDEX_TYPE_UINT32);

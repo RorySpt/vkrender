@@ -23,7 +23,17 @@ layout(set = 1, binding = 0) uniform SceneUBO {
     vec4 lightDir;   // normalized direction toward the directional light
     vec4 lightColor;
     vec4 ambient;
+    vec4 misc;       // x = object count, y = point light count
 } ubo;
+
+struct PointLight {
+    vec4 pos;   // xyz = world position, w = radius
+    vec4 color; // rgb = color, w = intensity
+};
+
+layout(set = 3, binding = 0) readonly buffer LightsBuffer {
+    PointLight lights[8];
+} lightsBuf;
 
 const float PI = 3.14159265359;
 
@@ -84,6 +94,24 @@ void main() {
     vec3 specular = (NDF * G * F) / max(4.0 * max(dot(N, V), 0.0) * NdotL, 0.001);
     vec3 kD = (1.0 - F) * (1.0 - metallic);
     vec3 Lo = (kD * baseColor + specular) * radiance;
+
+    // Point lights (no shadows): loop over the light SSBO, reusing kD/F0 and
+    // re-evaluating the BRDF per light (each has its own half vector).
+    for (int i = 0; i < int(ubo.misc.y); ++i) {
+        PointLight pl = lightsBuf.lights[i];
+        vec3 Lp = pl.pos.xyz - inWorldPos;
+        float dist = length(Lp);
+        Lp = Lp / max(dist, 1e-4);
+        float ndl = max(dot(N, Lp), 0.0);
+        if (ndl <= 0.0) continue;
+        float atten = 1.0 / (1.0 + (dist / pl.pos.w) * (dist / pl.pos.w));
+        vec3 Hp = normalize(V + Lp);
+        vec3 Fp = fresnelSchlick(max(dot(Hp, V), 0.0), F0);
+        float NDFp = distributionGGX(N, Hp, roughness);
+        float Gp = geometrySmith(N, V, Lp, roughness);
+        vec3 specp = (NDFp * Gp * Fp) / max(4.0 * max(dot(N, V), 0.0) * ndl, 0.001);
+        Lo += (kD * baseColor + specp) * (pl.color.rgb * pl.color.w * atten * ndl);
+    }
 
     // Image-based lighting: irradiance (diffuse) + prefiltered specular + BRDF LUT.
     const float MAX_REFLECTION_LOD = 7.0;
