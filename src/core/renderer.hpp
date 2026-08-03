@@ -241,7 +241,7 @@ private:
   VkFormat m_colorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
   VkFormat m_depthFormat = VK_FORMAT_D32_SFLOAT;
   VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_4_BIT;
-  float m_exposure = 0.85f;
+  float m_exposure = 0.72f;
 
   // Dear ImGui debug overlay.
   VkDescriptorPool m_imguiPool = VK_NULL_HANDLE;
