@@ -1028,16 +1028,28 @@ void Renderer::buildScene() {
   ground.group = 2;
   m_sceneObjects.push_back(ground);
 
-  // Point lights around the scene (warm/cool contrast).
+  // Point lights around the scene (warm/cool contrast), low to the ground with
+  // tight falloff. Each gets a small emissive marker sphere so its position is
+  // visible.
   m_pointLights.clear();
   auto addLight = [&](glm::vec3 p, float radius, glm::vec3 c, float intensity) {
     m_pointLights.push_back({glm::vec4(p, radius), glm::vec4(c, intensity)});
+    SceneObject marker;
+    marker.pos = p;
+    marker.scale = glm::vec3(0.2f);
+    marker.color = glm::vec4(c, 1.0f);
+    marker.emissive = 1.0f;
+    marker.texIndex = 0;
+    marker.roughness = 0.5f;
+    marker.meshId = 1; // the glTF sphere mesh
+    marker.group = 2;  // static
+    m_sceneObjects.push_back(marker);
   };
-  addLight({6.0f, 4.0f, 6.0f}, 12.0f, {1.0f, 0.62f, 0.28f}, 2.0f);  // warm orange
-  addLight({-6.0f, 3.0f, -6.0f}, 12.0f, {0.35f, 0.55f, 1.0f}, 1.6f); // cool blue
-  addLight({0.0f, 6.0f, -8.0f}, 10.0f, {0.25f, 0.85f, 0.7f}, 1.1f);  // teal
-  addLight({-7.0f, 2.0f, 5.0f}, 10.0f, {1.0f, 0.9f, 0.7f}, 1.2f);    // warm white
-  addLight({7.0f, 5.0f, -4.0f}, 10.0f, {0.9f, 0.45f, 0.35f}, 1.2f);  // warm pink-red
+  addLight({6.0f, 1.2f, 6.0f}, 5.0f, {1.0f, 0.62f, 0.28f}, 2.0f);   // warm orange
+  addLight({-6.0f, 1.2f, -6.0f}, 5.0f, {0.35f, 0.55f, 1.0f}, 1.6f); // cool blue
+  addLight({0.0f, 2.0f, -8.0f}, 4.0f, {0.25f, 0.85f, 0.7f}, 1.1f);  // teal
+  addLight({-7.0f, 1.0f, 5.0f}, 4.0f, {1.0f, 0.9f, 0.7f}, 1.2f);    // warm white
+  addLight({7.0f, 1.5f, -4.0f}, 4.0f, {0.9f, 0.45f, 0.35f}, 1.2f);  // warm pink-red
 
   spdlog::info("Scene built: {} objects, {} point lights", m_sceneObjects.size(),
                m_pointLights.size());
@@ -1082,7 +1094,7 @@ void Renderer::fillObjects(float time, ObjectData* out) {
     if (o.group == 0) model = cubeGroupRot * model;
     else if (o.group == 1) model = sphereGroupRot * model;
     writeObject(idx++, model, m_prevModels[i], o.color,
-                glm::vec4(static_cast<float>(o.texIndex), o.metallic, o.roughness, 0.0f),
+                glm::vec4(static_cast<float>(o.texIndex), o.metallic, o.roughness, o.emissive),
                 o.meshId);
     m_prevModels[i] = model;
   }

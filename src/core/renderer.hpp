@@ -67,6 +67,7 @@ private:
     glm::vec4 color{1.0f};
     float metallic = 0.0f;
     float roughness = 0.5f;
+    float emissive = 0.0f; // >0.5: render color unlit (light markers)
     int32_t texIndex = 0;
     uint32_t meshId = 0;
     uint8_t group = 0; // 0 = cube grid, 1 = sphere grid, 2 = static ground

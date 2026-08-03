@@ -38,7 +38,7 @@ layout(location = 1) out vec3 outWorldPos;
 layout(location = 2) out vec3 outWorldNormal;
 layout(location = 3) out vec4 outColor;
 layout(location = 4) out flat uint outTexIndex;
-layout(location = 5) out vec2 outMaterial; // metallic, roughness
+layout(location = 5) out vec3 outMaterial; // metallic, roughness, emissive
 layout(location = 6) out vec2 outVelocity; // screen-space motion (UV units)
 
 // Decode an octahedral-encoded unit normal back to a 3D vector.
@@ -74,5 +74,5 @@ void main() {
     outUv = inUv;
     outColor = obj.color;
     outTexIndex = uint(obj.params.x);
-    outMaterial = obj.params.yz;
+    outMaterial = obj.params.yzw;
 }

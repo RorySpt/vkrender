@@ -6,7 +6,7 @@ layout(location = 1) in vec3 inWorldPos;
 layout(location = 2) in vec3 inWorldNormal;
 layout(location = 3) in vec4 inColor;
 layout(location = 4) in flat uint inTexIndex;
-layout(location = 5) in vec2 inMaterial; // metallic, roughness
+layout(location = 5) in vec3 inMaterial; // metallic, roughness, emissive
 layout(location = 6) in vec2 inVelocity; // screen-space motion (UV units)
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec2 outVelocity;
@@ -86,6 +86,13 @@ void main() {
     vec3 baseColor = texture(uTextures[nonuniformEXT(inTexIndex)], inUv).rgb * inColor.rgb;
     float metallic = clamp(inMaterial.x, 0.0, 1.0);
     float roughness = clamp(inMaterial.y, 0.04, 1.0);
+
+    // Emissive light markers: output the raw color with no lighting/shadow.
+    if (inMaterial.z > 0.5) {
+        outColor = vec4(inColor.rgb, 1.0);
+        outVelocity = inVelocity;
+        return;
+    }
 
     vec3 F0 = mix(vec3(0.04), baseColor, metallic);
     float NdotL = max(dot(N, L), 0.0);
