@@ -17,6 +17,8 @@ public:
   bool init(Context& ctx);
   void destroy(Context& ctx);
 
+  VkImageView envView() const { return m_env.view; }
+  VkSampler envSampler() const { return m_env.sampler; }
   VkImageView irradianceView() const { return m_irr.view; }
   VkSampler irradianceSampler() const { return m_irr.sampler; }
   VkImageView prefilterView() const { return m_prefilter.view; }

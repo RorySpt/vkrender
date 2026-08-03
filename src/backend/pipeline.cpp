@@ -50,7 +50,7 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs,
                           const VkPushConstantRange* pushConstants, uint32_t pcCount,
                           const std::vector<VkFormat>& colorFormats, VkFormat depthFormat,
                           VkSampleCountFlagBits samples, float depthBiasConstant,
-                          float depthBiasSlope) {
+                          float depthBiasSlope, bool depthTest) {
   VkDevice device = ctx.device();
   Pipeline result;
 
@@ -84,7 +84,8 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs,
   rasterization.depthBiasConstantFactor = depthBiasConstant;
   rasterization.depthBiasSlopeFactor = depthBiasSlope;
   VkPipelineMultisampleStateCreateInfo multisample = multisampleCI(samples);
-  VkPipelineDepthStencilStateCreateInfo depthStencil = depthStencilCI(depthFormat != VK_FORMAT_UNDEFINED);
+  VkPipelineDepthStencilStateCreateInfo depthStencil =
+      depthStencilCI(depthFormat != VK_FORMAT_UNDEFINED && depthTest);
   VkPipelineColorBlendAttachmentState blendAttachment;
   VkPipelineColorBlendStateCreateInfo colorBlend;
   if (colorFormats.empty()) {

@@ -8,12 +8,12 @@ layout(set = 0, binding = 1) uniform samplerCube environment;
 const float PI = 3.14159265359;
 
 vec3 faceDirection(int face, vec2 uv) {
-    if (face == 0) return vec3(1.0, uv.y, -uv.x);
-    if (face == 1) return vec3(-1.0, uv.y, uv.x);
-    if (face == 2) return vec3(uv.x, 1.0, -uv.y);
-    if (face == 3) return vec3(uv.x, -1.0, uv.y);
-    if (face == 4) return vec3(uv.x, uv.y, 1.0);
-    return vec3(-uv.x, uv.y, -1.0);
+    if (face == 0) return vec3(1.0, -uv.y, -uv.x);
+    if (face == 1) return vec3(-1.0, -uv.y, uv.x);
+    if (face == 2) return vec3(uv.x, 1.0, uv.y);
+    if (face == 3) return vec3(uv.x, -1.0, -uv.y);
+    if (face == 4) return vec3(uv.x, -uv.y, 1.0);
+    return vec3(-uv.x, -uv.y, -1.0);
 }
 
 float radicalInverseVdC(uint bits) {
@@ -39,7 +39,7 @@ vec3 cosineSampleHemisphere(vec2 xi) {
 void main() {
     ivec3 id = ivec3(gl_GlobalInvocationID.xyz);
     ivec2 dim = imageSize(outIrradiance);
-    vec2 uv = (vec2(id.xy) + 0.5) / vec2(dim);
+    vec2 uv = (vec2(id.xy) + 0.5) / vec2(dim) * 2.0 - 1.0;
     vec3 normal = normalize(faceDirection(id.z, uv));
 
     vec3 up = abs(normal.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -52,7 +52,10 @@ void main() {
         vec2 xi = hammersley(i, samples);
         vec3 localDir = cosineSampleHemisphere(xi);
         vec3 worldDir = right * localDir.x + normal * localDir.y + tangent * localDir.z;
-        irradiance += texture(environment, worldDir).rgb * max(dot(worldDir, normal), 0.0);
+        vec3 sampleDir = vec3(worldDir.x, -worldDir.y, worldDir.z);
+        // cosineSampleHemisphere has PDF = cos(theta) / PI, so the cosine
+        // term in the irradiance integral is already accounted for by the PDF.
+        irradiance += texture(environment, sampleDir).rgb;
     }
     irradiance *= PI / float(samples);
 

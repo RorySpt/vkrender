@@ -147,7 +147,7 @@ inline VkImageViewCreateInfo imageViewCI(VkImage image, VkFormat format, VkImage
 
 inline VkSamplerCreateInfo samplerCI(VkFilter magFilter = VK_FILTER_LINEAR,
                                      VkSamplerAddressMode addressMode = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-                                     float maxLod = 1.0f) {
+                                     float maxLod = 1.0f, float maxAnisotropy = 1.0f) {
   VkSamplerCreateInfo ci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   ci.magFilter = magFilter;
   ci.minFilter = magFilter;
@@ -155,8 +155,8 @@ inline VkSamplerCreateInfo samplerCI(VkFilter magFilter = VK_FILTER_LINEAR,
   ci.addressModeU = addressMode;
   ci.addressModeV = addressMode;
   ci.addressModeW = addressMode;
-  ci.anisotropyEnable = VK_FALSE;
-  ci.maxAnisotropy = 1.0f;
+  ci.anisotropyEnable = maxAnisotropy > 1.0f ? VK_TRUE : VK_FALSE;
+  ci.maxAnisotropy = maxAnisotropy;
   ci.compareEnable = VK_FALSE;
   ci.minLod = 0.0f;
   ci.maxLod = maxLod;

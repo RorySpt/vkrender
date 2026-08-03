@@ -12,12 +12,12 @@ layout(push_constant) uniform PushConstants {
 const float PI = 3.14159265359;
 
 vec3 faceDirection(int face, vec2 uv) {
-    if (face == 0) return vec3(1.0, uv.y, -uv.x);
-    if (face == 1) return vec3(-1.0, uv.y, uv.x);
-    if (face == 2) return vec3(uv.x, 1.0, -uv.y);
-    if (face == 3) return vec3(uv.x, -1.0, uv.y);
-    if (face == 4) return vec3(uv.x, uv.y, 1.0);
-    return vec3(-uv.x, uv.y, -1.0);
+    if (face == 0) return vec3(1.0, -uv.y, -uv.x);
+    if (face == 1) return vec3(-1.0, -uv.y, uv.x);
+    if (face == 2) return vec3(uv.x, 1.0, uv.y);
+    if (face == 3) return vec3(uv.x, -1.0, -uv.y);
+    if (face == 4) return vec3(uv.x, -uv.y, 1.0);
+    return vec3(-uv.x, -uv.y, -1.0);
 }
 
 float radicalInverseVdC(uint bits) {
@@ -49,7 +49,7 @@ void main() {
     ivec3 id = ivec3(gl_GlobalInvocationID.xyz);
     ivec2 dim = imageSize(outPrefilter);
     if (any(greaterThanEqual(id.xy, dim))) return;
-    vec2 uv = (vec2(id.xy) + 0.5) / vec2(dim);
+    vec2 uv = (vec2(id.xy) + 0.5) / vec2(dim) * 2.0 - 1.0;
     vec3 normal = normalize(faceDirection(id.z, uv));
     vec3 view = normal; // prefiltered around the reflection direction (N == V)
 
@@ -57,18 +57,19 @@ void main() {
     uint sampleCount = uint(pc.params.y);
 
     vec3 prefiltered = vec3(0.0);
-    uint total = 0u;
+    float totalWeight = 0.0;
     for (uint i = 0u; i < sampleCount; ++i) {
         vec2 xi = hammersley(i, sampleCount);
         vec3 h = importanceSampleGGX(xi, normal, roughness);
         vec3 light = normalize(2.0 * dot(view, h) * h - view);
         float ndotl = max(dot(normal, light), 0.0);
         if (ndotl > 0.0) {
-            prefiltered += texture(environment, light).rgb * ndotl;
-            total++;
+            vec3 sampleDir = vec3(light.x, -light.y, light.z);
+            prefiltered += texture(environment, sampleDir).rgb * ndotl;
+            totalWeight += ndotl;
         }
     }
-    prefiltered /= float(max(total, 1u));
+    prefiltered /= max(totalWeight, 1e-4);
 
     imageStore(outPrefilter, id, vec4(prefiltered, 1.0));
 }

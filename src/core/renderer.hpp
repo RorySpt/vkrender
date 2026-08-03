@@ -60,7 +60,8 @@ private:
   static constexpr int kSphereGridSize = 5;
   static constexpr uint32_t kSphereCount =
       static_cast<uint32_t>(kSphereGridSize) * static_cast<uint32_t>(kSphereGridSize);
-  static constexpr uint32_t kTotalObjects = kInstanceCount + kSphereCount;
+  static constexpr uint32_t kGroundCount = 1;
+  static constexpr uint32_t kTotalObjects = kInstanceCount + kSphereCount + kGroundCount;
   static constexpr uint32_t kBindlessTextureCount = 16;
   static constexpr uint32_t kShadowMapSize = 2048;
   static constexpr uint32_t kMaxPasses = 5; // cull, shadow, scene, post, ui
@@ -133,11 +134,13 @@ private:
   VmaAllocation m_meshDataAlloc = VK_NULL_HANDLE;
   std::vector<MeshData> m_meshes;
   Pipeline m_scenePipeline;
+  Pipeline m_skyPipeline;
   Pipeline m_shadowPipeline;
   Pipeline m_cullPipeline;
   Pipeline m_postPipeline;
   Camera m_camera;
   glm::mat4 m_lightVP = glm::mat4(1.0f);
+  uint32_t m_groundMeshId = 0; // mesh record of the ground plane (in m_meshes)
 
   // Graph resource handles: members (not stack locals) because the graph's
   // declare/record lambdas run inside execute(), after buildGraph() returns.
@@ -182,7 +185,7 @@ private:
   VkFormat m_colorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
   VkFormat m_depthFormat = VK_FORMAT_D32_SFLOAT;
   VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_4_BIT;
-  float m_exposure = 1.0f;
+  float m_exposure = 0.85f;
 
   // Dear ImGui debug overlay.
   VkDescriptorPool m_imguiPool = VK_NULL_HANDLE;

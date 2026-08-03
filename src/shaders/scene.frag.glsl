@@ -53,7 +53,9 @@ float geometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
 float computeShadow(vec3 worldPos) {
     vec4 lightPos = ubo.lightVP * vec4(worldPos, 1.0);
     vec3 ndc = lightPos.xyz / lightPos.w;
-    vec3 uvz = ndc * 0.5 + 0.5;
+    // lightVP already emits Vulkan clip-space depth in [0, 1]. Only the
+    // screen axes need the NDC-to-texture remap.
+    vec3 uvz = vec3(ndc.xy * 0.5 + 0.5, ndc.z);
     if (uvz.x < 0.0 || uvz.x > 1.0 || uvz.y < 0.0 || uvz.y > 1.0 || uvz.z < 0.0 || uvz.z > 1.0) {
         return 1.0; // outside the shadow volume -> fully lit
     }
@@ -84,14 +86,17 @@ void main() {
     vec3 Lo = (kD * baseColor + specular) * radiance;
 
     // Image-based lighting: irradiance (diffuse) + prefiltered specular + BRDF LUT.
-    const float MAX_REFLECTION_LOD = 6.0;
-    vec3 irradiance = texture(uIrradiance, N).rgb;
+    const float MAX_REFLECTION_LOD = 7.0;
+    vec3 irradiance = max(texture(uIrradiance, vec3(N.x, -N.y, N.z)).rgb, vec3(0.0));
     vec3 diffuseIBL = irradiance * baseColor;
-    vec3 R = reflect(-V, N);
-    vec3 prefiltered = textureLod(uPrefilter, R, roughness * MAX_REFLECTION_LOD).rgb;
-    vec2 brdf = texture(uBrdfLut, vec2(max(dot(N, V), 0.0), roughness)).rg;
-    vec3 specularIBL = prefiltered * (F * brdf.x + brdf.y);
-    vec3 ambient = (kD * diffuseIBL + specularIBL) * ubo.ambient.rgb;
 
-    outColor = vec4(ambient + Lo, 1.0);
+    vec3 R = reflect(-V, N);
+    vec3 prefiltered = max(textureLod(uPrefilter, vec3(R.x, -R.y, R.z),
+                                      roughness * MAX_REFLECTION_LOD).rgb,
+                            vec3(0.0));
+    vec2 brdf = max(texture(uBrdfLut, vec2(max(dot(N, V), 0.0), roughness)).rg,
+                    vec2(0.0));
+    vec3 specularIBL = prefiltered * (F * brdf.x + brdf.y);
+    vec3 ambient = max((kD * diffuseIBL + specularIBL) * ubo.ambient.rgb, vec3(0.0));
+    outColor = vec4(max(ambient + Lo, vec3(0.0)), 1.0);
 }

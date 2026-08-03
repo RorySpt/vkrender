@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/vk_types.hpp"
+#include "rhi/texture.hpp"
 
 #include <vector>
 
@@ -27,13 +28,13 @@ public:
 private:
   float m_yaw = 0.0f;
   float m_pitch = 0.35f;
-  float m_distance = 18.0f;
+  float m_distance = 26.0f;
   glm::vec3 m_target{0.0f, 0.0f, 0.0f};
 };
 
-// Unit cube geometry plus a set of procedural textures. The textures are exposed
-// as views/samplers for the renderer's bindless descriptor array; the scene no
-// longer owns any descriptor sets.
+// Cube + ground-plane geometry and a set of procedural textures. Textures carry
+// full mip chains and an anisotropic sampler, exposed as views/samplers for the
+// renderer's bindless descriptor array.
 class Scene {
 public:
   bool init(Context& ctx);
@@ -47,23 +48,26 @@ public:
   const std::vector<Vertex>& cpuVertices() const { return m_cpuVertices; }
   const std::vector<uint32_t>& cpuIndices() const { return m_cpuIndices; }
 
+  // Geometry ranges. The cube is always first in the concatenated scene
+  // geometry; the ground plane quad follows it.
+  uint32_t cubeVertexCount() const { return kCubeVertexCount; }
+  uint32_t cubeIndexCount() const { return kCubeIndexCount; }
+  uint32_t planeIndexOffset() const { return kCubeIndexCount; }
+  uint32_t planeIndexCount() const { return kPlaneIndexCount; }
+  uint32_t totalIndexCount() const { return m_indexCount; }
+
   size_t textureCount() const { return m_textures.size(); }
-  VkImageView textureView(size_t i) const { return m_textures[i].view; }
-  VkSampler textureSampler(size_t i) const { return m_textures[i].sampler; }
+  VkImageView textureView(size_t i) const { return m_textures[i].view(); }
+  VkSampler textureSampler(size_t i) const { return m_textures[i].sampler(); }
 
 private:
-  struct SceneTexture {
-    VkImage image = VK_NULL_HANDLE;
-    VmaAllocation allocation = VK_NULL_HANDLE;
-    VkImageView view = VK_NULL_HANDLE;
-    VkSampler sampler = VK_NULL_HANDLE;
-  };
-
   bool createGeometry(Context& ctx);
   bool createTextures(Context& ctx);
-  bool createTextureImage(Context& ctx, const uint8_t* pixels, VkExtent2D dims,
-                          SceneTexture& out);
   void destroyBuffers(Context& ctx);
+
+  static constexpr uint32_t kCubeVertexCount = 24;
+  static constexpr uint32_t kCubeIndexCount = 36;
+  static constexpr uint32_t kPlaneIndexCount = 6;
 
   VkBuffer m_vertexBuffer = VK_NULL_HANDLE;
   VmaAllocation m_vertexAlloc = VK_NULL_HANDLE;
@@ -73,7 +77,7 @@ private:
   std::vector<Vertex> m_cpuVertices;
   std::vector<uint32_t> m_cpuIndices;
 
-  std::vector<SceneTexture> m_textures;
+  std::vector<Texture> m_textures;
 };
 
 } // namespace vkengine

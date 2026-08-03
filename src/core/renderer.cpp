@@ -18,7 +18,16 @@ constexpr const char* kPassNames[] = {"cull", "shadow", "scene", "post", "ui"};
 
 constexpr const char* kShaderFiles[] = {"scene.vert.glsl", "scene.frag.glsl", "shadow.vert.glsl",
                                         "shadow.frag.glsl", "post.vert.glsl", "post.frag.glsl",
-                                        "cull.comp.glsl"};
+                                        "cull.comp.glsl", "sky.vert.glsl", "sky.frag.glsl"};
+
+// Push constants for the sky background pass: unproject each fragment to a world
+// ray and sample the environment cubemap along it.
+struct SkyPC {
+  glm::mat4 invViewProj;
+  glm::vec4 cameraPos;
+  glm::vec4 screenSize;
+};
+static_assert(sizeof(SkyPC) == 96);
 
 namespace vkengine {
 
@@ -177,6 +186,7 @@ void Renderer::initImGui() {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGui::StyleColorsDark();
+  ImGui::GetIO().FontGlobalScale = 1.3f; // readable debug overlay
   ImGui_ImplGlfw_InitForVulkan(m_app->window(), true);
 
   VkFormat swapFormat = m_swap.format();
@@ -216,6 +226,8 @@ void Renderer::beginImGuiFrame() {
   ImGui_ImplGlfw_NewFrame();
   ImGui::NewFrame();
 
+  ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(ImVec2(360.0f, 280.0f), ImGuiCond_FirstUseEver);
   ImGui::Begin("vkengine");
   float fps = ImGui::GetIO().Framerate;
   ImGui::Text("FPS: %.1f  (%.3f ms/frame)", fps, 1000.0f / std::max(fps, 0.001f));
@@ -224,7 +236,7 @@ void Renderer::beginImGuiFrame() {
     ImGui::Text("%s pass: %.3f ms", kPassNames[i], m_passTimesMs[i]);
   }
   ImGui::Separator();
-  ImGui::Text("Instances: %u", kInstanceCount);
+  ImGui::Text("Draw objects: %u", kTotalObjects);
   uint64_t hits = m_pool.hits();
   uint64_t misses = m_pool.misses();
   float hitRate = (hits + misses) > 0 ? 100.0f * static_cast<float>(hits) /
@@ -495,21 +507,24 @@ void Renderer::createDescriptors() {
       3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
   VkDescriptorSetLayoutBinding brdfBinding = descSetLayoutBinding(
       4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
-  VkDescriptorSetLayoutBinding bindings[5] = {textureBinding, shadowBinding, irradianceBinding,
-                                              prefilterBinding, brdfBinding};
-  VkDescriptorBindingFlags bindingFlags[5] = {VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, 0, 0, 0, 0};
+  VkDescriptorSetLayoutBinding envBinding = descSetLayoutBinding(
+      5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
+  VkDescriptorSetLayoutBinding bindings[6] = {textureBinding, shadowBinding, irradianceBinding,
+                                              prefilterBinding, brdfBinding, envBinding};
+  VkDescriptorBindingFlags bindingFlags[6] = {VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, 0, 0,
+                                              0, 0, 0};
   VkDescriptorSetLayoutBindingFlagsCreateInfo flagsCI{
       VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
-  flagsCI.bindingCount = 5;
+  flagsCI.bindingCount = 6;
   flagsCI.pBindingFlags = bindingFlags;
   VkDescriptorSetLayoutCreateInfo sceneSetLayoutCI{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
   sceneSetLayoutCI.pNext = &flagsCI;
-  sceneSetLayoutCI.bindingCount = 5;
+  sceneSetLayoutCI.bindingCount = 6;
   sceneSetLayoutCI.pBindings = bindings;
   vkCreateDescriptorSetLayout(device, &sceneSetLayoutCI, nullptr, &m_sceneSetLayout);
 
   VkDescriptorPoolSize scenePoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                     kBindlessTextureCount + 4};
+                                     kBindlessTextureCount + 5};
   VkDescriptorPoolCreateInfo scenePoolCI{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   scenePoolCI.maxSets = 1;
   scenePoolCI.poolSizeCount = 1;
@@ -531,7 +546,7 @@ void Renderer::createDescriptors() {
   for (const Texture& tex : m_model.textures()) {
     textureInfos.push_back({tex.sampler(), tex.view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
   }
-  VkWriteDescriptorSet writes[5];
+  VkWriteDescriptorSet writes[6];
   writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
   writes[0].dstSet = m_sceneSet;
   writes[0].dstBinding = 0;
@@ -546,6 +561,8 @@ void Renderer::createDescriptors() {
                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkDescriptorImageInfo brdfInfo{m_ibl.brdfSampler(), m_ibl.brdfView(),
                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo envInfo{m_ibl.envSampler(), m_ibl.envView(),
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
   writes[1].dstSet = m_sceneSet;
   writes[1].dstBinding = 1;
@@ -570,7 +587,13 @@ void Renderer::createDescriptors() {
   writes[4].descriptorCount = 1;
   writes[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   writes[4].pImageInfo = &brdfInfo;
-  vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
+  writes[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  writes[5].dstSet = m_sceneSet;
+  writes[5].dstBinding = 5;
+  writes[5].descriptorCount = 1;
+  writes[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  writes[5].pImageInfo = &envInfo;
+  vkUpdateDescriptorSets(device, 6, writes, 0, nullptr);
 
   // Set 2: per-frame object/mesh/indirect SSBOs, shared by culling compute,
   // scene and shadow passes.
@@ -691,6 +714,22 @@ void Renderer::createPipelines() {
   m_scenePipeline = Pipeline::create(m_ctx, vs, fs, vertexLayout, sceneSetLayouts, nullptr, 0,
                                      std::vector<VkFormat>{m_colorFormat}, m_depthFormat, m_samples);
 
+  // Sky background: fullscreen triangle sampling the environment cubemap,
+  // drawn first in the scene pass with depth test/write disabled.
+  auto skyVs = compileGlsl(loadShaderFile("sky.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT,
+                           "sky.vert.glsl");
+  auto skyFs = compileGlsl(loadShaderFile("sky.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT,
+                           "sky.frag.glsl");
+  if (skyVs.empty() || skyFs.empty()) {
+    spdlog::critical("Failed to compile sky shaders");
+    std::abort();
+  }
+  VertexLayout emptyLayout;
+  VkPushConstantRange skyPushConstant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SkyPC)};
+  m_skyPipeline = Pipeline::create(m_ctx, skyVs, skyFs, emptyLayout, {m_sceneSetLayout},
+                                   &skyPushConstant, 1, std::vector<VkFormat>{m_colorFormat},
+                                   m_depthFormat, m_samples, 0.0f, 0.0f, /*depthTest=*/false);
+
   // Depth-only shadow pass: same instanced geometry, light-space push constant.
   auto shadowVs = compileGlsl(loadShaderFile("shadow.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT,
                               "shadow.vert.glsl");
@@ -706,7 +745,7 @@ void Renderer::createPipelines() {
   shadowVertexLayout.attributes = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)}};
   m_shadowPipeline = Pipeline::create(m_ctx, shadowVs, shadowFs, shadowVertexLayout,
                                       {m_sceneObjectLayout}, &shadowPushConstant, 1, {},
-                                      m_depthFormat, VK_SAMPLE_COUNT_1_BIT, 1.25f, 1.75f);
+                                      m_depthFormat, VK_SAMPLE_COUNT_1_BIT, 1.0f, 1.0f);
 
   // Compute frustum-culling pass.
   auto cullCs = compileGlsl(loadShaderFile("cull.comp.glsl"), VK_SHADER_STAGE_COMPUTE_BIT,
@@ -726,7 +765,6 @@ void Renderer::createPipelines() {
     spdlog::critical("Failed to compile post shaders");
     std::abort();
   }
-  VertexLayout emptyLayout;
   VkPushConstantRange postPushConstant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::vec4)};
   m_postPipeline = Pipeline::create(m_ctx, postVs, postFs, emptyLayout, {m_postSetLayout},
                                     &postPushConstant, 1, std::vector<VkFormat>{m_swap.format()},
@@ -738,6 +776,7 @@ void Renderer::destroyPipelines() {
   m_postPipeline.destroy(device);
   m_cullPipeline.destroy(device);
   m_shadowPipeline.destroy(device);
+  m_skyPipeline.destroy(device);
   m_scenePipeline.destroy(device);
 }
 
@@ -761,7 +800,7 @@ void Renderer::fillObjects(float time, ObjectData* out) {
   };
 
   // Procedural cube grid (mesh 0).
-  const float spacing = 1.8f;
+  const float spacing = 2.6f;
   const glm::mat4 groupRot =
       glm::rotate(glm::mat4(1.0f), time * 0.4f, glm::vec3(0.0f, 1.0f, 0.0f));
   uint32_t idx = 0;
@@ -773,7 +812,8 @@ void Renderer::fillObjects(float time, ObjectData* out) {
       glm::mat4 model = groupRot * glm::translate(glm::mat4(1.0f), pos) *
                         glm::scale(glm::mat4(1.0f), glm::vec3(0.7f, h, 0.7f));
       float a = std::atan2(static_cast<float>(i), static_cast<float>(j));
-      glm::vec3 c = 0.5f + 0.5f * glm::vec3(std::cos(a), std::cos(a + 2.1f), std::cos(a + 4.2f));
+      // Muted but readable pastel instance colors (desaturated, mid-brightness).
+      glm::vec3 c = 0.55f + 0.35f * glm::vec3(std::cos(a), std::cos(a + 2.1f), std::cos(a + 4.2f));
       float texIndex = static_cast<float>((i * 7 + j * 3) % 4);
       float metallic = static_cast<float>((i + j) % 3) * 0.35f;
       float roughness = 0.2f + 0.7f * (0.5f + 0.5f * std::sin(i * 2.1f + j * 1.7f));
@@ -784,7 +824,7 @@ void Renderer::fillObjects(float time, ObjectData* out) {
 
   // Loaded glTF sphere grid (mesh 1, or the model's first mesh).
   const uint32_t meshId = 1;
-  const float sphereSpacing = 2.6f;
+  const float sphereSpacing = 3.2f;
   const glm::mat4 sphereRot =
       glm::rotate(glm::mat4(1.0f), time * 0.2f, glm::vec3(0.0f, 1.0f, 0.0f));
   const Material& material = m_model.materials().empty() ? Material{} : m_model.materials()[0];
@@ -801,6 +841,11 @@ void Renderer::fillObjects(float time, ObjectData* out) {
                   glm::vec4(texIndex, material.metallic, material.roughness, 0.0f), meshId);
     }
   }
+
+  // Ground plane (last object): static 64x64 quad, rough non-metal, receives
+  // contact shadows from the instanced objects above it.
+  writeObject(idx++, glm::mat4(1.0f), glm::vec4(1.0f),
+              glm::vec4(4.0f, 0.0f, 0.85f, 0.0f), m_groundMeshId);
 }
 
 void Renderer::buildGeometry() {
@@ -826,18 +871,28 @@ void Renderer::buildMeshData() {
   m_meshes.clear();
   // mesh 0 = cube
   MeshData cube{};
-  cube.counts = glm::uvec4(m_scene.indexCount(), 0, 0, 0);
+  cube.counts = glm::uvec4(m_scene.cubeIndexCount(), 0, 0, 0);
   cube.bounds = glm::vec4(0.0f, 0.0f, 0.0f, 0.866f);
   m_meshes.push_back(cube);
-  // model meshes, offset by the cube geometry in the concatenated buffers
-  const uint32_t firstIndex = m_scene.indexCount();
-  const uint32_t baseVertex = static_cast<uint32_t>(m_scene.cpuVertices().size());
+  // model meshes, offset by the full scene geometry in the concatenated buffers.
+  // The model's indices are pre-offset by the scene vertex count in
+  // buildGeometry, so the vertex offset here is only the model's local
+  // baseVertex (adding the scene count again would double-count).
+  const uint32_t firstIndex = m_scene.totalIndexCount();
   for (const MeshData& mesh : m_model.meshes()) {
     MeshData md{};
-    md.counts = mesh.counts + glm::uvec4(0, firstIndex, baseVertex, 0);
+    md.counts = glm::uvec4(mesh.counts.x, mesh.counts.y + firstIndex, mesh.counts.z, 0);
     md.bounds = mesh.bounds;
     m_meshes.push_back(md);
   }
+  // ground plane quad (appended last; its meshId is m_meshes.size() - 1)
+  m_groundMeshId = static_cast<uint32_t>(m_meshes.size());
+  MeshData plane{};
+  // The plane's indices are already absolute in the concatenated buffer, so the
+  // vertex offset must be 0 (adding it would double-count).
+  plane.counts = glm::uvec4(m_scene.planeIndexCount(), m_scene.planeIndexOffset(), 0, 0);
+  plane.bounds = glm::vec4(0.0f, 0.0f, 0.0f, 22.0f); // half-diagonal of the 30x30 plane
+  m_meshes.push_back(plane);
   m_meshDataBuffer =
       createDeviceBuffer(m_ctx, m_meshes.size() * sizeof(MeshData),
                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, m_meshes.data(), m_meshDataAlloc);
@@ -864,9 +919,12 @@ void Renderer::destroyGeometry() {
 
 void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& eye) {
   const glm::vec3 lightDir = glm::normalize(glm::vec3(0.5f, 1.0f, 0.3f));
-  glm::vec3 lightPos = -lightDir * 25.0f;
+  // lightDir is the vector from a shaded point toward the sun, so the shadow
+  // camera must look at the scene from that same side.
+  glm::vec3 lightPos = lightDir * 25.0f;
   glm::mat4 lightView = glm::lookAt(lightPos, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-  glm::mat4 lightProj = glm::ortho(-15.0f, 15.0f, -15.0f, 15.0f, 0.1f, 60.0f);
+  glm::mat4 lightProj = glm::orthoRH_ZO(-15.0f, 15.0f, -15.0f, 15.0f, 0.1f, 60.0f);
+  lightProj[1][1] *= -1.0f;
   m_lightVP = lightProj * lightView;
 
   SceneUBO* ubo = static_cast<SceneUBO*>(frame.uboMapped);
@@ -874,8 +932,8 @@ void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& 
   ubo->lightVP = m_lightVP;
   ubo->cameraPos = glm::vec4(eye, 1.0f);
   ubo->lightDir = glm::vec4(lightDir, 0.0f);
-  ubo->lightColor = glm::vec4(3.0f, 2.9f, 2.7f, 1.0f); // HDR intensity
-  ubo->ambient = glm::vec4(0.8f, 0.8f, 0.9f, 1.0f);   // IBL intensity scale
+  ubo->lightColor = glm::vec4(2.6f, 2.5f, 2.35f, 1.0f); // HDR intensity
+  ubo->ambient = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);     // IBL intensity scale
   ubo->misc = glm::vec4(static_cast<float>(kTotalObjects), 0.0f, 0.0f, 0.0f);
 }
 
@@ -1093,6 +1151,24 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
         VkRenderingInfo renderingInfo = renderingCI(ctx.extent(m_colorHandle), &colorAtt, 1, &depthAtt);
         vkCmdBeginRendering(ctx.cmd(), &renderingInfo);
         setViewportAndScissor(ctx.cmd(), ctx.extent(m_colorHandle));
+
+        // Sky background drawn first: fullscreen triangle sampling the
+        // environment cubemap, depth test/write disabled so geometry after it
+        // occludes correctly.
+        VkExtent2D sceneExtent = ctx.extent(m_colorHandle);
+        float aspect = static_cast<float>(sceneExtent.width) /
+                       static_cast<float>(std::max(1u, sceneExtent.height));
+        glm::mat4 invViewProj = glm::inverse(m_camera.proj(aspect) * m_camera.view());
+        SkyPC skyPc{invViewProj, glm::vec4(m_camera.eye(), 1.0f),
+                    glm::vec4(static_cast<float>(sceneExtent.width),
+                              static_cast<float>(sceneExtent.height), 0.0f, 0.0f)};
+        vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_skyPipeline.pipeline());
+        vkCmdPushConstants(ctx.cmd(), m_skyPipeline.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                           sizeof(skyPc), &skyPc);
+        VkDescriptorSet skySet = m_sceneSet;
+        vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_skyPipeline.layout(),
+                                0, 1, &skySet, 0, nullptr);
+        vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
 
         vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_scenePipeline.pipeline());
         VkDescriptorSet sceneSets[3] = {m_sceneSet, frame.uboSet, frame.objectSet};

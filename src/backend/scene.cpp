@@ -36,7 +36,11 @@ glm::mat4 Camera::view() const {
 }
 
 glm::mat4 Camera::proj(float aspect) const {
-  return glm::perspective(glm::radians(60.0f), aspect, 0.1f, 100.0f);
+  // Use Vulkan's zero-to-one depth range. The viewport has a downward Y axis,
+  // so flip the projection's Y scale to keep an upright camera image.
+  glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(60.0f), aspect, 0.1f, 100.0f);
+  proj[1][1] *= -1.0f;
+  return proj;
 }
 
 // ---------------------------------------------------------------------------
@@ -112,6 +116,17 @@ constexpr std::array<uint16_t, 36> kCubeIndices = {{
     20, 22, 21, 20, 23, 22, // -Y
 }};
 
+// Ground plane quad: 30x30 world units at y = -0.02 (just below the cubes so no
+// coplanar faces z-fight), UVs tiling every 4 world units.
+const std::array<Vertex, 4> kPlaneVertices = {{
+    {{-15.0f, -0.02f, -15.0f}, {0, 1, 0}, {0.0f, 0.0f}},
+    {{ 15.0f, -0.02f, -15.0f}, {0, 1, 0}, {4.0f, 0.0f}},
+    {{ 15.0f, -0.02f,  15.0f}, {0, 1, 0}, {4.0f, 4.0f}},
+    {{-15.0f, -0.02f,  15.0f}, {0, 1, 0}, {0.0f, 4.0f}},
+}};
+
+constexpr std::array<uint16_t, 6> kPlaneIndices = {{0, 1, 2, 0, 2, 3}};
+
 // Deterministic 2D hash for the noise texture.
 float hash2D(uint32_t x, uint32_t y) {
   uint32_t n = x * 374761393u + y * 668265263u;
@@ -119,28 +134,33 @@ float hash2D(uint32_t x, uint32_t y) {
   return static_cast<float>(n & 0xFFFFFFu) / 16777216.0f;
 }
 
-// Builds a single mip level of an 8-bit RGBA texture.
+// Builds a single mip level of an 8-bit RGBA texture. Muted, PBR-readable
+// palettes with modest pattern frequency so distant objects stay stable.
 std::vector<uint8_t> makeTexture(uint32_t dim, int kind) {
   std::vector<uint8_t> pixels(dim * dim * 4);
   for (uint32_t y = 0; y < dim; ++y) {
     for (uint32_t x = 0; x < dim; ++x) {
       glm::vec3 c{0.0f};
-      if (kind == 0) { // checkerboard
-        bool checker = ((x / 32) + (y / 32)) % 2 == 0;
-        c = checker ? glm::vec3(0.85f, 0.55f, 0.30f) : glm::vec3(0.20f, 0.30f, 0.70f);
-        if (x % 32 == 0 || y % 32 == 0) c = glm::mix(c, glm::vec3(0.05f), 0.6f);
-      } else if (kind == 1) { // vertical stripes
-        bool stripe = (x / 24) % 2 == 0;
-        c = stripe ? glm::vec3(0.15f, 0.75f, 0.65f) : glm::vec3(0.55f, 0.20f, 0.70f);
-        if (x % 24 == 0) c = glm::mix(c, glm::vec3(0.05f), 0.5f);
-      } else if (kind == 2) { // concentric rings
+      if (kind == 0) { // checkerboard: warm cream / slate
+        bool checker = ((x / 16) + (y / 16)) % 2 == 0;
+        c = checker ? glm::vec3(0.85f, 0.80f, 0.70f) : glm::vec3(0.38f, 0.41f, 0.45f);
+        if (x % 16 == 0 || y % 16 == 0) c = glm::mix(c, glm::vec3(0.12f), 0.5f);
+      } else if (kind == 1) { // vertical stripes: sage / light gray
+        bool stripe = (x / 16) % 2 == 0;
+        c = stripe ? glm::vec3(0.52f, 0.58f, 0.56f) : glm::vec3(0.70f, 0.67f, 0.62f);
+        if (x % 16 == 0) c = glm::mix(c, glm::vec3(0.10f), 0.4f);
+      } else if (kind == 2) { // concentric rings: terracotta / sand
         float r = std::hypot(static_cast<float>(x) - dim * 0.5f,
                              static_cast<float>(y) - dim * 0.5f);
-        bool ring = (static_cast<int>(r / 18.0f)) % 2 == 0;
-        c = ring ? glm::vec3(0.80f, 0.25f, 0.20f) : glm::vec3(0.90f, 0.75f, 0.20f);
-      } else { // value noise
+        bool ring = (static_cast<int>(r / 24.0f)) % 2 == 0;
+        c = ring ? glm::vec3(0.60f, 0.38f, 0.28f) : glm::vec3(0.76f, 0.68f, 0.55f);
+      } else if (kind == 3) { // value noise: neutral grayscale
         float n = hash2D(x / 8, y / 8) * 0.5f + 0.5f;
-        c = glm::vec3(n * 0.5f, n * 0.7f, n);
+        c = glm::vec3(n * 0.78f, n * 0.80f, n * 0.84f);
+      } else { // ground: low-contrast warm gray tiles with faint grid lines
+        bool tile = ((x / 32) + (y / 32)) % 2 == 0;
+        c = tile ? glm::vec3(0.42f, 0.40f, 0.37f) : glm::vec3(0.46f, 0.44f, 0.41f);
+        if (x % 32 == 0 || y % 32 == 0) c = glm::mix(c, glm::vec3(0.30f), 0.5f);
       }
       size_t i = (size_t(y) * dim + x) * 4;
       pixels[i + 0] = static_cast<uint8_t>(glm::clamp(c.r, 0.0f, 1.0f) * 255.0f);
@@ -163,12 +183,8 @@ bool Scene::init(Context& ctx) {
 }
 
 void Scene::destroy(Context& ctx) {
-  VkDevice device = ctx.device();
-  for (SceneTexture& t : m_textures) {
-    vkDestroySampler(device, t.sampler, nullptr);
-    vkDestroyImageView(device, t.view, nullptr);
-    vkDestroyImage(device, t.image, nullptr);
-    vmaFreeMemory(ctx.allocator(), t.allocation);
+  for (Texture& texture : m_textures) {
+    texture.destroy(ctx);
   }
   m_textures.clear();
   destroyBuffers(ctx);
@@ -176,17 +192,22 @@ void Scene::destroy(Context& ctx) {
 
 bool Scene::createGeometry(Context& ctx) {
   m_cpuVertices.assign(kCubeVertices.begin(), kCubeVertices.end());
-  m_cpuIndices.reserve(kCubeIndices.size());
+  m_cpuIndices.reserve(kCubeIndices.size() + kPlaneIndices.size());
   for (uint16_t index : kCubeIndices) {
     m_cpuIndices.push_back(index);
   }
+  const uint32_t planeVertexBase = static_cast<uint32_t>(m_cpuVertices.size());
+  m_cpuVertices.insert(m_cpuVertices.end(), kPlaneVertices.begin(), kPlaneVertices.end());
+  for (uint16_t index : kPlaneIndices) {
+    m_cpuIndices.push_back(planeVertexBase + index);
+  }
   m_vertexBuffer = createDeviceBuffer(
-      ctx, sizeof(kCubeVertices), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, kCubeVertices.data(),
-      m_vertexAlloc);
+      ctx, m_cpuVertices.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+      m_cpuVertices.data(), m_vertexAlloc);
   m_indexBuffer = createDeviceBuffer(
-      ctx, sizeof(kCubeIndices), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, kCubeIndices.data(),
-      m_indexAlloc);
-  m_indexCount = static_cast<uint32_t>(kCubeIndices.size());
+      ctx, m_cpuIndices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+      m_cpuIndices.data(), m_indexAlloc);
+  m_indexCount = static_cast<uint32_t>(m_cpuIndices.size());
   return true;
 }
 
@@ -205,90 +226,15 @@ void Scene::destroyBuffers(Context& ctx) {
 
 bool Scene::createTextures(Context& ctx) {
   constexpr uint32_t dim = 256;
-  m_textures.resize(4);
+  m_textures.resize(5);
   for (size_t i = 0; i < m_textures.size(); ++i) {
     std::vector<uint8_t> pixels = makeTexture(dim, static_cast<int>(i));
-    if (!createTextureImage(ctx, pixels.data(), {dim, dim}, m_textures[i])) return false;
+    if (!m_textures[i].createFromPixels(ctx, pixels.data(), {dim, dim},
+                                        VK_FORMAT_R8G8B8A8_UNORM, /*generateMips=*/true)) {
+      return false;
+    }
   }
-  spdlog::info("{} procedural textures created", m_textures.size());
-  return true;
-}
-
-bool Scene::createTextureImage(Context& ctx, const uint8_t* pixels, VkExtent2D dims,
-                               SceneTexture& out) {
-  const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
-  const VkDeviceSize size = static_cast<VkDeviceSize>(dims.width) * dims.height * 4;
-
-  VkImageCreateInfo imageInfo =
-      imageCI(format, dims, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-  VkImage image = VK_NULL_HANDLE;
-  VmaAllocation imageAlloc = VK_NULL_HANDLE;
-  VmaAllocationCreateInfo imageAllocInfo{};
-  imageAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-  vmaCreateImage(ctx.allocator(), &imageInfo, &imageAllocInfo, &image, &imageAlloc, nullptr);
-
-  VkBufferCreateInfo stagingInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-  stagingInfo.size = size;
-  stagingInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-  VkBuffer staging = VK_NULL_HANDLE;
-  VmaAllocation stagingAlloc = VK_NULL_HANDLE;
-  VmaAllocationCreateInfo stagingAllocInfo{};
-  stagingAllocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-  stagingAllocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
-  vmaCreateBuffer(ctx.allocator(), &stagingInfo, &stagingAllocInfo, &staging, &stagingAlloc, nullptr);
-
-  void* mapped = nullptr;
-  vmaMapMemory(ctx.allocator(), stagingAlloc, &mapped);
-  std::memcpy(mapped, pixels, size);
-  vmaUnmapMemory(ctx.allocator(), stagingAlloc);
-
-  ctx.immediateSubmit([&](VkCommandBuffer cmd) {
-    VkImageMemoryBarrier2 toTransfer{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    toTransfer.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
-    toTransfer.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    toTransfer.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toTransfer.image = image;
-    toTransfer.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    VkDependencyInfo dep1{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dep1.imageMemoryBarrierCount = 1;
-    dep1.pImageMemoryBarriers = &toTransfer;
-    vkCmdPipelineBarrier2(cmd, &dep1);
-
-    VkBufferImageCopy region{};
-    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageExtent = {dims.width, dims.height, 1};
-    vkCmdCopyBufferToImage(cmd, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-
-    VkImageMemoryBarrier2 toShaderRead{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    toShaderRead.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    toShaderRead.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    toShaderRead.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-    toShaderRead.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-    toShaderRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toShaderRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    toShaderRead.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toShaderRead.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toShaderRead.image = image;
-    toShaderRead.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    VkDependencyInfo dep2{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dep2.imageMemoryBarrierCount = 1;
-    dep2.pImageMemoryBarriers = &toShaderRead;
-    vkCmdPipelineBarrier2(cmd, &dep2);
-  });
-
-  vmaDestroyBuffer(ctx.allocator(), staging, stagingAlloc);
-
-  // Keep the image alive: the view below references it, and the bindless
-  // descriptor set samples it for the lifetime of the scene.
-  out.image = image;
-  out.allocation = imageAlloc;
-  VkImageViewCreateInfo viewInfo = imageViewCI(image, format, VK_IMAGE_ASPECT_COLOR_BIT);
-  vkCreateImageView(ctx.device(), &viewInfo, nullptr, &out.view);
-  VkSamplerCreateInfo samplerInfo = samplerCI(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, 0.25f);
-  vkCreateSampler(ctx.device(), &samplerInfo, nullptr, &out.sampler);
+  spdlog::info("{} procedural textures created (mip chains + aniso)", m_textures.size());
   return true;
 }
 

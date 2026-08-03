@@ -154,7 +154,7 @@ void Context::pickPhysicalDevice() {
     features2.pNext = &v13;
     vkGetPhysicalDeviceFeatures2(device, &features2);
     if (!v13.dynamicRendering || !v13.synchronization2 || !v12.drawIndirectCount ||
-        !v12.shaderSampledImageArrayNonUniformIndexing) {
+        !v12.shaderSampledImageArrayNonUniformIndexing || !features2.features.samplerAnisotropy) {
       continue;
     }
 
@@ -213,6 +213,7 @@ void Context::createDevice() {
 
   VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
   features2.pNext = &v13;
+  features2.features.samplerAnisotropy = VK_TRUE;
 
   const char* deviceExtension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
   VkDeviceCreateInfo createInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
