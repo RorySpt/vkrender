@@ -50,6 +50,7 @@ bool Renderer::init(App& app) {
   createDynamicBuffers();
   buildGeometry();
   buildMeshData();
+  buildScene();
   createObjectBuffers();
   createPipelines();
   createFrames();
@@ -236,7 +237,7 @@ void Renderer::beginImGuiFrame() {
     ImGui::Text("%s pass: %.3f ms", kPassNames[i], m_passTimesMs[i]);
   }
   ImGui::Separator();
-  ImGui::Text("Draw objects: %u", kTotalObjects);
+  ImGui::Text("Draw objects: %u", objectCount());
   uint64_t hits = m_pool.hits();
   uint64_t misses = m_pool.misses();
   float hitRate = (hits + misses) > 0 ? 100.0f * static_cast<float>(hits) /
@@ -377,12 +378,12 @@ void Renderer::createDynamicBuffers() {
 void Renderer::createObjectBuffers() {
   for (Frame& frame : m_frames) {
     // ObjectData[] SSBO (host-visible, filled per frame).
-    createHostBuffer(m_ctx.allocator(), kTotalObjects * sizeof(ObjectData),
+    createHostBuffer(m_ctx.allocator(), objectCount() * sizeof(ObjectData),
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, frame.objectBuffer, frame.objectAlloc,
                      frame.objectMapped);
     // GPU-written indirect command + draw count buffers.
     VkBufferCreateInfo indirectCI{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    indirectCI.size = kTotalObjects * sizeof(VkDrawIndexedIndirectCommand);
+    indirectCI.size = objectCount() * sizeof(VkDrawIndexedIndirectCommand);
     indirectCI.usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     VmaAllocationCreateInfo indirectAllocInfo{};
     indirectAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -413,7 +414,7 @@ void Renderer::createObjectBuffers() {
     };
     vkUpdateDescriptorSets(m_ctx.device(), 4, writes, 0, nullptr);
   }
-  spdlog::info("Object/indirect buffers + set 2 created ({} objects)", kTotalObjects);
+  spdlog::info("Object/indirect buffers + set 2 created ({} objects)", objectCount());
 }
 
 void Renderer::destroyObjectBuffers() {
@@ -790,6 +791,67 @@ void Renderer::updateCamera(const App::Input& input) {
   }
 }
 
+void Renderer::buildScene() {
+  m_sceneObjects.clear();
+
+  // Cube grid (mesh 0, group 0) - spins as a group around Y.
+  constexpr int kGrid = 10;
+  const float spacing = 2.6f;
+  for (int i = 0; i < kGrid; ++i) {
+    for (int j = 0; j < kGrid; ++j) {
+      SceneObject o;
+      o.pos = glm::vec3((i - (kGrid - 1) * 0.5f) * spacing, 0.0f,
+                        (j - (kGrid - 1) * 0.5f) * spacing);
+      float h = 0.4f + 0.9f * (0.5f + 0.5f * std::sin(i * 1.3f + j * 0.7f));
+      o.scale = glm::vec3(0.7f, h, 0.7f);
+      float a = std::atan2(static_cast<float>(i), static_cast<float>(j));
+      // Muted warm-tinted instance colors: low saturation, no neon/magenta.
+      glm::vec3 c = 0.6f + 0.25f * glm::vec3(std::cos(a), std::cos(a + 2.1f), std::cos(a + 4.2f));
+      o.color = glm::vec4(glm::mix(c, glm::vec3(0.62f, 0.57f, 0.50f), 0.4f), 1.0f);
+      o.texIndex = (i * 7 + j * 3) % 4;
+      o.metallic = static_cast<float>((i + j) % 3) * 0.35f;
+      o.roughness = 0.2f + 0.7f * (0.5f + 0.5f * std::sin(i * 2.1f + j * 1.7f));
+      o.meshId = 0;
+      o.group = 0;
+      m_sceneObjects.push_back(o);
+    }
+  }
+
+  // Loaded glTF sphere grid (mesh 1, group 1) - spins as a group around Y.
+  constexpr int kSphereGrid = 5;
+  const float sphereSpacing = 3.2f;
+  const Material& material = m_model.materials().empty() ? Material{} : m_model.materials()[0];
+  float sphereTex = (material.baseColorTex >= 0.0f)
+                        ? static_cast<float>(m_modelTexBase) + material.baseColorTex
+                        : 0.0f;
+  for (int i = 0; i < kSphereGrid; ++i) {
+    for (int j = 0; j < kSphereGrid; ++j) {
+      SceneObject o;
+      o.pos = glm::vec3((i - (kSphereGrid - 1) * 0.5f) * sphereSpacing, 1.6f,
+                        (j - (kSphereGrid - 1) * 0.5f) * sphereSpacing);
+      o.scale = glm::vec3(0.9f);
+      o.color = material.color;
+      o.texIndex = static_cast<int32_t>(sphereTex);
+      o.metallic = material.metallic;
+      o.roughness = material.roughness;
+      o.meshId = 1;
+      o.group = 1;
+      m_sceneObjects.push_back(o);
+    }
+  }
+
+  // Ground plane (group 2, static): receives contact shadows from the objects.
+  SceneObject ground;
+  ground.color = glm::vec4(1.0f);
+  ground.texIndex = 4;
+  ground.roughness = 0.85f;
+  ground.meshId = m_groundMeshId;
+  ground.group = 2;
+  m_sceneObjects.push_back(ground);
+
+  spdlog::info("Scene built: {} objects", m_sceneObjects.size());
+}
+
 void Renderer::fillObjects(float time, ObjectData* out) {
   auto writeObject = [&](uint32_t idx, const glm::mat4& model, const glm::vec4& color,
                          const glm::vec4& params, uint32_t meshId) {
@@ -799,54 +861,22 @@ void Renderer::fillObjects(float time, ObjectData* out) {
     out[idx] = {model, color, params, glm::vec4(glm::vec3(model[3]), radius), meshId};
   };
 
-  // Procedural cube grid (mesh 0).
-  const float spacing = 2.6f;
-  const glm::mat4 groupRot =
+  const glm::mat4 cubeGroupRot =
       glm::rotate(glm::mat4(1.0f), time * 0.4f, glm::vec3(0.0f, 1.0f, 0.0f));
-  uint32_t idx = 0;
-  for (int i = 0; i < kGridSize; ++i) {
-    for (int j = 0; j < kGridSize; ++j) {
-      glm::vec3 pos((i - (kGridSize - 1) * 0.5f) * spacing, 0.0f,
-                    (j - (kGridSize - 1) * 0.5f) * spacing);
-      float h = 0.4f + 0.9f * (0.5f + 0.5f * std::sin(i * 1.3f + j * 0.7f));
-      glm::mat4 model = groupRot * glm::translate(glm::mat4(1.0f), pos) *
-                        glm::scale(glm::mat4(1.0f), glm::vec3(0.7f, h, 0.7f));
-      float a = std::atan2(static_cast<float>(i), static_cast<float>(j));
-      // Muted warm-tinted instance colors: low saturation, no neon/magenta.
-      glm::vec3 c = 0.6f + 0.25f * glm::vec3(std::cos(a), std::cos(a + 2.1f), std::cos(a + 4.2f));
-      c = glm::mix(c, glm::vec3(0.62f, 0.57f, 0.50f), 0.4f);
-      float texIndex = static_cast<float>((i * 7 + j * 3) % 4);
-      float metallic = static_cast<float>((i + j) % 3) * 0.35f;
-      float roughness = 0.2f + 0.7f * (0.5f + 0.5f * std::sin(i * 2.1f + j * 1.7f));
-      writeObject(idx++, model, glm::vec4(c, 1.0f),
-                  glm::vec4(texIndex, metallic, roughness, 0.0f), 0);
-    }
-  }
-
-  // Loaded glTF sphere grid (mesh 1, or the model's first mesh).
-  const uint32_t meshId = 1;
-  const float sphereSpacing = 3.2f;
-  const glm::mat4 sphereRot =
+  const glm::mat4 sphereGroupRot =
       glm::rotate(glm::mat4(1.0f), time * 0.2f, glm::vec3(0.0f, 1.0f, 0.0f));
-  const Material& material = m_model.materials().empty() ? Material{} : m_model.materials()[0];
-  for (int i = 0; i < kSphereGridSize; ++i) {
-    for (int j = 0; j < kSphereGridSize; ++j) {
-      glm::vec3 pos((i - (kSphereGridSize - 1) * 0.5f) * sphereSpacing, 1.6f,
-                    (j - (kSphereGridSize - 1) * 0.5f) * sphereSpacing);
-      glm::mat4 model = sphereRot * glm::translate(glm::mat4(1.0f), pos) *
-                        glm::scale(glm::mat4(1.0f), glm::vec3(0.9f));
-      float texIndex = (material.baseColorTex >= 0.0f)
-                           ? static_cast<float>(m_modelTexBase) + material.baseColorTex
-                           : 0.0f;
-      writeObject(idx++, model, material.color,
-                  glm::vec4(texIndex, material.metallic, material.roughness, 0.0f), meshId);
-    }
-  }
 
-  // Ground plane (last object): static 64x64 quad, rough non-metal, receives
-  // contact shadows from the instanced objects above it.
-  writeObject(idx++, glm::mat4(1.0f), glm::vec4(1.0f),
-              glm::vec4(4.0f, 0.0f, 0.85f, 0.0f), m_groundMeshId);
+  uint32_t idx = 0;
+  for (const SceneObject& o : m_sceneObjects) {
+    glm::mat4 model = glm::translate(glm::mat4(1.0f), o.pos) *
+                      glm::rotate(glm::mat4(1.0f), o.rot.y, glm::vec3(0.0f, 1.0f, 0.0f)) *
+                      glm::scale(glm::mat4(1.0f), o.scale);
+    if (o.group == 0) model = cubeGroupRot * model;
+    else if (o.group == 1) model = sphereGroupRot * model;
+    writeObject(idx++, model, o.color,
+                glm::vec4(static_cast<float>(o.texIndex), o.metallic, o.roughness, 0.0f),
+                o.meshId);
+  }
 }
 
 void Renderer::buildGeometry() {
@@ -935,7 +965,7 @@ void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& 
   ubo->lightDir = glm::vec4(lightDir, 0.0f);
   ubo->lightColor = glm::vec4(3.2f, 2.8f, 2.2f, 1.0f);   // HDR intensity (warm sunlight)
   ubo->ambient = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);     // IBL intensity scale
-  ubo->misc = glm::vec4(static_cast<float>(kTotalObjects), 0.0f, 0.0f, 0.0f);
+  ubo->misc = glm::vec4(static_cast<float>(objectCount()), 0.0f, 0.0f, 0.0f);
 }
 
 void Renderer::drawFrame() {
@@ -1056,7 +1086,7 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
         VkDescriptorSet sets[2] = {frame.uboSet, frame.objectSet};
         vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, m_cullPipeline.layout(),
                                 0, 2, sets, 0, nullptr);
-        vkCmdDispatch(ctx.cmd(), (kTotalObjects + kCullWorkgroup - 1) / kCullWorkgroup, 1, 1);
+        vkCmdDispatch(ctx.cmd(), (objectCount() + kCullWorkgroup - 1) / kCullWorkgroup, 1, 1);
       });
 
   // Shadow pass: render the culled scene's depth from the light's POV.
@@ -1109,7 +1139,7 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
         vkCmdBindVertexBuffers(ctx.cmd(), 0, 1, &m_geometryVertexBuffer, &zero);
         vkCmdBindIndexBuffer(ctx.cmd(), m_geometryIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.indirectBuffer, 0, frame.drawCountBuffer, 0,
-                                      kTotalObjects, sizeof(VkDrawIndexedIndirectCommand));
+                                      objectCount(), sizeof(VkDrawIndexedIndirectCommand));
         vkCmdEndRendering(ctx.cmd());
       });
 
@@ -1179,7 +1209,7 @@ ResourceHandle Renderer::buildGraph(VkCommandBuffer, VkImage swapImage, VkImageV
         vkCmdBindVertexBuffers(ctx.cmd(), 0, 1, &m_geometryVertexBuffer, &zero);
         vkCmdBindIndexBuffer(ctx.cmd(), m_geometryIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.indirectBuffer, 0, frame.drawCountBuffer, 0,
-                                      kTotalObjects, sizeof(VkDrawIndexedIndirectCommand));
+                                      objectCount(), sizeof(VkDrawIndexedIndirectCommand));
         vkCmdEndRendering(ctx.cmd());
       });
 

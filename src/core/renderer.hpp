@@ -54,18 +54,27 @@ private:
   };
   static_assert(sizeof(ObjectData) == 128);
 
-  static constexpr int kGridSize = 10;
-  static constexpr uint32_t kInstanceCount =
-      static_cast<uint32_t>(kGridSize) * static_cast<uint32_t>(kGridSize);
-  static constexpr int kSphereGridSize = 5;
-  static constexpr uint32_t kSphereCount =
-      static_cast<uint32_t>(kSphereGridSize) * static_cast<uint32_t>(kSphereGridSize);
-  static constexpr uint32_t kGroundCount = 1;
-  static constexpr uint32_t kTotalObjects = kInstanceCount + kSphereCount + kGroundCount;
+  // Data-driven scene object: transform + material + mesh reference. The demo
+  // scene is built by buildScene(); fillObjects turns each into an ObjectData.
+  struct SceneObject {
+    glm::vec3 pos{0.0f};
+    glm::vec3 rot{0.0f};   // euler angles (radians), applied around Y
+    glm::vec3 scale{1.0f};
+    glm::vec4 color{1.0f};
+    float metallic = 0.0f;
+    float roughness = 0.5f;
+    int32_t texIndex = 0;
+    uint32_t meshId = 0;
+    uint8_t group = 0; // 0 = cube grid, 1 = sphere grid, 2 = static ground
+    uint8_t pad[3] = {0, 0, 0};
+  };
+
   static constexpr uint32_t kBindlessTextureCount = 16;
   static constexpr uint32_t kShadowMapSize = 2048;
   static constexpr uint32_t kMaxPasses = 5; // cull, shadow, scene, post, ui
   static constexpr uint32_t kCullWorkgroup = 64;
+
+  uint32_t objectCount() const { return static_cast<uint32_t>(m_sceneObjects.size()); }
 
   struct Frame {
     VkCommandPool cmdPool = VK_NULL_HANDLE;
@@ -101,6 +110,7 @@ private:
   void createDescriptors();
   void destroyDescriptors();
   void updateCamera(const App::Input& input);
+  void buildScene();
   void fillObjects(float time, ObjectData* out);
   void buildGeometry();
   void buildMeshData();
@@ -141,6 +151,7 @@ private:
   Camera m_camera;
   glm::mat4 m_lightVP = glm::mat4(1.0f);
   uint32_t m_groundMeshId = 0; // mesh record of the ground plane (in m_meshes)
+  std::vector<SceneObject> m_sceneObjects; // data-driven scene (built by buildScene)
 
   // Graph resource handles: members (not stack locals) because the graph's
   // declare/record lambdas run inside execute(), after buildGraph() returns.
