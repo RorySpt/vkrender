@@ -1,5 +1,6 @@
 #include "backend/scene.hpp"
 
+#include "backend/model.hpp"
 #include "core/log.hpp"
 #include "core/vk_context.hpp"
 #include "core/vk_helpers.hpp"
@@ -198,7 +199,92 @@ void Scene::destroy(Context& ctx) {
     texture.destroy(ctx);
   }
   m_textures.clear();
+  m_objects.clear();
+  m_lights.clear();
   destroyBuffers(ctx);
+}
+
+void Scene::buildDemoScene(const Model& model, uint32_t groundMeshId) {
+  m_objects.clear();
+  m_lights.clear();
+
+  // Cube grid (mesh 0, group 0) - spins as a group around Y.
+  constexpr int kGrid = 10;
+  const float spacing = 2.6f;
+  for (int i = 0; i < kGrid; ++i) {
+    for (int j = 0; j < kGrid; ++j) {
+      SceneObject o;
+      o.pos = glm::vec3((i - (kGrid - 1) * 0.5f) * spacing, 0.0f,
+                        (j - (kGrid - 1) * 0.5f) * spacing);
+      float h = 0.4f + 0.9f * (0.5f + 0.5f * std::sin(i * 1.3f + j * 0.7f));
+      o.scale = glm::vec3(0.7f, h, 0.7f);
+      float a = std::atan2(static_cast<float>(i), static_cast<float>(j));
+      // Muted warm-tinted instance colors: low saturation, no neon/magenta.
+      glm::vec3 c = 0.6f + 0.25f * glm::vec3(std::cos(a), std::cos(a + 2.1f), std::cos(a + 4.2f));
+      o.color = glm::vec4(glm::mix(c, glm::vec3(0.62f, 0.57f, 0.50f), 0.4f), 1.0f);
+      o.texIndex = (i * 7 + j * 3) % 4;
+      o.metallic = static_cast<float>((i + j) % 3) * 0.35f;
+      o.roughness = 0.2f + 0.7f * (0.5f + 0.5f * std::sin(i * 2.1f + j * 1.7f));
+      o.meshId = 0;
+      o.group = 0;
+      m_objects.push_back(o);
+    }
+  }
+
+  // Loaded glTF sphere grid (mesh 1, group 1) - spins as a group around Y.
+  constexpr int kSphereGrid = 5;
+  const float sphereSpacing = 3.2f;
+  const Material& material = model.materials().empty() ? Material{} : model.materials()[0];
+  float sphereTex = (material.baseColorTex >= 0.0f)
+                        ? static_cast<float>(textureCount()) + material.baseColorTex
+                        : 0.0f;
+  for (int i = 0; i < kSphereGrid; ++i) {
+    for (int j = 0; j < kSphereGrid; ++j) {
+      SceneObject o;
+      o.pos = glm::vec3((i - (kSphereGrid - 1) * 0.5f) * sphereSpacing, 1.6f,
+                        (j - (kSphereGrid - 1) * 0.5f) * sphereSpacing);
+      o.scale = glm::vec3(0.9f);
+      o.color = material.color;
+      o.texIndex = static_cast<int32_t>(sphereTex);
+      o.metallic = material.metallic;
+      o.roughness = material.roughness;
+      o.meshId = 1;
+      o.group = 1;
+      m_objects.push_back(o);
+    }
+  }
+
+  // Ground plane (group 2, static): receives contact shadows from the objects.
+  SceneObject ground;
+  ground.color = glm::vec4(1.0f);
+  ground.texIndex = 4;
+  ground.roughness = 0.85f;
+  ground.meshId = groundMeshId;
+  ground.group = 2;
+  m_objects.push_back(ground);
+
+  // Point lights (warm/cool contrast), low to the ground with tight falloff.
+  // Each gets a small emissive marker sphere so its position is visible.
+  auto addLight = [&](glm::vec3 p, float radius, glm::vec3 c, float intensity) {
+    m_lights.push_back({glm::vec4(p, radius), glm::vec4(c, intensity)});
+    SceneObject marker;
+    marker.pos = p;
+    marker.scale = glm::vec3(0.2f);
+    marker.color = glm::vec4(c, 1.0f);
+    marker.emissive = 1.0f;
+    marker.texIndex = 0;
+    marker.roughness = 0.5f;
+    marker.meshId = 1; // the glTF sphere mesh
+    marker.group = 2;  // static
+    m_objects.push_back(marker);
+  };
+  addLight({6.0f, 1.2f, 6.0f}, 5.0f, {1.0f, 0.62f, 0.28f}, 2.0f);   // warm orange
+  addLight({-6.0f, 1.2f, -6.0f}, 5.0f, {0.35f, 0.55f, 1.0f}, 1.6f); // cool blue
+  addLight({0.0f, 2.0f, -8.0f}, 4.0f, {0.25f, 0.85f, 0.7f}, 1.1f);  // teal
+  addLight({-7.0f, 1.0f, 5.0f}, 4.0f, {1.0f, 0.9f, 0.7f}, 1.2f);    // warm white
+  addLight({7.0f, 1.5f, -4.0f}, 4.0f, {0.9f, 0.45f, 0.35f}, 1.2f);  // warm pink-red
+
+  spdlog::info("Scene built: {} objects, {} point lights", m_objects.size(), m_lights.size());
 }
 
 bool Scene::createGeometry(Context& ctx) {

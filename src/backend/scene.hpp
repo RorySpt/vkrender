@@ -12,6 +12,28 @@
 namespace vkengine {
 
 class Context;
+class Model;
+
+// Data-driven scene object: transform + material + mesh reference.
+struct SceneObject {
+  glm::vec3 pos{0.0f};
+  glm::vec3 rot{0.0f};   // euler angles (radians), applied around Y
+  glm::vec3 scale{1.0f};
+  glm::vec4 color{1.0f};
+  float metallic = 0.0f;
+  float roughness = 0.5f;
+  float emissive = 0.0f; // >0.5: render color unlit (light markers)
+  int32_t texIndex = 0;
+  uint32_t meshId = 0;
+  uint8_t group = 0; // 0 = cube grid, 1 = sphere grid, 2 = static ground
+  uint8_t pad[3] = {0, 0, 0};
+};
+
+// Point light: pos.w = influence radius, color.w = intensity.
+struct PointLight {
+  glm::vec4 pos;
+  glm::vec4 color;
+};
 
 // Compressed vertex: 16 bytes per vertex (vs 32 for float pos/normal/uv).
 //  - position: 3x half float
@@ -68,13 +90,21 @@ private:
   glm::vec2 m_jitter{0.0f, 0.0f}; // TAA subpixel jitter (NDC units)
 };
 
-// Cube + ground-plane geometry and a set of procedural textures. Textures carry
-// full mip chains and an anisotropic sampler, exposed as views/samplers for the
-// renderer's bindless descriptor array.
+// Cube + ground-plane geometry, procedural textures, and the data-driven scene
+// (objects + lights). Textures carry full mip chains and an anisotropic sampler,
+// exposed as views/samplers for the renderer's bindless descriptor array.
 class Scene {
 public:
   bool init(Context& ctx);
   void destroy(Context& ctx);
+
+  // Populates the demo scene (cube/sphere grids, ground, point lights with
+  // emissive markers). groundMeshId is the concatenated-mesh index of the
+  // scene's plane quad, assigned by the renderer's mesh builder.
+  void buildDemoScene(const Model& model, uint32_t groundMeshId);
+
+  const std::vector<SceneObject>& objects() const { return m_objects; }
+  const std::vector<PointLight>& lights() const { return m_lights; }
 
   VkBuffer vertexBuffer() const { return m_vertexBuffer; }
   VkBuffer indexBuffer() const { return m_indexBuffer; }
@@ -114,6 +144,8 @@ private:
   std::vector<uint32_t> m_cpuIndices;
 
   std::vector<Texture> m_textures;
+  std::vector<SceneObject> m_objects;
+  std::vector<PointLight> m_lights;
 };
 
 } // namespace vkengine

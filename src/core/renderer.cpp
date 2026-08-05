@@ -52,7 +52,7 @@ bool Renderer::init(App& app) {
   createDynamicBuffers();
   buildGeometry();
   buildMeshData();
-  buildScene();
+  m_scene.buildDemoScene(m_model, m_groundMeshId);
   createObjectBuffers();
   createPipelines();
   createFrames();
@@ -305,7 +305,7 @@ void Renderer::beginImGuiFrame() {
   }
   ImGui::Separator();
   ImGui::Text("Draw objects: %u", objectCount());
-  ImGui::Text("Point lights: %zu", m_pointLights.size());
+  ImGui::Text("Point lights: %zu", m_scene.lights().size());
   uint64_t hits = m_pool.hits();
   uint64_t misses = m_pool.misses();
   float hitRate = (hits + misses) > 0 ? 100.0f * static_cast<float>(hits) /
@@ -970,91 +970,6 @@ void Renderer::updateCamera(const App::Input& input) {
   }
 }
 
-void Renderer::buildScene() {
-  m_sceneObjects.clear();
-
-  // Cube grid (mesh 0, group 0) - spins as a group around Y.
-  constexpr int kGrid = 10;
-  const float spacing = 2.6f;
-  for (int i = 0; i < kGrid; ++i) {
-    for (int j = 0; j < kGrid; ++j) {
-      SceneObject o;
-      o.pos = glm::vec3((i - (kGrid - 1) * 0.5f) * spacing, 0.0f,
-                        (j - (kGrid - 1) * 0.5f) * spacing);
-      float h = 0.4f + 0.9f * (0.5f + 0.5f * std::sin(i * 1.3f + j * 0.7f));
-      o.scale = glm::vec3(0.7f, h, 0.7f);
-      float a = std::atan2(static_cast<float>(i), static_cast<float>(j));
-      // Muted warm-tinted instance colors: low saturation, no neon/magenta.
-      glm::vec3 c = 0.6f + 0.25f * glm::vec3(std::cos(a), std::cos(a + 2.1f), std::cos(a + 4.2f));
-      o.color = glm::vec4(glm::mix(c, glm::vec3(0.62f, 0.57f, 0.50f), 0.4f), 1.0f);
-      o.texIndex = (i * 7 + j * 3) % 4;
-      o.metallic = static_cast<float>((i + j) % 3) * 0.35f;
-      o.roughness = 0.2f + 0.7f * (0.5f + 0.5f * std::sin(i * 2.1f + j * 1.7f));
-      o.meshId = 0;
-      o.group = 0;
-      m_sceneObjects.push_back(o);
-    }
-  }
-
-  // Loaded glTF sphere grid (mesh 1, group 1) - spins as a group around Y.
-  constexpr int kSphereGrid = 5;
-  const float sphereSpacing = 3.2f;
-  const Material& material = m_model.materials().empty() ? Material{} : m_model.materials()[0];
-  float sphereTex = (material.baseColorTex >= 0.0f)
-                        ? static_cast<float>(m_modelTexBase) + material.baseColorTex
-                        : 0.0f;
-  for (int i = 0; i < kSphereGrid; ++i) {
-    for (int j = 0; j < kSphereGrid; ++j) {
-      SceneObject o;
-      o.pos = glm::vec3((i - (kSphereGrid - 1) * 0.5f) * sphereSpacing, 1.6f,
-                        (j - (kSphereGrid - 1) * 0.5f) * sphereSpacing);
-      o.scale = glm::vec3(0.9f);
-      o.color = material.color;
-      o.texIndex = static_cast<int32_t>(sphereTex);
-      o.metallic = material.metallic;
-      o.roughness = material.roughness;
-      o.meshId = 1;
-      o.group = 1;
-      m_sceneObjects.push_back(o);
-    }
-  }
-
-  // Ground plane (group 2, static): receives contact shadows from the objects.
-  SceneObject ground;
-  ground.color = glm::vec4(1.0f);
-  ground.texIndex = 4;
-  ground.roughness = 0.85f;
-  ground.meshId = m_groundMeshId;
-  ground.group = 2;
-  m_sceneObjects.push_back(ground);
-
-  // Point lights around the scene (warm/cool contrast), low to the ground with
-  // tight falloff. Each gets a small emissive marker sphere so its position is
-  // visible.
-  m_pointLights.clear();
-  auto addLight = [&](glm::vec3 p, float radius, glm::vec3 c, float intensity) {
-    m_pointLights.push_back({glm::vec4(p, radius), glm::vec4(c, intensity)});
-    SceneObject marker;
-    marker.pos = p;
-    marker.scale = glm::vec3(0.2f);
-    marker.color = glm::vec4(c, 1.0f);
-    marker.emissive = 1.0f;
-    marker.texIndex = 0;
-    marker.roughness = 0.5f;
-    marker.meshId = 1; // the glTF sphere mesh
-    marker.group = 2;  // static
-    m_sceneObjects.push_back(marker);
-  };
-  addLight({6.0f, 1.2f, 6.0f}, 5.0f, {1.0f, 0.62f, 0.28f}, 2.0f);   // warm orange
-  addLight({-6.0f, 1.2f, -6.0f}, 5.0f, {0.35f, 0.55f, 1.0f}, 1.6f); // cool blue
-  addLight({0.0f, 2.0f, -8.0f}, 4.0f, {0.25f, 0.85f, 0.7f}, 1.1f);  // teal
-  addLight({-7.0f, 1.0f, 5.0f}, 4.0f, {1.0f, 0.9f, 0.7f}, 1.2f);    // warm white
-  addLight({7.0f, 1.5f, -4.0f}, 4.0f, {0.9f, 0.45f, 0.35f}, 1.2f);  // warm pink-red
-
-  spdlog::info("Scene built: {} objects, {} point lights", m_sceneObjects.size(),
-               m_pointLights.size());
-}
-
 void Renderer::fillObjects(float time, ObjectData* out) {
   auto writeObject = [&](uint32_t idx, const glm::mat4& model, const glm::mat4& prevModel,
                          const glm::vec4& color, const glm::vec4& params, uint32_t meshId) {
@@ -1065,19 +980,21 @@ void Renderer::fillObjects(float time, ObjectData* out) {
   };
 
   // Point lights are static; copy them into the host-visible SSBO each frame.
-  uint32_t lightCount = static_cast<uint32_t>(m_pointLights.size());
+  const std::vector<PointLight>& lights = m_scene.lights();
+  uint32_t lightCount = static_cast<uint32_t>(lights.size());
   for (uint32_t i = 0; i < kMaxPointLights; ++i) {
     PointLight& dst = static_cast<PointLight*>(m_lightsMapped)[i];
     if (i < lightCount) {
-      dst = m_pointLights[i];
+      dst = lights[i];
     } else {
       dst.pos = glm::vec4(0.0f, -1000.0f, 0.0f, 1.0f); // far away, zero contribution
       dst.color = glm::vec4(0.0f);
     }
   }
 
-  if (m_prevModels.size() != m_sceneObjects.size()) {
-    m_prevModels.assign(m_sceneObjects.size(), glm::mat4(1.0f));
+  const std::vector<SceneObject>& sceneObjects = m_scene.objects();
+  if (m_prevModels.size() != sceneObjects.size()) {
+    m_prevModels.assign(sceneObjects.size(), glm::mat4(1.0f));
   }
 
   const glm::mat4 cubeGroupRot =
@@ -1086,8 +1003,8 @@ void Renderer::fillObjects(float time, ObjectData* out) {
       glm::rotate(glm::mat4(1.0f), time * 0.2f, glm::vec3(0.0f, 1.0f, 0.0f));
 
   uint32_t idx = 0;
-  for (size_t i = 0; i < m_sceneObjects.size(); ++i) {
-    const SceneObject& o = m_sceneObjects[i];
+  for (size_t i = 0; i < sceneObjects.size(); ++i) {
+    const SceneObject& o = sceneObjects[i];
     glm::mat4 model = glm::translate(glm::mat4(1.0f), o.pos) *
                       glm::rotate(glm::mat4(1.0f), o.rot.y, glm::vec3(0.0f, 1.0f, 0.0f)) *
                       glm::scale(glm::mat4(1.0f), o.scale);
@@ -1197,7 +1114,7 @@ void Renderer::updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& 
   ubo->lightColor = glm::vec4(1.6f, 1.35f, 1.05f, 1.0f);   // HDR intensity (warm sunlight)
   ubo->ambient = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);     // IBL intensity scale
   ubo->misc = glm::vec4(static_cast<float>(objectCount()),
-                        static_cast<float>(m_pointLights.size()), 0.0f, 0.0f);
+                        static_cast<float>(m_scene.lights().size()), 0.0f, 0.0f);
 
   m_prevViewProj = ubo->viewProj;
   m_prevJitter = jitterNDC;

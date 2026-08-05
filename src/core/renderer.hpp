@@ -59,34 +59,15 @@ private:
   static_assert(sizeof(ObjectData) == 192);
 
   // Data-driven scene object: transform + material + mesh reference. The demo
-  // scene is built by buildScene(); fillObjects turns each into an ObjectData.
-  struct SceneObject {
-    glm::vec3 pos{0.0f};
-    glm::vec3 rot{0.0f};   // euler angles (radians), applied around Y
-    glm::vec3 scale{1.0f};
-    glm::vec4 color{1.0f};
-    float metallic = 0.0f;
-    float roughness = 0.5f;
-    float emissive = 0.0f; // >0.5: render color unlit (light markers)
-    int32_t texIndex = 0;
-    uint32_t meshId = 0;
-    uint8_t group = 0; // 0 = cube grid, 1 = sphere grid, 2 = static ground
-    uint8_t pad[3] = {0, 0, 0};
-  };
-
-  // Point light: pos.w = influence radius, color.w = intensity.
-  struct PointLight {
-    glm::vec4 pos;
-    glm::vec4 color;
-  };
-
+  // scene is built by Scene::buildDemoScene(); fillObjects turns each into an
+  // ObjectData. (SceneObject/PointLight live in backend/scene.hpp.)
   static constexpr uint32_t kBindlessTextureCount = 16;
   static constexpr uint32_t kShadowMapSize = 2048;
   static constexpr uint32_t kMaxPasses = 6; // cull, shadow, scene, taa, post, ui
   static constexpr uint32_t kCullWorkgroup = 64;
   static constexpr uint32_t kMaxPointLights = 8;
 
-  uint32_t objectCount() const { return static_cast<uint32_t>(m_sceneObjects.size()); }
+  uint32_t objectCount() const { return static_cast<uint32_t>(m_scene.objects().size()); }
 
   struct Frame {
     VkCommandPool cmdPool = VK_NULL_HANDLE;
@@ -122,7 +103,6 @@ private:
   void createDescriptors();
   void destroyDescriptors();
   void updateCamera(const App::Input& input);
-  void buildScene();
   void fillObjects(float time, ObjectData* out);
   void buildGeometry();
   void buildMeshData();
@@ -166,8 +146,6 @@ private:
   Camera m_camera;
   glm::mat4 m_lightVP = glm::mat4(1.0f);
   uint32_t m_groundMeshId = 0; // mesh record of the ground plane (in m_meshes)
-  std::vector<SceneObject> m_sceneObjects; // data-driven scene (built by buildScene)
-  std::vector<PointLight> m_pointLights;   // point lights (written to the lights SSBO)
   glm::mat4 m_prevViewProj = glm::mat4(1.0f); // TAA: previous frame's view-proj
   glm::vec2 m_prevJitter{0.0f, 0.0f};
   std::vector<glm::mat4> m_prevModels; // per-object previous model (TAA velocity)
