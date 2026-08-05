@@ -1,0 +1,51 @@
+---
+Checks: '-*,
+    readability-identifier-naming'
+WarningsAsErrors: ''
+HeaderFilterRegex: '^src/'
+FormatStyle: file
+
+CheckOptions:
+  # Types: PascalCase
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.UnionCase: CamelCase
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.TypedefCase: CamelCase
+  readability-identifier-naming.TypeAliasCase: CamelCase
+
+  # Functions / methods: camelCase
+  readability-identifier-naming.FunctionCase: camelBack
+  readability-identifier-naming.MethodCase: camelBack
+
+  # Constants: k + PascalCase (global/static); local consts stay camelCase
+  readability-identifier-naming.ConstantCase: CamelCase
+  readability-identifier-naming.ConstantPrefix: k
+  readability-identifier-naming.ConstexprVariableCase: CamelCase
+  readability-identifier-naming.ConstexprVariablePrefix: k
+  readability-identifier-naming.LocalConstexprVariableCase: camelBack
+  readability-identifier-naming.LocalConstexprVariablePrefix: ''
+  readability-identifier-naming.StaticConstantCase: CamelCase
+  readability-identifier-naming.StaticConstantPrefix: k
+  readability-identifier-naming.LocalConstantCase: camelBack
+  readability-identifier-naming.LocalConstantPrefix: ''
+
+  # Class/struct members: private -> m_ prefix; public data -> none
+  readability-identifier-naming.MemberCase: camelBack
+  readability-identifier-naming.PrivateMemberCase: camelBack
+  readability-identifier-naming.PrivateMemberPrefix: m_
+  readability-identifier-naming.PublicMemberCase: camelBack
+  readability-identifier-naming.ProtectedMemberCase: camelBack
+  readability-identifier-naming.DataMemberCase: camelBack
+  readability-identifier-naming.StaticMemberCase: camelBack
+  readability-identifier-naming.StaticMemberPrefix: s_
+
+  # Locals / globals: camelCase
+  readability-identifier-naming.VariableCase: camelBack
+  readability-identifier-naming.GlobalVariableCase: camelBack
+
+  # Enum values: PascalCase
+  readability-identifier-naming.EnumConstantCase: CamelCase
+
+  # Namespaces: lowercase
+  readability-identifier-naming.NamespaceCase: lower_case
