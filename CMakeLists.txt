@@ -54,6 +54,7 @@ add_executable(vkengine
   src/backend/model.cpp
   src/backend/ibl.cpp
   src/backend/vma.cpp
+  src/passes/passes.cpp
 )
 
 # src/ as an include root so headers are referenced as core/..., graph/...

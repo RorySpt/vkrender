@@ -117,6 +117,14 @@ inline VkPipelineDynamicStateCreateInfo dynamicStateCI() {
   return ci;
 }
 
+inline void setViewportAndScissor(VkCommandBuffer cmd, VkExtent2D extent) {
+  VkViewport viewport{0.0f, 0.0f, static_cast<float>(extent.width),
+                      static_cast<float>(extent.height), 0.0f, 1.0f};
+  vkCmdSetViewport(cmd, 0, 1, &viewport);
+  VkRect2D scissor{{0, 0}, extent};
+  vkCmdSetScissor(cmd, 0, 1, &scissor);
+}
+
 inline VkImageCreateInfo imageCI(VkFormat format, VkExtent2D extent, VkImageUsageFlags usage,
                                  VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT,
                                  uint32_t mips = 1, uint32_t layers = 1) {

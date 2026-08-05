@@ -49,6 +49,10 @@ set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
 set(SPDLOG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(spdlog)
+if(MSVC)
+  # clang-cl leaves exceptions off by default; spdlog's library needs them.
+  target_compile_options(spdlog PRIVATE /EHsc)
+endif()
 
 # --- Vulkan loader + shader compiler ---
 if(WIN32)

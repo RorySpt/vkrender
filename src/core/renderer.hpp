@@ -2,12 +2,15 @@
 
 #include "core/app.hpp"
 #include "core/swapchain.hpp"
+#include "core/frame_state.hpp"
 #include "graph/render_graph.hpp"
+#include "graph/pass.hpp"
 #include "rhi/resource_pool.hpp"
 #include "backend/pipeline.hpp"
 #include "backend/scene.hpp"
 #include "backend/model.hpp"
 #include "backend/ibl.hpp"
+#include "passes/passes.hpp"
 
 #include <array>
 #include <filesystem>
@@ -17,8 +20,10 @@ namespace vkengine {
 
 class Context;
 
-// Owns the frame resources, the render graph and the demo scene, and drives the
-// per-frame acquire -> graph record -> submit -> present loop.
+// Owns the frame resources, the shared render state, the frame graph and the
+// self-contained passes, and drives the per-frame acquire -> record -> submit ->
+// present loop. Per-pass pipelines/descriptors/resources live in the Pass
+// objects; shared descriptors/geometry/state live in RenderState.
 class Renderer {
 public:
   explicit Renderer(Context& ctx);
@@ -51,16 +56,13 @@ private:
     glm::mat4 model;
     glm::mat4 prevModel; // previous frame's model matrix (TAA motion vectors)
     glm::vec4 color;
-    glm::vec4 params;  // x = texture index, y = metallic, z = roughness
+    glm::vec4 params;  // x = texture index, y = metallic, z = roughness, w = emissive
     glm::vec4 bounds;  // xyz = world-space center, w = world-space radius
     uint32_t meshId;
     uint32_t pad[3];
   };
   static_assert(sizeof(ObjectData) == 192);
 
-  // Data-driven scene object: transform + material + mesh reference. The demo
-  // scene is built by Scene::buildDemoScene(); fillObjects turns each into an
-  // ObjectData. (SceneObject/PointLight live in backend/scene.hpp.)
   static constexpr uint32_t kBindlessTextureCount = 16;
   static constexpr uint32_t kShadowMapSize = 2048;
   static constexpr uint32_t kMaxPasses = 6; // cull, shadow, scene, taa, post, ui
@@ -68,25 +70,6 @@ private:
   static constexpr uint32_t kMaxPointLights = 8;
 
   uint32_t objectCount() const { return static_cast<uint32_t>(m_scene.objects().size()); }
-
-  struct Frame {
-    VkCommandPool cmdPool = VK_NULL_HANDLE;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkSemaphore imageAvailable = VK_NULL_HANDLE;
-    VkFence inFlight = VK_NULL_HANDLE;
-    VkBuffer uboBuffer = VK_NULL_HANDLE;
-    VmaAllocation uboAlloc = VK_NULL_HANDLE;
-    void* uboMapped = nullptr;
-    VkDescriptorSet uboSet = VK_NULL_HANDLE;
-    VkBuffer objectBuffer = VK_NULL_HANDLE; // ObjectData[] SSBO (host-visible)
-    VmaAllocation objectAlloc = VK_NULL_HANDLE;
-    void* objectMapped = nullptr;
-    VkBuffer indirectBuffer = VK_NULL_HANDLE; // VkDrawIndexedIndirectCommand[] (GPU)
-    VmaAllocation indirectAlloc = VK_NULL_HANDLE;
-    VkBuffer drawCountBuffer = VK_NULL_HANDLE; // uint32 draw count (GPU)
-    VmaAllocation drawCountAlloc = VK_NULL_HANDLE;
-    VkDescriptorSet objectSet = VK_NULL_HANDLE; // set 2
-  };
 
   void createSwapchain();
   void recreateSwapchain();
@@ -98,27 +81,24 @@ private:
   void destroyDynamicBuffers();
   void createObjectBuffers();
   void destroyObjectBuffers();
-  void createPipelines();
-  void destroyPipelines();
   void createDescriptors();
   void destroyDescriptors();
+  void createPasses();
+  void destroyPasses();
+  void createShadowMap();
+  void destroyShadowMap();
   void updateCamera(const App::Input& input);
   void fillObjects(float time, ObjectData* out);
   void buildGeometry();
   void buildMeshData();
   void destroyGeometry();
   void updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& eye);
-  void createShadowMap();
-  void destroyShadowMap();
-  void createTaaHistory();
-  void destroyTaaHistory();
   void initImGui();
   void destroyImGui();
   void beginImGuiFrame();
   void readbackTimestamps();
   void checkShaderHotReload();
-  ResourceHandle buildGraph(VkCommandBuffer cmd, VkImage swapImage, VkImageView swapView,
-                            VkDescriptorSet postSet, Frame& frame, float exposure);
+  ResourceHandle buildGraph(VkImage swapImage, VkImageView swapView);
 
   Context& m_ctx;
   App* m_app = nullptr;
@@ -129,7 +109,9 @@ private:
   Model m_model;
   Ibl m_ibl;
   uint32_t m_modelTexBase = 0;
-  // Concatenated geometry for indirect drawing.
+
+  // Concatenated geometry for indirect drawing + mesh records. The buffer
+  // handles are mirrored into RenderState for the passes.
   VkBuffer m_geometryVertexBuffer = VK_NULL_HANDLE;
   VmaAllocation m_geometryVertexAlloc = VK_NULL_HANDLE;
   VkBuffer m_geometryIndexBuffer = VK_NULL_HANDLE;
@@ -137,31 +119,35 @@ private:
   VkBuffer m_meshDataBuffer = VK_NULL_HANDLE; // MeshData[] SSBO
   VmaAllocation m_meshDataAlloc = VK_NULL_HANDLE;
   std::vector<MeshData> m_meshes;
-  Pipeline m_scenePipeline;
-  Pipeline m_skyPipeline;
-  Pipeline m_shadowPipeline;
-  Pipeline m_cullPipeline;
-  Pipeline m_postPipeline;
-  Pipeline m_taaPipeline;
-  Camera m_camera;
-  glm::mat4 m_lightVP = glm::mat4(1.0f);
   uint32_t m_groundMeshId = 0; // mesh record of the ground plane (in m_meshes)
+
+  Camera m_camera;
   glm::mat4 m_prevViewProj = glm::mat4(1.0f); // TAA: previous frame's view-proj
   glm::vec2 m_prevJitter{0.0f, 0.0f};
   std::vector<glm::mat4> m_prevModels; // per-object previous model (TAA velocity)
 
-  // Graph resource handles: members (not stack locals) because the graph's
-  // declare/record lambdas run inside execute(), after buildGraph() returns.
-  ResourceHandle m_colorHandle = kInvalidHandle;
-  ResourceHandle m_resolveHandle = kInvalidHandle;
-  ResourceHandle m_velocityColorHandle = kInvalidHandle; // MSAA motion-vector target
-  ResourceHandle m_velocityHandle = kInvalidHandle;      // resolved motion vectors
-  ResourceHandle m_depthHandle = kInvalidHandle;
-  ResourceHandle m_shadowHandle = kInvalidHandle;
-  ResourceHandle m_presentHandle = kInvalidHandle;
-  ResourceHandle m_taaOutputHandle = kInvalidHandle;
-  ResourceHandle m_taaHistoryRead = kInvalidHandle;
-  ResourceHandle m_taaHistoryWrite = kInvalidHandle;
+  // Point-light SSBO (host-visible, written each frame in fillObjects).
+  VkBuffer m_lightsBuffer = VK_NULL_HANDLE;
+  VmaAllocation m_lightsAlloc = VK_NULL_HANDLE;
+  void* m_lightsMapped = nullptr;
+
+  // Shared descriptor pools (owned by the renderer; the layouts/sets live in
+  // RenderState and are used by the passes).
+  VkDescriptorPool m_sceneUboPool = VK_NULL_HANDLE;
+  VkDescriptorPool m_sceneSetPool = VK_NULL_HANDLE;
+  VkDescriptorPool m_sceneObjectPool = VK_NULL_HANDLE;
+  VkDescriptorPool m_lightsPool = VK_NULL_HANDLE;
+
+  // Shared state handed to every pass (persistent resources + per-frame data).
+  RenderState m_state;
+
+  // Self-contained passes.
+  CullPass m_cullPass;
+  ShadowPass m_shadowPass;
+  ScenePass m_scenePass;
+  TaaPass m_taaPass;
+  PostPass m_postPass;
+  UiPass m_uiPass;
 
   std::array<Frame, kMaxFramesInFlight> m_frames;
   // One "rendering finished" semaphore per swapchain image: a semaphore is only
@@ -171,55 +157,6 @@ private:
   uint32_t m_frameIndex = 0;
   uint64_t m_frameCounter = 0;
   uint32_t m_imageIndex = 0;
-
-  VkDescriptorSetLayout m_postSetLayout = VK_NULL_HANDLE;
-  VkDescriptorPool m_postPool = VK_NULL_HANDLE;
-  std::array<VkDescriptorSet, kMaxFramesInFlight> m_postSets{};
-
-  // TAA pass: current color + motion vectors + history.
-  VkDescriptorSetLayout m_taaSetLayout = VK_NULL_HANDLE;
-  VkDescriptorPool m_taaPool = VK_NULL_HANDLE;
-  std::array<VkDescriptorSet, kMaxFramesInFlight> m_taaSets{};
-
-  // Per-frame scene UBO (camera, lights) in descriptor set 1.
-  VkDescriptorSetLayout m_sceneUboLayout = VK_NULL_HANDLE;
-  VkDescriptorPool m_sceneUboPool = VK_NULL_HANDLE;
-
-  // Per-frame object/mesh/indirect SSBOs in descriptor set 2.
-  VkDescriptorSetLayout m_sceneObjectLayout = VK_NULL_HANDLE;
-  VkDescriptorPool m_sceneObjectPool = VK_NULL_HANDLE;
-
-  // Bindless scene set 0: texture array (PARTIALLY_BOUND) + shadow map sampler.
-  VkDescriptorSetLayout m_sceneSetLayout = VK_NULL_HANDLE;
-  VkDescriptorPool m_sceneSetPool = VK_NULL_HANDLE;
-  VkDescriptorSet m_sceneSet = VK_NULL_HANDLE;
-
-  // Point-light SSBO (set 3): host-visible, fixed max array + count in misc.y.
-  VkBuffer m_lightsBuffer = VK_NULL_HANDLE;
-  VmaAllocation m_lightsAlloc = VK_NULL_HANDLE;
-  void* m_lightsMapped = nullptr;
-  VkDescriptorSetLayout m_lightsLayout = VK_NULL_HANDLE;
-  VkDescriptorPool m_lightsPool = VK_NULL_HANDLE;
-  VkDescriptorSet m_lightsSet = VK_NULL_HANDLE;
-
-  // Persistent 2D shadow map (depth only) + shadow comparison sampler.
-  VkImage m_shadowImage = VK_NULL_HANDLE;
-  VmaAllocation m_shadowAlloc = VK_NULL_HANDLE;
-  VkImageView m_shadowView = VK_NULL_HANDLE;
-  VkSampler m_shadowSampler = VK_NULL_HANDLE;
-
-  // TAA history images (two ping-pong buffers) + a per-frame motion-vector
-  // format for the scene pass's second MSAA attachment.
-  VkImage m_taaHistory[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-  VmaAllocation m_taaHistoryAlloc[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-  VkImageView m_taaHistoryView[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-  uint32_t m_taaHistoryIndex = 0;
-  VkFormat m_velocityFormat = VK_FORMAT_R16G16_SFLOAT;
-
-  VkFormat m_colorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-  VkFormat m_depthFormat = VK_FORMAT_D32_SFLOAT;
-  VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_4_BIT;
-  float m_exposure = 0.62f;
 
   // Dear ImGui debug overlay.
   VkDescriptorPool m_imguiPool = VK_NULL_HANDLE;
