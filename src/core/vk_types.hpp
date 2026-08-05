@@ -1,7 +1,7 @@
 #pragma once
 
 #ifdef _WIN32
-#  define VK_USE_PLATFORM_WIN32_KHR
+#define VK_USE_PLATFORM_WIN32_KHR
 #endif
 
 #include <vulkan/vulkan.h>
@@ -16,7 +16,8 @@
 #include <string>
 #include <vector>
 
-namespace vkengine {
+namespace vkengine
+{
 
 constexpr uint32_t kMaxFramesInFlight = 2;
 
