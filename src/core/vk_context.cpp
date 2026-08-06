@@ -52,8 +52,8 @@ namespace
 
 void Context::create(const char* appName, bool enableValidation)
 {
-    enableValidation = enableValidation && has_layer(k_validation_layer);
-    if (enableValidation && !enableValidation)
+    enable_validation_ = enableValidation && has_layer(k_validation_layer);
+    if (enableValidation && !enable_validation_)
     {
         spdlog::warn("VK_LAYER_KHRONOS_validation not available; running without validation");
     }

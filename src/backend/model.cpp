@@ -224,7 +224,7 @@ void Model::destroy(Context& ctx)
     textures_.clear();
     materials_.clear();
     meshes_.clear();
-    if (mmioSetBuffer)
+    if (index_buffer_)
     {
         vkDestroyBuffer(ctx.device(), index_buffer_, nullptr);
         vmaFreeMemory(ctx.allocator(), index_alloc_);

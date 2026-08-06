@@ -357,7 +357,7 @@ bool Scene::create_geometry(Context& ctx)
 
 void Scene::destroy_buffers(Context& ctx)
 {
-    if (mmioSetBuffer)
+    if (index_buffer_)
     {
         vkDestroyBuffer(ctx.device(), index_buffer_, nullptr);
         vmaFreeMemory(ctx.allocator(), index_alloc_);
