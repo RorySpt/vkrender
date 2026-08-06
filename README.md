@@ -8,11 +8,21 @@ automatically. Runs on Vulkan 1.3+ (dynamic rendering, no `VkRenderPass`/subpass
 
 - **Render graph**: declarative passes, automatic layout transitions + barriers,
   transient attachment pool with cross-frame reuse, per-pass GPU timestamps.
-- **Rendering**: 4x MSAA with dynamic-rendering resolve, Cook-Torrance PBR,
-  directional shadow map (PCF), bindless texture array (`VK_EXT_descriptor_indexing`),
-  HDR intermediate + Reinhard tonemap, post exposure.
-- **Scene**: 10x10 grid of instanced cubes with per-instance transforms/materials,
-  4 procedural textures, orbit camera.
+- **Rendering**
+  - Cook-Torrance PBR with a directional light (PCF shadow map) plus **5 point
+    lights** (SSBO lighting loop with physically-based falloff).
+  - **Real IBL** (procedural sky → equirect → cubemap → irradiance / prefiltered
+    specular / BRDF LUT) with an analytic sky backdrop.
+  - **TAA** (Halton-sampled jitter, motion vectors from `prevModel`/`prevViewProj`,
+    history-resampling with 3×3 neighborhood clamp, dual ping-pong buffers).
+  - 4× MSAA with dynamic-rendering resolve and an HDR intermediate (16-bit),
+    **ACES filmic** tonemapping + exposure.
+  - Bindless texture array over `VK_EXT_descriptor_indexing`.
+- **GPU-driven scene**: object data in an SSBO, **compute frustum culling**, and
+  `vkCmdDrawIndexedIndirectCount`. Vertices are 16-byte compressed (half positions,
+  octahedral half normals, half UVs).
+- **Scene**: grid of instanced cubes + a grid of loaded glTF spheres on a ground
+  plane (receives contact shadows), 5 procedural textures, orbit camera.
 - **Debug**: Dear ImGui overlay with FPS, per-pass GPU timings, pool hit rate;
   runtime shader hot-reload (edit `src/shaders/*.glsl` and save).
 
@@ -63,8 +73,13 @@ used instead, so the project builds on any machine with network access.
 cmake/        FetchContent + compiler warnings
 src/core/     Vulkan context, swapchain, renderer, frame loop
 src/graph/    render graph (DAG, barriers, timestamps)
-src/rhi/      transient resource pool
-src/backend/  pipelines, scene, shaderc compilation
+src/rhi/      transient resource pool, texture
+src/backend/  pipelines, scene, model, IBL, shaderc compilation
+src/passes/   the six self-contained passes (cull/shadow/scene/taa/post/ui)
 src/shaders/  GLSL sources (hot-reloadable)
 third_party/  vendored + cached dependencies
 ```
+
+> The render core is a thin wiring layer: the six render passes live under
+> `src/passes/`, each owning its pipelines/descriptors/resources and sharing state
+> through a `RenderState` struct routed via the graph.
