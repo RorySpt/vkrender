@@ -66,6 +66,7 @@ target_include_directories(vkengine BEFORE PRIVATE "${vulkan-headers_SOURCE_DIR}
 
 target_compile_definitions(vkengine PRIVATE
   VKENGINE_SHADER_DIR="${CMAKE_SOURCE_DIR}/src/shaders"
+  VKENGINE_SHADER_CACHE_DIR="${CMAKE_BINARY_DIR}/shader_cache"
   VKENGINE_ASSET_DIR="${CMAKE_SOURCE_DIR}/third_party/assets"
   GLFW_INCLUDE_VULKAN
 )

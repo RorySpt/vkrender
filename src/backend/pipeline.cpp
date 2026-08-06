@@ -8,12 +8,46 @@
 
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 
 namespace vkengine
 {
 
 std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagBits stage, const char* filename)
 {
+    // Deterministic FNV-1a hash of the GLSL source: shaderc output for identical
+    // source+options is byte-identical, so this is a safe cache key. Hot-reload
+    // edits change the source -> new hash -> recompile + refresh the cache.
+    uint64_t hash = 1469598103934665603ull;
+    for (unsigned char c : source)
+    {
+        hash ^= c;
+        hash *= 1099511628211ull;
+    }
+    std::ostringstream cache_name;
+    cache_name << "v1-" << std::hex << hash << ".spv";
+    std::filesystem::path cache_path = std::filesystem::path(VKENGINE_SHADER_CACHE_DIR) / cache_name.str();
+
+    // Hit: read the cached SPIR-V verbatim and skip the (slow) shaderc compile.
+    std::ifstream cached(cache_path, std::ios::binary);
+    std::vector<uint32_t> cached_spirv;
+    if (cached)
+    {
+        cached.seekg(0, std::ios::end);
+        std::streamsize bytes = cached.tellg();
+        cached.seekg(0, std::ios::beg);
+        if (bytes > 0 && bytes % sizeof(uint32_t) == 0)
+        {
+            cached_spirv.resize(static_cast<std::size_t>(bytes) / sizeof(uint32_t));
+            cached.read(reinterpret_cast<char*>(cached_spirv.data()), bytes);
+        }
+    }
+    if (!cached_spirv.empty())
+    {
+        spdlog::info("shader cache hit: {}", cache_name.str());
+        return cached_spirv;
+    }
+
     shaderc::Compiler compiler;
     shaderc::CompileOptions options;
     options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
@@ -35,7 +69,18 @@ std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagB
         spdlog::error("shaderc failed to compile {}: {}", filename, result.GetErrorMessage());
         return {};
     }
-    return {result.cbegin(), result.cend()};
+    std::vector<uint32_t> spirv(result.cbegin(), result.cend());
+
+    // Write the cache for the next launch. Best-effort: failure just means the
+    // next launch recompiles.
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(VKENGINE_SHADER_CACHE_DIR), ec);
+    std::ofstream out(cache_path, std::ios::binary);
+    if (out)
+        out.write(reinterpret_cast<const char*>(spirv.data()), static_cast<std::streamsize>(spirv.size() * sizeof(uint32_t)));
+    else
+        spdlog::warn("shader cache write failed: {}", cache_path.string());
+    return spirv;
 }
 
 std::string load_shader_file(const char* filename)
