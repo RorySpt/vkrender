@@ -15,6 +15,15 @@ namespace vkengine
 class Context;
 class Model;
 
+// A streamed (async-loaded) mesh range in the scene's concatenated geometry.
+struct StreamedMesh
+{
+    uint32_t index_count = 0;
+    uint32_t first_index = 0;
+    uint32_t base_vertex = 0;
+    glm::vec4 bounds{0.0f, 0.0f, 0.0f, 1.0f};
+};
+
 // Data-driven scene object: transform + material + mesh reference.
 struct SceneObject
 {
@@ -112,6 +121,16 @@ public:
     // scene's plane quad, assigned by the renderer's mesh builder.
     void build_demo_scene(const Model& model, uint32_t groundMeshId);
 
+    // Adds a streamed mesh (async-loaded CPU geometry) to the end of the scene's
+    // concatenated geometry, returning the new mesh index for SceneObject use.
+    uint32_t add_mesh(std::vector<Vertex> vertices, std::vector<uint32_t> indices);
+
+    // Appends an object instance (for streamed meshes added at runtime).
+    void add_object(const SceneObject& obj) { objects_.push_back(obj); }
+
+    // Streamed meshes (mesh ranges backed by add_mesh).
+    const std::vector<StreamedMesh>& streamed_meshes() const { return streamed_meshes_; }
+
     const std::vector<SceneObject>& objects() const { return objects_; }
     const std::vector<PointLight>& lights() const { return lights_; }
 
@@ -155,6 +174,9 @@ private:
     std::vector<Texture> textures_;
     std::vector<SceneObject> objects_;
     std::vector<PointLight> lights_;
+    // Streamed meshes appended after the built-in cube/plane; each has its vertex
+    // and index range recorded so the renderer can emit matching mesh records.
+    std::vector<StreamedMesh> streamed_meshes_;
 };
 
 } // namespace vkengine

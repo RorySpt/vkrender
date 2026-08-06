@@ -10,6 +10,7 @@
 #include "backend/scene.hpp"
 #include "backend/model.hpp"
 #include "backend/ibl.hpp"
+#include "backend/asset_job.hpp"
 #include "passes/passes.hpp"
 
 #include <array>
@@ -100,6 +101,7 @@ private:
     void destroy_shadow_map();
     void update_camera(const App::Input& input);
     void fill_objects(Frame& frame, float time);
+    void stream_async_meshes();
     void build_geometry();
     void build_mesh_data();
     void destroy_geometry();
@@ -136,6 +138,11 @@ private:
     glm::mat4 prev_view_proj_ = glm::mat4(1.0f); // TAA: previous frame's view-proj
     glm::vec2 prev_jitter_{0.0f, 0.0f};
     std::vector<glm::mat4> prev_models_; // per-object previous model (TAA velocity)
+
+    // Async asset loader: decodes models on a background thread, streamed into
+    // the scene geometry once ready (main-thread GPU upload at startup).
+    AssetLoader asset_loader_;
+    uint32_t stream_job_id_ = 0;
 
     // Point-light SSBO (host-visible, written each frame in fill_objects).
     VkBuffer lights_buffer_ = VK_NULL_HANDLE;

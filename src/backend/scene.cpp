@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstring>
 
+#include <glm/packing.hpp>
+
 namespace vkengine
 {
 
@@ -390,6 +392,45 @@ bool Scene::create_geometry(Context& ctx)
                                        cpu_indices_.data(), index_alloc_);
     index_count_ = static_cast<uint32_t>(cpu_indices_.size());
     return true;
+}
+
+uint32_t Scene::add_mesh(std::vector<Vertex> vertices, std::vector<uint32_t> indices)
+{
+    const uint32_t base_vertex = static_cast<uint32_t>(cpu_vertices_.size());
+    const uint32_t first_index = static_cast<uint32_t>(cpu_indices_.size());
+    for (uint32_t& index : indices)
+    {
+        index += base_vertex;
+    }
+    cpu_vertices_.insert(cpu_vertices_.end(), vertices.begin(), vertices.end());
+    cpu_indices_.insert(cpu_indices_.end(), indices.begin(), indices.end());
+
+    // Local-space bounding sphere from the decoded (half-float) positions.
+    glm::vec3 center(0.0f);
+    if (!vertices.empty())
+    {
+        for (const Vertex& v : vertices)
+        {
+            center += glm::vec3(glm::unpackHalf1x16(v.pos[0]), glm::unpackHalf1x16(v.pos[1]),
+                                glm::unpackHalf1x16(v.pos[2]));
+        }
+        center /= static_cast<float>(vertices.size());
+    }
+    float radius = 0.0f;
+    for (const Vertex& v : vertices)
+    {
+        glm::vec3 p(glm::unpackHalf1x16(v.pos[0]), glm::unpackHalf1x16(v.pos[1]), glm::unpackHalf1x16(v.pos[2]));
+        radius = std::max(radius, glm::length(p - center));
+    }
+
+    StreamedMesh sm{};
+    sm.index_count = static_cast<uint32_t>(indices.size());
+    sm.first_index = first_index;
+    sm.base_vertex = base_vertex;
+    sm.bounds = glm::vec4(center, radius);
+    streamed_meshes_.push_back(sm);
+    // Mesh indices: 0 = cube, 1 = model, then streamed meshes follow.
+    return 2 + static_cast<uint32_t>(streamed_meshes_.size()) - 1;
 }
 
 void Scene::destroy_buffers(Context& ctx)

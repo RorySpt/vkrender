@@ -45,13 +45,18 @@ bool Renderer::init(App& app)
     {
         return false;
     }
+    // Kick off an async stream of a second copy of the model; it decodes on a
+    // worker thread while the main thread finishes init (swapchain, IBL, shader
+    // compile), then is merged into the scene geometry below.
+    stream_job_id_ = asset_loader_.enqueue(std::string(VKENGINE_ASSET_DIR) + "/sphere.glb");
     ibl_.init(ctx_);
     create_shadow_map();
     create_descriptors();
     create_dynamic_buffers();
+    scene_.build_demo_scene(model_, ground_mesh_id_);
+    stream_async_meshes();
     build_geometry();
     build_mesh_data();
-    scene_.build_demo_scene(model_, ground_mesh_id_);
     create_object_buffers();
     create_passes();
     create_frames();
@@ -964,6 +969,35 @@ void Renderer::fill_objects(Frame& frame, float time)
     *count = frame.transparent_count;
 }
 
+void Renderer::stream_async_meshes()
+{
+    std::vector<std::pair<uint32_t, AsyncMesh>> completed;
+    if (asset_loader_.poll_ready(completed) == 0)
+        return;
+
+    for (auto& [id, mesh] : completed)
+    {
+        uint32_t mesh_id = scene_.add_mesh(std::move(mesh.vertices), std::move(mesh.indices));
+        // Spawn a small ring of streamed objects around the scene.
+        constexpr int k_streamed = 8;
+        for (int i = 0; i < k_streamed; ++i)
+        {
+            float a = 2.0f * 3.14159265f * static_cast<float>(i) / static_cast<float>(k_streamed) + 0.3f;
+            SceneObject o;
+            o.pos = glm::vec3(std::cos(a) * 5.6f, 2.8f, std::sin(a) * 5.6f);
+            o.scale = glm::vec3(0.9f);
+            o.color = glm::vec4(0.55f, 0.85f, 0.95f, 1.0f);
+            o.tex_index = 0;
+            o.metallic = 0.05f;
+            o.roughness = 0.4f;
+            o.mesh_id = mesh_id;
+            o.group = 1;
+            scene_.add_object(o);
+        }
+        spdlog::info("Streamed async mesh {} ({} verts, {} indices)", id, mesh.vertices.size(), mesh.indices.size());
+    }
+}
+
 void Renderer::build_geometry()
 {
     std::vector<Vertex> vertices = scene_.cpu_vertices();
@@ -1003,6 +1037,14 @@ void Renderer::build_mesh_data()
         MeshData md{};
         md.counts = glm::uvec4(mesh.counts.x, mesh.counts.y + first_index, mesh.counts.z, 0);
         md.bounds = mesh.bounds;
+        meshes_.push_back(md);
+    }
+    // Streamed (async-loaded) meshes appended to the scene geometry.
+    for (const StreamedMesh& m : scene_.streamed_meshes())
+    {
+        MeshData md{};
+        md.counts = glm::uvec4(m.index_count, m.first_index, m.base_vertex, 0);
+        md.bounds = m.bounds;
         meshes_.push_back(md);
     }
     // ground plane quad (appended last; its mesh_id is meshes_.size() - 1)
