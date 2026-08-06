@@ -1,7 +1,7 @@
 ---
 Checks: '-*,
     readability-identifier-naming'
-WarningsAsErrors: ''
+WarningsAsErrors: 'true'
 HeaderFilterRegex: '(^|[/\\])src[/\\]'
 FormatStyle: file
 
