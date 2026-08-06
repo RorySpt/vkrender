@@ -32,7 +32,7 @@ public:
                            const VkPushConstantRange* pushConstants, uint32_t pcCount,
                            const std::vector<VkFormat>& colorFormats, VkFormat depth_format,
                            VkSampleCountFlagBits samples, float depthBiasConstant = 0.0f, float depthBiasSlope = 0.0f,
-                           bool depthTest = true);
+                           bool depthTest = true, bool blend = false);
 
     static Pipeline create_compute(Context& ctx, const std::vector<uint32_t>& cs,
                                    const std::vector<VkDescriptorSetLayout>& set_layouts,

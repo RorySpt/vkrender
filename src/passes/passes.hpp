@@ -87,6 +87,7 @@ private:
 
     Pipeline pipeline_;
     Pipeline sky_pipeline_;
+    Pipeline transparent_pipeline_; // alpha-blended, draws transparent objects
     ResourceHandle color_handle_ = kInvalidHandle;
     ResourceHandle resolve_handle_ = kInvalidHandle;
     ResourceHandle velocity_color_handle_ = kInvalidHandle;

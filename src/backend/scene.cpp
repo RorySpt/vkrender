@@ -291,6 +291,27 @@ void Scene::build_demo_scene(const Model& model, uint32_t groundMeshId)
         }
     }
 
+    // Translucent blobs hovering above the scene (color.a < 1). These use the
+    // alpha-blended transparent pass, drawn back-to-front sorted.
+    constexpr int k_transparent = 6;
+    constexpr float trans_radius = 6.5f;
+    for (int i = 0; i < k_transparent; ++i)
+    {
+        float a = 2.0f * 3.14159265f * static_cast<float>(i) / static_cast<float>(k_transparent);
+        SceneObject o;
+        o.pos = glm::vec3(std::cos(a) * trans_radius, 4.2f, std::sin(a) * trans_radius);
+        o.scale = glm::vec3(2.0f);
+        glm::vec3 c = 0.5f + 0.5f * glm::vec3(std::cos(a * 1.5f), std::cos(a * 1.5f + 2.1f), std::cos(a * 1.5f + 4.2f));
+        o.color = glm::vec4(c, 0.25f); // translucent tinted marker
+        o.tex_index = 0;
+        o.metallic = 0.0f;
+        o.roughness = 0.3f;
+        o.mesh_id = 1; // sphere
+        o.group = 1;
+        o.emissive = 1.0f; // output the flat tint with its alpha (blends over scene)
+        objects_.push_back(o);
+    }
+
     // Ground plane (group 2, static): receives contact shadows from the objects.
     SceneObject ground;
     ground.color = glm::vec4(1.0f);

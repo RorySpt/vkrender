@@ -449,6 +449,12 @@ void Renderer::create_object_buffers()
         vmaCreateBuffer(ctx_.allocator(), &count_ci, &count_alloc_info, &frame.draw_count_buffer,
                         &frame.draw_count_alloc, nullptr);
 
+        // Host-visible transparent draw command list (sorted back-to-front on CPU).
+        create_host_buffer(ctx_.allocator(),
+                           object_count() * sizeof(VkDrawIndexedIndirectCommand) + sizeof(uint32_t),
+                           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, frame.transparent_indirect_buffer,
+                           frame.transparent_indirect_alloc, frame.transparent_indirect_mapped);
+
         VkDescriptorBufferInfo objects_info{frame.object_buffer, 0, VK_WHOLE_SIZE};
         VkDescriptorBufferInfo meshes_info{mesh_data_buffer_, 0, VK_WHOLE_SIZE};
         VkDescriptorBufferInfo indirect_info{frame.indirect_buffer, 0, VK_WHOLE_SIZE};
@@ -472,6 +478,12 @@ void Renderer::destroy_object_buffers()
 {
     for (Frame& frame : frames_)
     {
+        if (frame.transparent_indirect_buffer)
+        {
+            vkDestroyBuffer(ctx_.device(), frame.transparent_indirect_buffer, nullptr);
+            vmaFreeMemory(ctx_.allocator(), frame.transparent_indirect_alloc);
+            frame.transparent_indirect_buffer = VK_NULL_HANDLE;
+        }
         if (frame.draw_count_buffer)
         {
             vkDestroyBuffer(ctx_.device(), frame.draw_count_buffer, nullptr);
@@ -865,8 +877,9 @@ void Renderer::update_camera(const App::Input& input)
     }
 }
 
-void Renderer::fill_objects(float time, ObjectData* out)
+void Renderer::fill_objects(Frame& frame, float time)
 {
+    ObjectData* out = static_cast<ObjectData*>(frame.object_mapped);
     auto write_object = [&](uint32_t idx, const glm::mat4& model, const glm::mat4& prevModel, const glm::vec4& color,
                             const glm::vec4& params, uint32_t mesh_id)
     {
@@ -916,6 +929,39 @@ void Renderer::fill_objects(float time, ObjectData* out)
                      glm::vec4(static_cast<float>(o.tex_index), o.metallic, o.roughness, o.emissive), o.mesh_id);
         prev_models_[i] = model;
     }
+
+    // Build a back-to-front sorted draw list for transparent objects (color.a < 1).
+    // Sorted per frame against the current eye so overlapping halves compose
+    // correctly; the list lives in a host-visible indirect buffer drawn after the
+    // opaque pass with alpha blending enabled.
+    const glm::vec3 eye = camera_.eye();
+    std::vector<std::pair<float, uint32_t>> transparent;
+    for (size_t i = 0; i < scene_objects.size(); ++i)
+    {
+        const SceneObject& o = scene_objects[i];
+        if (o.color.a < 1.0f)
+        {
+            const glm::vec3 d = o.pos - eye;
+            transparent.emplace_back(glm::dot(d, d), static_cast<uint32_t>(i));
+        }
+    }
+    // Farthest first (largest distance first) -> back-to-front.
+    std::sort(transparent.begin(), transparent.end(),
+              [](const auto& a, const auto& b) { return a.first > b.first; });
+
+    VkDrawIndexedIndirectCommand* cmds = static_cast<VkDrawIndexedIndirectCommand*>(frame.transparent_indirect_mapped);
+    uint32_t t = 0;
+    for (const auto& [dist, object_index] : transparent)
+    {
+        const SceneObject& o = scene_objects[object_index];
+        const MeshData& mesh = meshes_[o.mesh_id];
+        cmds[t++] = {mesh.counts.x, 1, mesh.counts.y, static_cast<int32_t>(mesh.counts.z), object_index};
+    }
+    frame.transparent_count = static_cast<uint32_t>(transparent.size());
+    // The draw count lives as a uint32 right after the command array.
+    uint32_t* count = reinterpret_cast<uint32_t*>(static_cast<char*>(frame.transparent_indirect_mapped) +
+                                                   object_count() * sizeof(VkDrawIndexedIndirectCommand));
+    *count = frame.transparent_count;
 }
 
 void Renderer::build_geometry()
@@ -1073,7 +1119,7 @@ void Renderer::draw_frame()
 
     float aspect = static_cast<float>(swap_.extent().width) / static_cast<float>(std::max(1u, swap_.extent().height));
     update_scene_uniforms(frame, aspect, camera_.eye());
-    fill_objects(app_->time(), static_cast<ObjectData*>(frame.object_mapped));
+    fill_objects(frame, app_->time());
     begin_im_gui_frame();
 
     // Fill the per-frame render state handed to every pass.

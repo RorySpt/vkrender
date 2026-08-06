@@ -55,7 +55,8 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const s
                           const VertexLayout& vertexLayout, const std::vector<VkDescriptorSetLayout>& set_layouts,
                           const VkPushConstantRange* pushConstants, uint32_t pcCount,
                           const std::vector<VkFormat>& colorFormats, VkFormat depth_format,
-                          VkSampleCountFlagBits samples, float depthBiasConstant, float depthBiasSlope, bool depthTest)
+                          VkSampleCountFlagBits samples, float depthBiasConstant, float depthBiasSlope, bool depthTest,
+                          bool blend)
 {
     VkDevice device = ctx.device();
     Pipeline result;
@@ -91,11 +92,25 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const s
     VkPipelineMultisampleStateCreateInfo multisample = multisample_ci(samples);
     VkPipelineDepthStencilStateCreateInfo depth_stencil =
         depth_stencil_ci(depth_format != VK_FORMAT_UNDEFINED && depthTest);
-    // One blend attachment state per color attachment (all identical, no blend).
+    // One blend attachment state per color attachment. alpha-blended pipelines
+    // (Set blend) use source-alpha over destination for the color pass.
     std::vector<VkPipelineColorBlendAttachmentState> blend_attachments;
     if (!colorFormats.empty())
     {
         blend_attachments.assign(colorFormats.size(), color_blend_attachment_ci());
+        if (blend)
+        {
+            for (VkPipelineColorBlendAttachmentState& a : blend_attachments)
+            {
+                a.blendEnable = VK_TRUE;
+                a.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                a.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                a.colorBlendOp = VK_BLEND_OP_ADD;
+                a.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                a.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                a.alphaBlendOp = VK_BLEND_OP_ADD;
+            }
+        }
     }
     VkPipelineColorBlendStateCreateInfo color_blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     color_blend.attachmentCount = static_cast<uint32_t>(blend_attachments.size());

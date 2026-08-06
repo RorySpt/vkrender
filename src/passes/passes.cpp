@@ -221,6 +221,13 @@ void ScenePass::create(Context& ctx, RenderState& state)
                                  std::vector<VkFormat>{state.color_format, state.velocity_format}, state.depth_format,
                                  state.samples);
 
+    // Transparency pipeline: same shaders/vertex layout, but alpha-blended so
+    // semi-transparent objects composite over the opaque scene.
+    transparent_pipeline_ = Pipeline::create(ctx, vs, fs, vertex_layout, set_layouts, nullptr, 0,
+                                             std::vector<VkFormat>{state.color_format, state.velocity_format},
+                                             state.depth_format, state.samples, 0.0f, 0.0f, /*depthTest=*/true,
+                                             /*blend=*/true);
+
     // Sky background: fullscreen triangle sampling the environment cubemap.
     auto sky_vs = compile_glsl(load_shader_file("sky.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "sky.vert.glsl");
     auto sky_fs = compile_glsl(load_shader_file("sky.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT, "sky.frag.glsl");
@@ -241,6 +248,7 @@ void ScenePass::destroy(Context& ctx)
 {
     VkDevice device = ctx.device();
     sky_pipeline_.destroy(device);
+    transparent_pipeline_.destroy(device);
     pipeline_.destroy(device);
 }
 
@@ -330,6 +338,20 @@ void ScenePass::record(RecordContext& ctx, RenderState& state)
     vkCmdBindIndexBuffer(ctx.cmd(), state.geometry_index_buffer, 0, VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.indirect_buffer, 0, frame.draw_count_buffer, 0, state.object_count,
                                   sizeof(VkDrawIndexedIndirectCommand));
+
+    // Transparent pass: alpha-blended, back-to-front sorted draws (host-written
+    // commands + count at the end of the buffer). Reuses the same vertex/index/
+    // ObjectData bindings; only the pipeline and indirect list change.
+    if (frame.transparent_count > 0)
+    {
+        vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, transparent_pipeline_.pipeline());
+        vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, transparent_pipeline_.layout(), 0, 4,
+                                scene_sets, 0, nullptr);
+        uint32_t count_offset = state.object_count * sizeof(VkDrawIndexedIndirectCommand);
+        vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.transparent_indirect_buffer, 0, frame.transparent_indirect_buffer,
+                                      count_offset, frame.transparent_count, sizeof(VkDrawIndexedIndirectCommand));
+    }
+
     vkCmdEndRendering(ctx.cmd());
 }
 

@@ -78,7 +78,9 @@ void main() {
     extractPlanes(ubo.view_proj);
 
     ObjectData obj = objects[i];
-    if (sphereVisible(obj.bounds.xyz, obj.bounds.w)) {
+    // Skip transparent objects: they are drawn separately (alpha-blended,
+    // back-to-front) in the transparent pass, not in the opaque indirect draw.
+    if (obj.color.a >= 1.0 && sphereVisible(obj.bounds.xyz, obj.bounds.w)) {
         uint slot = atomicAdd(drawCount, 1);
         MeshData mesh = meshes[obj.mesh_id];
         DrawCommand cmd;

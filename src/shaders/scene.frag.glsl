@@ -96,7 +96,7 @@ void main() {
 
     // Emissive light markers: output the raw color with no lighting/shadow.
     if (inMaterial.z > 0.5) {
-        outColor = vec4(inColor.rgb, 1.0);
+        outColor = vec4(inColor.rgb, inColor.a);
         outVelocity = inVelocity;
         return;
     }
@@ -154,6 +154,6 @@ void main() {
                     vec2(0.0));
     vec3 specularIBL = prefiltered * (F * brdf.x + brdf.y);
     vec3 ambient = max((kD * diffuseIBL + specularIBL) * ubo.ambient.rgb, vec3(0.0));
-    outColor = vec4(max(ambient + Lo, vec3(0.0)), 1.0);
+    outColor = vec4(max(ambient + Lo, vec3(0.0)), inColor.a);
     outVelocity = inVelocity; // passthrough to the resolved motion-vector target
 }

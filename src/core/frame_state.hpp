@@ -26,6 +26,10 @@ struct Frame
     VmaAllocation indirect_alloc = VK_NULL_HANDLE;
     VkBuffer draw_count_buffer = VK_NULL_HANDLE; // uint32 draw count (GPU)
     VmaAllocation draw_count_alloc = VK_NULL_HANDLE;
+    VkBuffer transparent_indirect_buffer = VK_NULL_HANDLE; // host-visible, sorted transparent draws
+    VmaAllocation transparent_indirect_alloc = VK_NULL_HANDLE;
+    void* transparent_indirect_mapped = nullptr;
+    uint32_t transparent_count = 0;
     VkDescriptorSet object_set = VK_NULL_HANDLE; // set 2
 };
 

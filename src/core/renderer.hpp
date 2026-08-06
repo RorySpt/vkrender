@@ -99,7 +99,7 @@ private:
     void create_shadow_map();
     void destroy_shadow_map();
     void update_camera(const App::Input& input);
-    void fill_objects(float time, ObjectData* out);
+    void fill_objects(Frame& frame, float time);
     void build_geometry();
     void build_mesh_data();
     void destroy_geometry();
