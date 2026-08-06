@@ -84,3 +84,14 @@ target_link_libraries(vkengine PRIVATE
 )
 
 vkengine_enable_warnings(vkengine)
+
+# ---- Tests ----
+enable_testing()
+
+add_executable(test_math
+  tests/test_math.cpp
+)
+target_include_directories(test_math PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(test_math PRIVATE glm::glm)
+vkengine_enable_warnings(test_math)
+add_test(NAME math COMMAND test_math)

@@ -2,6 +2,7 @@
 
 #include "core/vk_types.hpp"
 #include "rhi/texture.hpp"
+#include "backend/vec_math.hpp"
 
 #include <glm/gtc/packing.hpp>
 
@@ -60,7 +61,7 @@ struct Vertex
 
     static Vertex make(const glm::vec3& p, const glm::vec3& n, const glm::vec2& u)
     {
-        glm::vec2 oct = encode_octahedral(n);
+        glm::vec2 oct = vkengine::encode_octahedral(n);
         Vertex v{};
         v.pos[0] = glm::packHalf1x16(p.x);
         v.pos[1] = glm::packHalf1x16(p.y);
@@ -70,20 +71,6 @@ struct Vertex
         v.uv[0] = glm::packHalf1x16(u.x);
         v.uv[1] = glm::packHalf1x16(u.y);
         return v;
-    }
-
-private:
-    static glm::vec2 encode_octahedral(const glm::vec3& n)
-    {
-        const float l1 = std::abs(n.x) + std::abs(n.y) + std::abs(n.z);
-        glm::vec3 v(n.x / l1, n.y / l1, n.z / l1);
-        glm::vec2 o(v.x, v.y);
-        if (v.z < 0.0f)
-        {
-            o.x = (1.0f - std::abs(v.y)) * (v.x >= 0.0f ? 1.0f : -1.0f);
-            o.y = (1.0f - std::abs(v.x)) * (v.y >= 0.0f ? 1.0f : -1.0f);
-        }
-        return o;
     }
 };
 

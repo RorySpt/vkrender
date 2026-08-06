@@ -32,5 +32,8 @@
   "buildPresets": [
     { "name": "windows-clang-cl", "configurePreset": "windows-clang-cl" },
     { "name": "linux-clang", "configurePreset": "linux-clang" }
+  ],
+  "testPresets": [
+    { "name": "linux-clang", "configurePreset": "linux-clang", "output": { "outputOnFailure": true } }
   ]
 }

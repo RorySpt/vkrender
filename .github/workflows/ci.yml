@@ -21,3 +21,6 @@ jobs:
 
       - name: Build
         run: cmake --build --preset linux-clang
+
+      - name: Test
+        run: ctest --preset linux-clang --output-on-failure
