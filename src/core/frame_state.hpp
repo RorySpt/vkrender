@@ -11,22 +11,22 @@ namespace vkengine
 // UBO + object/indirect/draw-count buffers with their descriptor sets.
 struct Frame
 {
-    VkCommandPool cmdPool = VK_NULL_HANDLE;
+    VkCommandPool cmd_pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkSemaphore imageAvailable = VK_NULL_HANDLE;
-    VkFence inFlight = VK_NULL_HANDLE;
-    VkBuffer uboBuffer = VK_NULL_HANDLE;
-    VmaAllocation uboAlloc = VK_NULL_HANDLE;
-    void* uboMapped = nullptr;
-    VkDescriptorSet uboSet = VK_NULL_HANDLE;
-    VkBuffer objectBuffer = VK_NULL_HANDLE; // ObjectData[] SSBO (host-visible)
-    VmaAllocation objectAlloc = VK_NULL_HANDLE;
-    void* objectMapped = nullptr;
-    VkBuffer indirectBuffer = VK_NULL_HANDLE; // VkDrawIndexedIndirectCommand[] (GPU)
-    VmaAllocation indirectAlloc = VK_NULL_HANDLE;
-    VkBuffer drawCountBuffer = VK_NULL_HANDLE; // uint32 draw count (GPU)
-    VmaAllocation drawCountAlloc = VK_NULL_HANDLE;
-    VkDescriptorSet objectSet = VK_NULL_HANDLE; // set 2
+    VkSemaphore image_available = VK_NULL_HANDLE;
+    VkFence in_flight = VK_NULL_HANDLE;
+    VkBuffer ubo_buffer = VK_NULL_HANDLE;
+    VmaAllocation ubo_alloc = VK_NULL_HANDLE;
+    void* ubo_mapped = nullptr;
+    VkDescriptorSet ubo_set = VK_NULL_HANDLE;
+    VkBuffer object_buffer = VK_NULL_HANDLE; // ObjectData[] SSBO (host-visible)
+    VmaAllocation object_alloc = VK_NULL_HANDLE;
+    void* object_mapped = nullptr;
+    VkBuffer indirect_buffer = VK_NULL_HANDLE; // VkDrawIndexedIndirectCommand[] (GPU)
+    VmaAllocation indirect_alloc = VK_NULL_HANDLE;
+    VkBuffer draw_count_buffer = VK_NULL_HANDLE; // uint32 draw count (GPU)
+    VmaAllocation draw_count_alloc = VK_NULL_HANDLE;
+    VkDescriptorSet object_set = VK_NULL_HANDLE; // set 2
 };
 
 // Shared state handed to every pass: persistent resources (created once at init)
@@ -34,44 +34,44 @@ struct Frame
 struct RenderState
 {
     // persistent shared descriptors / layouts (filled at init)
-    VkDescriptorSetLayout sceneSetLayout = VK_NULL_HANDLE;
-    VkDescriptorSetLayout sceneUboLayout = VK_NULL_HANDLE;
-    VkDescriptorSetLayout sceneObjectLayout = VK_NULL_HANDLE;
-    VkDescriptorSetLayout lightsLayout = VK_NULL_HANDLE;
-    VkDescriptorSet sceneSet = VK_NULL_HANDLE;
-    VkDescriptorSet lightsSet = VK_NULL_HANDLE;
-    VkBuffer geometryVertexBuffer = VK_NULL_HANDLE;
-    VkBuffer geometryIndexBuffer = VK_NULL_HANDLE;
-    VkFormat colorFormat = VK_FORMAT_UNDEFINED;
-    VkFormat depthFormat = VK_FORMAT_UNDEFINED;
-    VkFormat velocityFormat = VK_FORMAT_UNDEFINED;
-    VkFormat swapFormat = VK_FORMAT_UNDEFINED; // present format (stable across resize)
+    VkDescriptorSetLayout scene_set_layout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout scene_ubo_layout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout scene_object_layout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout lights_layout = VK_NULL_HANDLE;
+    VkDescriptorSet scene_set = VK_NULL_HANDLE;
+    VkDescriptorSet lights_set = VK_NULL_HANDLE;
+    VkBuffer geometry_vertex_buffer = VK_NULL_HANDLE;
+    VkBuffer geometry_index_buffer = VK_NULL_HANDLE;
+    VkFormat color_format = VK_FORMAT_UNDEFINED;
+    VkFormat depth_format = VK_FORMAT_UNDEFINED;
+    VkFormat velocity_format = VK_FORMAT_UNDEFINED;
+    VkFormat swap_format = VK_FORMAT_UNDEFINED; // present format (stable across resize)
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     VkExtent2D extent{};
-    VkSampler linearSampler = VK_NULL_HANDLE; // generic linear + clamp sampler
+    VkSampler linear_sampler = VK_NULL_HANDLE; // generic linear + clamp sampler
 
     // Directional-light shadow map (shared by the shadow pass and the scene
     // bindless descriptor set).
-    VkImage shadowImage = VK_NULL_HANDLE;
-    VmaAllocation shadowAlloc = VK_NULL_HANDLE;
-    VkImageView shadowView = VK_NULL_HANDLE;
-    VkSampler shadowSampler = VK_NULL_HANDLE;
+    VkImage shadow_image = VK_NULL_HANDLE;
+    VmaAllocation shadow_alloc = VK_NULL_HANDLE;
+    VkImageView shadow_view = VK_NULL_HANDLE;
+    VkSampler shadow_sampler = VK_NULL_HANDLE;
 
     // per-frame
     Frame* frame = nullptr;
     const Camera* camera = nullptr;
-    glm::mat4 lightVP = glm::mat4(1.0f);
+    glm::mat4 light_vp = glm::mat4(1.0f);
     float exposure = 1.0f;
-    uint32_t objectCount = 0;
-    uint32_t frameIndex = 0;
+    uint32_t object_count = 0;
+    uint32_t frame_index = 0;
 
     // Cross-pass graph wiring: each pass writes its output handle here in its
     // declare() (add order), and downstream passes read the inputs they need.
-    ResourceHandle shadowHandle = kInvalidHandle;
-    ResourceHandle sceneResolveHandle = kInvalidHandle;
-    ResourceHandle sceneVelocityHandle = kInvalidHandle;
-    ResourceHandle taaOutputHandle = kInvalidHandle;
-    ResourceHandle presentHandle = kInvalidHandle;
+    ResourceHandle shadow_handle = kInvalidHandle;
+    ResourceHandle scene_resolve_handle = kInvalidHandle;
+    ResourceHandle scene_velocity_handle = kInvalidHandle;
+    ResourceHandle taa_output_handle = kInvalidHandle;
+    ResourceHandle present_handle = kInvalidHandle;
 };
 
 } // namespace vkengine

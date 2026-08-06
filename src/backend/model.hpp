@@ -16,7 +16,7 @@ class Context;
 // its local-space bounding sphere (for later GPU culling).
 struct MeshData
 {
-    glm::uvec4 counts; // x = indexCount, y = firstIndex, z = baseVertex
+    glm::uvec4 counts; // x = indexCount, y = first_index, z = base_vertex
     glm::vec4 bounds; // xyz = center, w = radius (local space)
 };
 
@@ -25,7 +25,7 @@ struct Material
     glm::vec4 color = glm::vec4(1.0f);
     float metallic = 0.0f;
     float roughness = 0.9f;
-    float baseColorTex = -1.0f; // index into Model::textures (renderer maps to bindless)
+    float base_color_tex = -1.0f; // index into Model::textures (renderer maps to bindless)
     float pad = 0.0f;
 };
 
@@ -34,32 +34,32 @@ struct Material
 class Model
 {
 public:
-    bool loadFromFile(Context& ctx, const std::string& path);
+    bool load_from_file(Context& ctx, const std::string& path);
     void destroy(Context& ctx);
 
-    VkBuffer vertexBuffer() const { return m_vertexBuffer; }
-    VkBuffer indexBuffer() const { return m_indexBuffer; }
-    const std::vector<MeshData>& meshes() const { return m_meshes; }
-    const std::vector<Material>& materials() const { return m_materials; }
-    const std::vector<Texture>& textures() const { return m_textures; }
+    VkBuffer vertex_buffer() const { return vertex_buffer_; }
+    VkBuffer index_buffer() const { return index_buffer_; }
+    const std::vector<MeshData>& meshes() const { return meshes_; }
+    const std::vector<Material>& materials() const { return materials_; }
+    const std::vector<Texture>& textures() const { return textures_; }
 
     // CPU-side geometry (used to build the engine's concatenated big buffers).
-    const std::vector<Vertex>& cpuVertices() const { return m_cpuVertices; }
-    const std::vector<uint32_t>& cpuIndices() const { return m_cpuIndices; }
+    const std::vector<Vertex>& cpu_vertices() const { return cpu_vertices_; }
+    const std::vector<uint32_t>& cpu_indices() const { return cpu_indices_; }
 
 private:
-    bool uploadGeometry(Context& ctx, const void* vertices, VkDeviceSize vertexBytes, const void* indices,
-                        VkDeviceSize indexBytes);
+    bool upload_geometry(Context& ctx, const void* vertices, VkDeviceSize vertexBytes, const void* indices,
+                         VkDeviceSize indexBytes);
 
-    VkBuffer m_vertexBuffer = VK_NULL_HANDLE;
-    VmaAllocation m_vertexAlloc = VK_NULL_HANDLE;
-    VkBuffer m_indexBuffer = VK_NULL_HANDLE;
-    VmaAllocation m_indexAlloc = VK_NULL_HANDLE;
-    std::vector<MeshData> m_meshes;
-    std::vector<Material> m_materials;
-    std::vector<Texture> m_textures;
-    std::vector<Vertex> m_cpuVertices;
-    std::vector<uint32_t> m_cpuIndices;
+    VkBuffer vertex_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation vertex_alloc_ = VK_NULL_HANDLE;
+    VkBuffer index_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation index_alloc_ = VK_NULL_HANDLE;
+    std::vector<MeshData> meshes_;
+    std::vector<Material> materials_;
+    std::vector<Texture> textures_;
+    std::vector<Vertex> cpu_vertices_;
+    std::vector<uint32_t> cpu_indices_;
 };
 
 } // namespace vkengine

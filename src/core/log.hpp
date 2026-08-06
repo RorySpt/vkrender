@@ -6,7 +6,7 @@
 namespace vkengine
 {
 
-inline void initLog()
+inline void init_log()
 {
     spdlog::set_pattern("[%H:%M:%S.%e] [%^%l%$] %v");
     spdlog::set_level(spdlog::level::debug);

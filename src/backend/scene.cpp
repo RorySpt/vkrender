@@ -18,24 +18,24 @@ namespace vkengine
 
 void Camera::orbit(float yawDelta, float pitchDelta)
 {
-    m_yaw += yawDelta;
-    m_pitch += pitchDelta;
-    m_pitch = std::clamp(m_pitch, -1.5f, 1.5f);
+    yaw_ += yawDelta;
+    pitch_ += pitchDelta;
+    pitch_ = std::clamp(pitch_, -1.5f, 1.5f);
 }
 
 void Camera::dolly(float scrollDelta)
 {
-    m_distance *= std::exp(-scrollDelta * 0.2f);
-    m_distance = std::clamp(m_distance, 3.0f, 60.0f);
+    distance_ *= std::exp(-scrollDelta * 0.2f);
+    distance_ = std::clamp(distance_, 3.0f, 60.0f);
 }
 
 glm::vec3 Camera::eye() const
 {
-    glm::vec3 dir{std::cos(m_pitch) * std::sin(m_yaw), std::sin(m_pitch), std::cos(m_pitch) * std::cos(m_yaw)};
-    return m_target + dir * m_distance;
+    glm::vec3 dir{std::cos(pitch_) * std::sin(yaw_), std::sin(pitch_), std::cos(pitch_) * std::cos(yaw_)};
+    return target_ + dir * distance_;
 }
 
-glm::mat4 Camera::view() const { return glm::lookAt(eye(), m_target, glm::vec3(0.0f, 1.0f, 0.0f)); }
+glm::mat4 Camera::view() const { return glm::lookAt(eye(), target_, glm::vec3(0.0f, 1.0f, 0.0f)); }
 
 glm::mat4 Camera::proj(float aspect) const
 {
@@ -44,8 +44,8 @@ glm::mat4 Camera::proj(float aspect) const
     glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(60.0f), aspect, 0.1f, 100.0f);
     proj[1][1] *= -1.0f;
     // TAA: subpixel jitter shifts the clip position (in NDC units).
-    proj[2][0] += m_jitter.x;
-    proj[2][1] += m_jitter.y;
+    proj[2][0] += jitter_.x;
+    proj[2][1] += jitter_.y;
     return proj;
 }
 
@@ -56,43 +56,43 @@ glm::mat4 Camera::proj(float aspect) const
 namespace
 {
 
-    VkBuffer createDeviceBuffer(Context& ctx, VkDeviceSize size, VkBufferUsageFlags usage, const void* data,
-                                VmaAllocation& outAllocation)
+    VkBuffer create_device_buffer(Context& ctx, VkDeviceSize size, VkBufferUsageFlags usage, const void* data,
+                                  VmaAllocation& outAllocation)
     {
-        VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bufferInfo.size = size;
-        bufferInfo.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        buffer_info.size = size;
+        buffer_info.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-        VmaAllocationCreateInfo deviceAllocInfo{};
-        deviceAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        VmaAllocationCreateInfo device_alloc_info{};
+        device_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         VkBuffer buffer = VK_NULL_HANDLE;
-        vmaCreateBuffer(ctx.allocator(), &bufferInfo, &deviceAllocInfo, &buffer, &outAllocation, nullptr);
+        vmaCreateBuffer(ctx.allocator(), &buffer_info, &device_alloc_info, &buffer, &outAllocation, nullptr);
 
-        VkBufferCreateInfo stagingInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        stagingInfo.size = size;
-        stagingInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        stagingInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VkBufferCreateInfo staging_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        staging_info.size = size;
+        staging_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        staging_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         VkBuffer staging = VK_NULL_HANDLE;
-        VmaAllocation stagingAlloc = VK_NULL_HANDLE;
-        VmaAllocationCreateInfo stagingAllocInfo{};
-        stagingAllocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-        stagingAllocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
-        vmaCreateBuffer(ctx.allocator(), &stagingInfo, &stagingAllocInfo, &staging, &stagingAlloc, nullptr);
+        VmaAllocation staging_alloc = VK_NULL_HANDLE;
+        VmaAllocationCreateInfo staging_alloc_info{};
+        staging_alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
+        staging_alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+        vmaCreateBuffer(ctx.allocator(), &staging_info, &staging_alloc_info, &staging, &staging_alloc, nullptr);
 
         void* mapped = nullptr;
-        vmaMapMemory(ctx.allocator(), stagingAlloc, &mapped);
+        vmaMapMemory(ctx.allocator(), staging_alloc, &mapped);
         std::memcpy(mapped, data, size);
-        vmaUnmapMemory(ctx.allocator(), stagingAlloc);
+        vmaUnmapMemory(ctx.allocator(), staging_alloc);
 
-        ctx.immediateSubmit(
+        ctx.immediate_submit(
             [&](VkCommandBuffer cmd)
             {
                 VkBufferCopy copy{0, 0, size};
                 vkCmdCopyBuffer(cmd, staging, buffer, 1, &copy);
             });
 
-        vmaDestroyBuffer(ctx.allocator(), staging, stagingAlloc);
+        vmaDestroyBuffer(ctx.allocator(), staging, staging_alloc);
         return buffer;
     }
 
@@ -159,7 +159,7 @@ namespace
     constexpr std::array<uint16_t, 6> kPlaneIndices = {{0, 1, 2, 0, 2, 3}};
 
     // Deterministic 2D hash for the noise texture.
-    float hash2D(uint32_t x, uint32_t y)
+    float hash2_d(uint32_t x, uint32_t y)
     {
         uint32_t n = x * 374761393u + y * 668265263u;
         n = (n ^ (n >> 13)) * 1274126177u;
@@ -168,7 +168,7 @@ namespace
 
     // Builds a single mip level of an 8-bit RGBA texture. Muted, PBR-readable
     // palettes with modest pattern frequency so distant objects stay stable.
-    std::vector<uint8_t> makeTexture(uint32_t dim, int kind)
+    std::vector<uint8_t> make_texture(uint32_t dim, int kind)
     {
         std::vector<uint8_t> pixels(dim * dim * 4);
         for (uint32_t y = 0; y < dim; ++y)
@@ -198,7 +198,7 @@ namespace
                 }
                 else if (kind == 3)
                 { // value noise: neutral grayscale
-                    float n = hash2D(x / 8, y / 8) * 0.5f + 0.5f;
+                    float n = hash2_d(x / 8, y / 8) * 0.5f + 0.5f;
                     c = glm::vec3(n * 0.78f, n * 0.80f, n * 0.84f);
                 }
                 else
@@ -224,167 +224,167 @@ namespace
 // Scene
 // ---------------------------------------------------------------------------
 
-bool Scene::init(Context& ctx) { return createGeometry(ctx) && createTextures(ctx); }
+bool Scene::init(Context& ctx) { return create_geometry(ctx) && create_textures(ctx); }
 
 void Scene::destroy(Context& ctx)
 {
-    for (Texture& texture : m_textures)
+    for (Texture& texture : textures_)
     {
         texture.destroy(ctx);
     }
-    m_textures.clear();
-    m_objects.clear();
-    m_lights.clear();
-    destroyBuffers(ctx);
+    textures_.clear();
+    objects_.clear();
+    lights_.clear();
+    destroy_buffers(ctx);
 }
 
-void Scene::buildDemoScene(const Model& model, uint32_t groundMeshId)
+void Scene::build_demo_scene(const Model& model, uint32_t groundMeshId)
 {
-    m_objects.clear();
-    m_lights.clear();
+    objects_.clear();
+    lights_.clear();
 
     // Cube grid (mesh 0, group 0) - spins as a group around Y.
-    constexpr int kGrid = 10;
+    constexpr int k_grid = 10;
     const float spacing = 2.6f;
-    for (int i = 0; i < kGrid; ++i)
+    for (int i = 0; i < k_grid; ++i)
     {
-        for (int j = 0; j < kGrid; ++j)
+        for (int j = 0; j < k_grid; ++j)
         {
             SceneObject o;
-            o.pos = glm::vec3((i - (kGrid - 1) * 0.5f) * spacing, 0.0f, (j - (kGrid - 1) * 0.5f) * spacing);
+            o.pos = glm::vec3((i - (k_grid - 1) * 0.5f) * spacing, 0.0f, (j - (k_grid - 1) * 0.5f) * spacing);
             float h = 0.4f + 0.9f * (0.5f + 0.5f * std::sin(i * 1.3f + j * 0.7f));
             o.scale = glm::vec3(0.7f, h, 0.7f);
             float a = std::atan2(static_cast<float>(i), static_cast<float>(j));
             // Muted warm-tinted instance colors: low saturation, no neon/magenta.
             glm::vec3 c = 0.6f + 0.25f * glm::vec3(std::cos(a), std::cos(a + 2.1f), std::cos(a + 4.2f));
             o.color = glm::vec4(glm::mix(c, glm::vec3(0.62f, 0.57f, 0.50f), 0.4f), 1.0f);
-            o.texIndex = (i * 7 + j * 3) % 4;
+            o.tex_index = (i * 7 + j * 3) % 4;
             o.metallic = static_cast<float>((i + j) % 3) * 0.35f;
             o.roughness = 0.2f + 0.7f * (0.5f + 0.5f * std::sin(i * 2.1f + j * 1.7f));
-            o.meshId = 0;
+            o.mesh_id = 0;
             o.group = 0;
-            m_objects.push_back(o);
+            objects_.push_back(o);
         }
     }
 
     // Loaded glTF sphere grid (mesh 1, group 1) - spins as a group around Y.
-    constexpr int kSphereGrid = 5;
-    const float sphereSpacing = 3.2f;
+    constexpr int k_sphere_grid = 5;
+    const float sphere_spacing = 3.2f;
     const Material& material = model.materials().empty() ? Material{} : model.materials()[0];
-    float sphereTex =
-        (material.baseColorTex >= 0.0f) ? static_cast<float>(textureCount()) + material.baseColorTex : 0.0f;
-    for (int i = 0; i < kSphereGrid; ++i)
+    float sphere_tex =
+        (material.base_color_tex >= 0.0f) ? static_cast<float>(texture_count()) + material.base_color_tex : 0.0f;
+    for (int i = 0; i < k_sphere_grid; ++i)
     {
-        for (int j = 0; j < kSphereGrid; ++j)
+        for (int j = 0; j < k_sphere_grid; ++j)
         {
             SceneObject o;
-            o.pos = glm::vec3((i - (kSphereGrid - 1) * 0.5f) * sphereSpacing, 1.6f,
-                              (j - (kSphereGrid - 1) * 0.5f) * sphereSpacing);
+            o.pos = glm::vec3((i - (k_sphere_grid - 1) * 0.5f) * sphere_spacing, 1.6f,
+                              (j - (k_sphere_grid - 1) * 0.5f) * sphere_spacing);
             o.scale = glm::vec3(0.9f);
             o.color = material.color;
-            o.texIndex = static_cast<int32_t>(sphereTex);
+            o.tex_index = static_cast<int32_t>(sphere_tex);
             o.metallic = material.metallic;
             o.roughness = material.roughness;
-            o.meshId = 1;
+            o.mesh_id = 1;
             o.group = 1;
-            m_objects.push_back(o);
+            objects_.push_back(o);
         }
     }
 
     // Ground plane (group 2, static): receives contact shadows from the objects.
     SceneObject ground;
     ground.color = glm::vec4(1.0f);
-    ground.texIndex = 4;
+    ground.tex_index = 4;
     ground.roughness = 0.85f;
-    ground.meshId = groundMeshId;
+    ground.mesh_id = groundMeshId;
     ground.group = 2;
-    m_objects.push_back(ground);
+    objects_.push_back(ground);
 
     // Point lights (warm/cool contrast), low to the ground with tight falloff.
     // Each gets a small emissive marker sphere so its position is visible.
-    auto addLight = [&](glm::vec3 p, float radius, glm::vec3 c, float intensity)
+    auto add_light = [&](glm::vec3 p, float radius, glm::vec3 c, float intensity)
     {
-        m_lights.push_back({glm::vec4(p, radius), glm::vec4(c, intensity)});
+        lights_.push_back({glm::vec4(p, radius), glm::vec4(c, intensity)});
         SceneObject marker;
         marker.pos = p;
         marker.scale = glm::vec3(0.2f);
         marker.color = glm::vec4(c, 1.0f);
         marker.emissive = 1.0f;
-        marker.texIndex = 0;
+        marker.tex_index = 0;
         marker.roughness = 0.5f;
-        marker.meshId = 1; // the glTF sphere mesh
+        marker.mesh_id = 1; // the glTF sphere mesh
         marker.group = 2; // static
-        m_objects.push_back(marker);
+        objects_.push_back(marker);
     };
-    addLight({6.0f, 1.2f, 6.0f}, 5.0f, {1.0f, 0.62f, 0.28f}, 2.0f); // warm orange
-    addLight({-6.0f, 1.2f, -6.0f}, 5.0f, {0.35f, 0.55f, 1.0f}, 1.6f); // cool blue
-    addLight({0.0f, 2.0f, -8.0f}, 4.0f, {0.25f, 0.85f, 0.7f}, 1.1f); // teal
-    addLight({-7.0f, 1.0f, 5.0f}, 4.0f, {1.0f, 0.9f, 0.7f}, 1.2f); // warm white
-    addLight({7.0f, 1.5f, -4.0f}, 4.0f, {0.9f, 0.45f, 0.35f}, 1.2f); // warm pink-red
+    add_light({6.0f, 1.2f, 6.0f}, 5.0f, {1.0f, 0.62f, 0.28f}, 2.0f); // warm orange
+    add_light({-6.0f, 1.2f, -6.0f}, 5.0f, {0.35f, 0.55f, 1.0f}, 1.6f); // cool blue
+    add_light({0.0f, 2.0f, -8.0f}, 4.0f, {0.25f, 0.85f, 0.7f}, 1.1f); // teal
+    add_light({-7.0f, 1.0f, 5.0f}, 4.0f, {1.0f, 0.9f, 0.7f}, 1.2f); // warm white
+    add_light({7.0f, 1.5f, -4.0f}, 4.0f, {0.9f, 0.45f, 0.35f}, 1.2f); // warm pink-red
 
-    spdlog::info("Scene built: {} objects, {} point lights", m_objects.size(), m_lights.size());
+    spdlog::info("Scene built: {} objects, {} point lights", objects_.size(), lights_.size());
 }
 
-bool Scene::createGeometry(Context& ctx)
+bool Scene::create_geometry(Context& ctx)
 {
-    m_cpuVertices.clear();
-    m_cpuVertices.reserve(kCubeVertices.size() + kPlaneVertices.size());
+    cpu_vertices_.clear();
+    cpu_vertices_.reserve(kCubeVertices.size() + kPlaneVertices.size());
     for (const FloatVertex& v : kCubeVertices)
     {
-        m_cpuVertices.push_back(Vertex::make(v.pos, v.normal, v.uv));
+        cpu_vertices_.push_back(Vertex::make(v.pos, v.normal, v.uv));
     }
-    m_cpuIndices.reserve(kCubeIndices.size() + kPlaneIndices.size());
+    cpu_indices_.reserve(kCubeIndices.size() + kPlaneIndices.size());
     for (uint16_t index : kCubeIndices)
     {
-        m_cpuIndices.push_back(index);
+        cpu_indices_.push_back(index);
     }
-    const uint32_t planeVertexBase = static_cast<uint32_t>(m_cpuVertices.size());
+    const uint32_t plane_vertex_base = static_cast<uint32_t>(cpu_vertices_.size());
     for (const FloatVertex& v : kPlaneVertices)
     {
-        m_cpuVertices.push_back(Vertex::make(v.pos, v.normal, v.uv));
+        cpu_vertices_.push_back(Vertex::make(v.pos, v.normal, v.uv));
     }
     for (uint16_t index : kPlaneIndices)
     {
-        m_cpuIndices.push_back(planeVertexBase + index);
+        cpu_indices_.push_back(plane_vertex_base + index);
     }
-    m_vertexBuffer = createDeviceBuffer(ctx, m_cpuVertices.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                                        m_cpuVertices.data(), m_vertexAlloc);
-    m_indexBuffer = createDeviceBuffer(ctx, m_cpuIndices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                                       m_cpuIndices.data(), m_indexAlloc);
-    m_indexCount = static_cast<uint32_t>(m_cpuIndices.size());
+    vertex_buffer_ = create_device_buffer(ctx, cpu_vertices_.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                                        cpu_vertices_.data(), vertex_alloc_);
+    index_buffer_ = create_device_buffer(ctx, cpu_indices_.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                                       cpu_indices_.data(), index_alloc_);
+    index_count_ = static_cast<uint32_t>(cpu_indices_.size());
     return true;
 }
 
-void Scene::destroyBuffers(Context& ctx)
+void Scene::destroy_buffers(Context& ctx)
 {
-    if (m_indexBuffer)
+    if (mmioSetBuffer)
     {
-        vkDestroyBuffer(ctx.device(), m_indexBuffer, nullptr);
-        vmaFreeMemory(ctx.allocator(), m_indexAlloc);
-        m_indexBuffer = VK_NULL_HANDLE;
+        vkDestroyBuffer(ctx.device(), index_buffer_, nullptr);
+        vmaFreeMemory(ctx.allocator(), index_alloc_);
+        index_buffer_ = VK_NULL_HANDLE;
     }
-    if (m_vertexBuffer)
+    if (vertex_buffer_)
     {
-        vkDestroyBuffer(ctx.device(), m_vertexBuffer, nullptr);
-        vmaFreeMemory(ctx.allocator(), m_vertexAlloc);
-        m_vertexBuffer = VK_NULL_HANDLE;
+        vkDestroyBuffer(ctx.device(), vertex_buffer_, nullptr);
+        vmaFreeMemory(ctx.allocator(), vertex_alloc_);
+        vertex_buffer_ = VK_NULL_HANDLE;
     }
 }
 
-bool Scene::createTextures(Context& ctx)
+bool Scene::create_textures(Context& ctx)
 {
     constexpr uint32_t dim = 256;
-    m_textures.resize(5);
-    for (size_t i = 0; i < m_textures.size(); ++i)
+    textures_.resize(5);
+    for (size_t i = 0; i < textures_.size(); ++i)
     {
-        std::vector<uint8_t> pixels = makeTexture(dim, static_cast<int>(i));
-        if (!m_textures[i].createFromPixels(ctx, pixels.data(), {dim, dim}, VK_FORMAT_R8G8B8A8_UNORM,
-                                            /*generateMips=*/true))
+        std::vector<uint8_t> pixels = make_texture(dim, static_cast<int>(i));
+        if (!textures_[i].create_from_pixels(ctx, pixels.data(), {dim, dim}, VK_FORMAT_R8G8B8A8_UNORM,
+                                           /*generateMips=*/true))
         {
             return false;
         }
     }
-    spdlog::info("{} procedural textures created (mip chains + aniso)", m_textures.size());
+    spdlog::info("{} procedural textures created (mip chains + aniso)", textures_.size());
     return true;
 }
 

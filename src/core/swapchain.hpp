@@ -13,18 +13,18 @@ public:
     void create(Context& ctx, uint32_t width, uint32_t height);
     void destroy(Context& ctx);
 
-    VkSwapchainKHR handle() const { return m_handle; }
-    VkFormat format() const { return m_format; }
-    VkExtent2D extent() const { return m_extent; }
-    const std::vector<VkImage>& images() const { return m_images; }
-    const std::vector<VkImageView>& views() const { return m_views; }
+    VkSwapchainKHR handle() const { return handle_; }
+    VkFormat format() const { return format_; }
+    VkExtent2D extent() const { return extent_; }
+    const std::vector<VkImage>& images() const { return images_; }
+    const std::vector<VkImageView>& views() const { return views_; }
 
 private:
-    VkSwapchainKHR m_handle = VK_NULL_HANDLE;
-    VkFormat m_format = VK_FORMAT_UNDEFINED;
-    VkExtent2D m_extent{};
-    std::vector<VkImage> m_images;
-    std::vector<VkImageView> m_views;
+    VkSwapchainKHR handle_ = VK_NULL_HANDLE;
+    VkFormat format_ = VK_FORMAT_UNDEFINED;
+    VkExtent2D extent_{};
+    std::vector<VkImage> images_;
+    std::vector<VkImageView> views_;
 };
 
 } // namespace vkengine

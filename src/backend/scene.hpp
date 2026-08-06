@@ -25,8 +25,8 @@ struct SceneObject
     float metallic = 0.0f;
     float roughness = 0.5f;
     float emissive = 0.0f; // >0.5: render color unlit (light markers)
-    int32_t texIndex = 0;
-    uint32_t meshId = 0;
+    int32_t tex_index = 0;
+    uint32_t mesh_id = 0;
     uint8_t group = 0; // 0 = cube grid, 1 = sphere grid, 2 = static ground
     uint8_t pad[3] = {0, 0, 0};
 };
@@ -51,7 +51,7 @@ struct Vertex
 
     static Vertex make(const glm::vec3& p, const glm::vec3& n, const glm::vec2& u)
     {
-        glm::vec2 oct = encodeOctahedral(n);
+        glm::vec2 oct = encode_octahedral(n);
         Vertex v{};
         v.pos[0] = glm::packHalf1x16(p.x);
         v.pos[1] = glm::packHalf1x16(p.y);
@@ -64,7 +64,7 @@ struct Vertex
     }
 
 private:
-    static glm::vec2 encodeOctahedral(const glm::vec3& n)
+    static glm::vec2 encode_octahedral(const glm::vec3& n)
     {
         const float l1 = std::abs(n.x) + std::abs(n.y) + std::abs(n.z);
         glm::vec3 v(n.x / l1, n.y / l1, n.z / l1);
@@ -84,18 +84,18 @@ class Camera
 public:
     void orbit(float yawDelta, float pitchDelta);
     void dolly(float scrollDelta);
-    void setJitter(glm::vec2 jitter) { m_jitter = jitter; }
+    void set_jitter(glm::vec2 jitter) { jitter_ = jitter; }
 
     glm::mat4 view() const;
     glm::mat4 proj(float aspect) const;
     glm::vec3 eye() const;
 
 private:
-    float m_yaw = 0.0f;
-    float m_pitch = 0.35f;
-    float m_distance = 26.0f;
-    glm::vec3 m_target{0.0f, 0.0f, 0.0f};
-    glm::vec2 m_jitter{0.0f, 0.0f}; // TAA subpixel jitter (NDC units)
+    float yaw_ = 0.0f;
+    float pitch_ = 0.35f;
+    float distance_ = 26.0f;
+    glm::vec3 target_{0.0f, 0.0f, 0.0f};
+    glm::vec2 jitter_{0.0f, 0.0f}; // TAA subpixel jitter (NDC units)
 };
 
 // Cube + ground-plane geometry, procedural textures, and the data-driven scene
@@ -110,51 +110,51 @@ public:
     // Populates the demo scene (cube/sphere grids, ground, point lights with
     // emissive markers). groundMeshId is the concatenated-mesh index of the
     // scene's plane quad, assigned by the renderer's mesh builder.
-    void buildDemoScene(const Model& model, uint32_t groundMeshId);
+    void build_demo_scene(const Model& model, uint32_t groundMeshId);
 
-    const std::vector<SceneObject>& objects() const { return m_objects; }
-    const std::vector<PointLight>& lights() const { return m_lights; }
+    const std::vector<SceneObject>& objects() const { return objects_; }
+    const std::vector<PointLight>& lights() const { return lights_; }
 
-    VkBuffer vertexBuffer() const { return m_vertexBuffer; }
-    VkBuffer indexBuffer() const { return m_indexBuffer; }
-    uint32_t indexCount() const { return m_indexCount; }
+    VkBuffer vertex_buffer() const { return vertex_buffer_; }
+    VkBuffer index_buffer() const { return index_buffer_; }
+    uint32_t index_count() const { return index_count_; }
 
     // CPU-side geometry (used to build the engine's concatenated big buffers).
-    const std::vector<Vertex>& cpuVertices() const { return m_cpuVertices; }
-    const std::vector<uint32_t>& cpuIndices() const { return m_cpuIndices; }
+    const std::vector<Vertex>& cpu_vertices() const { return cpu_vertices_; }
+    const std::vector<uint32_t>& cpu_indices() const { return cpu_indices_; }
 
     // Geometry ranges. The cube is always first in the concatenated scene
     // geometry; the ground plane quad follows it.
-    uint32_t cubeVertexCount() const { return kCubeVertexCount; }
-    uint32_t cubeIndexCount() const { return kCubeIndexCount; }
-    uint32_t planeIndexOffset() const { return kCubeIndexCount; }
-    uint32_t planeIndexCount() const { return kPlaneIndexCount; }
-    uint32_t totalIndexCount() const { return m_indexCount; }
+    uint32_t cube_vertex_count() const { return kCubeVertexCount; }
+    uint32_t cube_index_count() const { return kCubeIndexCount; }
+    uint32_t plane_index_offset() const { return kCubeIndexCount; }
+    uint32_t plane_index_count() const { return kPlaneIndexCount; }
+    uint32_t total_index_count() const { return index_count_; }
 
-    size_t textureCount() const { return m_textures.size(); }
-    VkImageView textureView(size_t i) const { return m_textures[i].view(); }
-    VkSampler textureSampler(size_t i) const { return m_textures[i].sampler(); }
+    size_t texture_count() const { return textures_.size(); }
+    VkImageView texture_view(size_t i) const { return textures_[i].view(); }
+    VkSampler texture_sampler(size_t i) const { return textures_[i].sampler(); }
 
 private:
-    bool createGeometry(Context& ctx);
-    bool createTextures(Context& ctx);
-    void destroyBuffers(Context& ctx);
+    bool create_geometry(Context& ctx);
+    bool create_textures(Context& ctx);
+    void destroy_buffers(Context& ctx);
 
     static constexpr uint32_t kCubeVertexCount = 24;
     static constexpr uint32_t kCubeIndexCount = 36;
     static constexpr uint32_t kPlaneIndexCount = 6;
 
-    VkBuffer m_vertexBuffer = VK_NULL_HANDLE;
-    VmaAllocation m_vertexAlloc = VK_NULL_HANDLE;
-    VkBuffer m_indexBuffer = VK_NULL_HANDLE;
-    VmaAllocation m_indexAlloc = VK_NULL_HANDLE;
-    uint32_t m_indexCount = 0;
-    std::vector<Vertex> m_cpuVertices;
-    std::vector<uint32_t> m_cpuIndices;
+    VkBuffer vertex_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation vertex_alloc_ = VK_NULL_HANDLE;
+    VkBuffer index_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation index_alloc_ = VK_NULL_HANDLE;
+    uint32_t index_count_ = 0;
+    std::vector<Vertex> cpu_vertices_;
+    std::vector<uint32_t> cpu_indices_;
 
-    std::vector<Texture> m_textures;
-    std::vector<SceneObject> m_objects;
-    std::vector<PointLight> m_lights;
+    std::vector<Texture> textures_;
+    std::vector<SceneObject> objects_;
+    std::vector<PointLight> lights_;
 };
 
 } // namespace vkengine

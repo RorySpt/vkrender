@@ -6,25 +6,25 @@ layout(location = 2) in vec2 inUv;        // half-float uv
 
 struct ObjectData {
     mat4 model;
-    mat4 prevModel;
+    mat4 prev_model;
     vec4 color;
     vec4 params;  // x = texture index, y = metallic, z = roughness
     vec4 bounds;
-    uint meshId;
+    uint mesh_id;
     uint pad0;
     uint pad1;
     uint pad2;
 };
 
 layout(set = 1, binding = 0) uniform SceneUBO {
-    mat4 viewProj;
-    mat4 prevViewProj;
+    mat4 view_proj;
+    mat4 prev_view_proj;
     vec4 jitter;       // xy = current NDC jitter (TAA)
-    vec4 prevJitter;   // xy = previous frame's NDC jitter
-    mat4 lightVP;
-    vec4 cameraPos;
-    vec4 lightDir;   // normalized direction toward the directional light
-    vec4 lightColor;
+    vec4 prev_jitter;   // xy = previous frame's NDC jitter
+    mat4 light_vp;
+    vec4 camera_pos;
+    vec4 light_dir;   // normalized direction toward the directional light
+    vec4 light_color;
     vec4 ambient;
     vec4 misc;       // x = object count, y = point light count
 } ubo;
@@ -56,18 +56,18 @@ vec3 decodeOctahedral(vec2 o) {
 void main() {
     ObjectData obj = objectBuffer.objects[gl_InstanceIndex];
     vec4 world = obj.model * vec4(inPos, 1.0);
-    vec4 prevWorld = obj.prevModel * vec4(inPos, 1.0);
+    vec4 prevWorld = obj.prev_model * vec4(inPos, 1.0);
 
-    vec4 curClip = ubo.viewProj * world;
+    vec4 curClip = ubo.view_proj * world;
     gl_Position = curClip;
 
     // Motion vector in UV space with the subpixel jitter cancelled, so static
     // geometry has zero velocity and the TAA history accumulates cleanly.
     // proj[2][0/1] += jitter shifts NDC by -jitter, so subtract the jitter delta.
-    vec4 prevClip = ubo.prevViewProj * prevWorld;
+    vec4 prevClip = ubo.prev_view_proj * prevWorld;
     vec2 curNd = curClip.xy / curClip.w;
     vec2 prevNd = prevClip.xy / prevClip.w;
-    outVelocity = (prevNd - curNd + (ubo.prevJitter.xy - ubo.jitter.xy)) * 0.5;
+    outVelocity = (prevNd - curNd + (ubo.prev_jitter.xy - ubo.jitter.xy)) * 0.5;
 
     outWorldPos = world.xyz;
     outWorldNormal = mat3(obj.model) * decodeOctahedral(inOctNormal);

@@ -12,10 +12,10 @@ class Context;
 
 // Compiles GLSL source into SPIR-V at runtime via shaderc. Returns an empty
 // vector on failure.
-std::vector<uint32_t> compileGlsl(const std::string& source, VkShaderStageFlagBits stage, const char* filename);
+std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagBits stage, const char* filename);
 
 // Loads a shader source file from the shader directory baked in at build time.
-std::string loadShaderFile(const char* filename);
+std::string load_shader_file(const char* filename);
 
 struct VertexLayout
 {
@@ -28,25 +28,25 @@ class Pipeline
 {
 public:
     static Pipeline create(Context& ctx, const std::vector<uint32_t>& vs, const std::vector<uint32_t>& fs,
-                           const VertexLayout& vertexLayout, const std::vector<VkDescriptorSetLayout>& setLayouts,
+                           const VertexLayout& vertexLayout, const std::vector<VkDescriptorSetLayout>& set_layouts,
                            const VkPushConstantRange* pushConstants, uint32_t pcCount,
-                           const std::vector<VkFormat>& colorFormats, VkFormat depthFormat,
+                           const std::vector<VkFormat>& colorFormats, VkFormat depth_format,
                            VkSampleCountFlagBits samples, float depthBiasConstant = 0.0f, float depthBiasSlope = 0.0f,
                            bool depthTest = true);
 
-    static Pipeline createCompute(Context& ctx, const std::vector<uint32_t>& cs,
-                                  const std::vector<VkDescriptorSetLayout>& setLayouts,
-                                  const VkPushConstantRange* pushConstants = nullptr, uint32_t pcCount = 0);
+    static Pipeline create_compute(Context& ctx, const std::vector<uint32_t>& cs,
+                                   const std::vector<VkDescriptorSetLayout>& set_layouts,
+                                   const VkPushConstantRange* pushConstants = nullptr, uint32_t pcCount = 0);
 
     void destroy(VkDevice device);
-    bool valid() const { return m_pipeline != VK_NULL_HANDLE; }
+    bool valid() const { return pipeline_ != VK_NULL_HANDLE; }
 
-    VkPipeline pipeline() const { return m_pipeline; }
-    VkPipelineLayout layout() const { return m_layout; }
+    VkPipeline pipeline() const { return pipeline_; }
+    VkPipelineLayout layout() const { return layout_; }
 
 private:
-    VkPipeline m_pipeline = VK_NULL_HANDLE;
-    VkPipelineLayout m_layout = VK_NULL_HANDLE;
+    VkPipeline pipeline_ = VK_NULL_HANDLE;
+    VkPipelineLayout layout_ = VK_NULL_HANDLE;
 };
 
 } // namespace vkengine

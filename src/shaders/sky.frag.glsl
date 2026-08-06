@@ -7,7 +7,7 @@ layout(set = 0, binding = 5) uniform samplerCube uEnv;
 
 layout(push_constant) uniform PushConstants {
     mat4 invViewProj;
-    vec4 cameraPos;  // xyz = eye position
+    vec4 camera_pos;  // xyz = eye position
     vec4 screenSize; // xy = render target width, height
 } pc;
 
@@ -15,7 +15,7 @@ void main() {
     vec2 ndc = vec2(2.0 * gl_FragCoord.x / pc.screenSize.x - 1.0,
                     2.0 * gl_FragCoord.y / pc.screenSize.y - 1.0);
     vec4 world = pc.invViewProj * vec4(ndc, 1.0, 1.0);
-    vec3 dir = normalize(world.xyz / world.w - pc.cameraPos.xyz);
+    vec3 dir = normalize(world.xyz / world.w - pc.camera_pos.xyz);
 
     // Keep the visible backdrop continuous even when cubemap face filtering
     // differs across drivers. This is the same procedural sky used to build

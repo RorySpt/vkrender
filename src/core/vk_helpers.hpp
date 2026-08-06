@@ -8,7 +8,7 @@ namespace vkengine
 {
 
 // Returns the aspect mask appropriate for a format's usage as an attachment.
-inline VkImageAspectFlags imageAspect(VkFormat format)
+inline VkImageAspectFlags image_aspect(VkFormat format)
 {
     switch (format)
     {
@@ -25,15 +25,15 @@ inline VkImageAspectFlags imageAspect(VkFormat format)
     }
 }
 
-inline VkCommandPoolCreateInfo cmdPoolCI(uint32_t queueFamily, VkCommandPoolCreateFlags flags = 0)
+inline VkCommandPoolCreateInfo cmd_pool_ci(uint32_t queue_family, VkCommandPoolCreateFlags flags = 0)
 {
     VkCommandPoolCreateInfo ci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     ci.flags = flags;
-    ci.queueFamilyIndex = queueFamily;
+    ci.queueFamilyIndex = queue_family;
     return ci;
 }
 
-inline VkCommandBufferAllocateInfo cmdBufferACI(VkCommandPool pool, uint32_t count = 1)
+inline VkCommandBufferAllocateInfo cmd_buffer_aci(VkCommandPool pool, uint32_t count = 1)
 {
     VkCommandBufferAllocateInfo ci{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     ci.commandPool = pool;
@@ -42,7 +42,7 @@ inline VkCommandBufferAllocateInfo cmdBufferACI(VkCommandPool pool, uint32_t cou
     return ci;
 }
 
-inline VkPipelineShaderStageCreateInfo shaderStageCI(VkShaderStageFlagBits stage, VkShaderModule module)
+inline VkPipelineShaderStageCreateInfo shader_stage_ci(VkShaderStageFlagBits stage, VkShaderModule module)
 {
     VkPipelineShaderStageCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     ci.stage = stage;
@@ -51,7 +51,7 @@ inline VkPipelineShaderStageCreateInfo shaderStageCI(VkShaderStageFlagBits stage
     return ci;
 }
 
-inline VkPipelineInputAssemblyStateCreateInfo inputAssemblyCI(
+inline VkPipelineInputAssemblyStateCreateInfo input_assembly_ci(
     VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
 {
     VkPipelineInputAssemblyStateCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
@@ -59,7 +59,7 @@ inline VkPipelineInputAssemblyStateCreateInfo inputAssemblyCI(
     return ci;
 }
 
-inline VkPipelineViewportStateCreateInfo viewportStateCI(uint32_t viewportCount = 1)
+inline VkPipelineViewportStateCreateInfo viewport_state_ci(uint32_t viewportCount = 1)
 {
     VkPipelineViewportStateCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     ci.viewportCount = viewportCount;
@@ -67,7 +67,7 @@ inline VkPipelineViewportStateCreateInfo viewportStateCI(uint32_t viewportCount 
     return ci;
 }
 
-inline VkPipelineRasterizationStateCreateInfo rasterCI(VkCullModeFlags cullMode = VK_CULL_MODE_BACK_BIT)
+inline VkPipelineRasterizationStateCreateInfo raster_ci(VkCullModeFlags cullMode = VK_CULL_MODE_BACK_BIT)
 {
     VkPipelineRasterizationStateCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     ci.depthClampEnable = VK_FALSE;
@@ -80,7 +80,7 @@ inline VkPipelineRasterizationStateCreateInfo rasterCI(VkCullModeFlags cullMode 
     return ci;
 }
 
-inline VkPipelineMultisampleStateCreateInfo multisampleCI(VkSampleCountFlagBits samples)
+inline VkPipelineMultisampleStateCreateInfo multisample_ci(VkSampleCountFlagBits samples)
 {
     VkPipelineMultisampleStateCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ci.rasterizationSamples = samples;
@@ -88,7 +88,7 @@ inline VkPipelineMultisampleStateCreateInfo multisampleCI(VkSampleCountFlagBits 
     return ci;
 }
 
-inline VkPipelineDepthStencilStateCreateInfo depthStencilCI(bool enable = true)
+inline VkPipelineDepthStencilStateCreateInfo depth_stencil_ci(bool enable = true)
 {
     VkPipelineDepthStencilStateCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     ci.depthTestEnable = enable ? VK_TRUE : VK_FALSE;
@@ -101,7 +101,7 @@ inline VkPipelineDepthStencilStateCreateInfo depthStencilCI(bool enable = true)
     return ci;
 }
 
-inline VkPipelineColorBlendAttachmentState colorBlendAttachmentCI()
+inline VkPipelineColorBlendAttachmentState color_blend_attachment_ci()
 {
     VkPipelineColorBlendAttachmentState s{};
     s.blendEnable = VK_FALSE;
@@ -110,7 +110,7 @@ inline VkPipelineColorBlendAttachmentState colorBlendAttachmentCI()
     return s;
 }
 
-inline VkPipelineColorBlendStateCreateInfo colorBlendCI(const VkPipelineColorBlendAttachmentState& attachment)
+inline VkPipelineColorBlendStateCreateInfo color_blend_ci(const VkPipelineColorBlendAttachmentState& attachment)
 {
     VkPipelineColorBlendStateCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     ci.logicOpEnable = VK_FALSE;
@@ -120,17 +120,17 @@ inline VkPipelineColorBlendStateCreateInfo colorBlendCI(const VkPipelineColorBle
     return ci;
 }
 
-inline constexpr VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+inline constexpr VkDynamicState kDynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
 
-inline VkPipelineDynamicStateCreateInfo dynamicStateCI()
+inline VkPipelineDynamicStateCreateInfo dynamic_state_ci()
 {
     VkPipelineDynamicStateCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     ci.dynamicStateCount = 2;
-    ci.pDynamicStates = dynamicStates;
+    ci.pDynamicStates = kDynamicStates;
     return ci;
 }
 
-inline void setViewportAndScissor(VkCommandBuffer cmd, VkExtent2D extent)
+inline void set_viewport_and_scissor(VkCommandBuffer cmd, VkExtent2D extent)
 {
     VkViewport viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
@@ -138,9 +138,9 @@ inline void setViewportAndScissor(VkCommandBuffer cmd, VkExtent2D extent)
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 }
 
-inline VkImageCreateInfo imageCI(VkFormat format, VkExtent2D extent, VkImageUsageFlags usage,
-                                 VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, uint32_t mips = 1,
-                                 uint32_t layers = 1)
+inline VkImageCreateInfo image_ci(VkFormat format, VkExtent2D extent, VkImageUsageFlags usage,
+                                  VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, uint32_t mips = 1,
+                                  uint32_t layers = 1)
 {
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType = VK_IMAGE_TYPE_2D;
@@ -156,9 +156,9 @@ inline VkImageCreateInfo imageCI(VkFormat format, VkExtent2D extent, VkImageUsag
     return ci;
 }
 
-inline VkImageViewCreateInfo imageViewCI(VkImage image, VkFormat format, VkImageAspectFlags aspect,
-                                         VkImageViewType type = VK_IMAGE_VIEW_TYPE_2D, uint32_t mips = 1,
-                                         uint32_t layers = 1)
+inline VkImageViewCreateInfo image_view_ci(VkImage image, VkFormat format, VkImageAspectFlags aspect,
+                                           VkImageViewType type = VK_IMAGE_VIEW_TYPE_2D, uint32_t mips = 1,
+                                           uint32_t layers = 1)
 {
     VkImageViewCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     ci.image = image;
@@ -168,9 +168,9 @@ inline VkImageViewCreateInfo imageViewCI(VkImage image, VkFormat format, VkImage
     return ci;
 }
 
-inline VkSamplerCreateInfo samplerCI(VkFilter magFilter = VK_FILTER_LINEAR,
-                                     VkSamplerAddressMode addressMode = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-                                     float maxLod = 1.0f, float maxAnisotropy = 1.0f)
+inline VkSamplerCreateInfo sampler_ci(VkFilter magFilter = VK_FILTER_LINEAR,
+                                      VkSamplerAddressMode addressMode = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+                                      float maxLod = 1.0f, float maxAnisotropy = 1.0f)
 {
     VkSamplerCreateInfo ci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     ci.magFilter = magFilter;
@@ -187,19 +187,19 @@ inline VkSamplerCreateInfo samplerCI(VkFilter magFilter = VK_FILTER_LINEAR,
     return ci;
 }
 
-inline VkPipelineLayoutCreateInfo pipelineLayoutCI(const VkDescriptorSetLayout* setLayouts, uint32_t setCount,
-                                                   const VkPushConstantRange* pushConstants, uint32_t pcCount)
+inline VkPipelineLayoutCreateInfo pipeline_layout_ci(const VkDescriptorSetLayout* set_layouts, uint32_t setCount,
+                                                     const VkPushConstantRange* pushConstants, uint32_t pcCount)
 {
     VkPipelineLayoutCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     ci.setLayoutCount = setCount;
-    ci.pSetLayouts = setLayouts;
+    ci.pSetLayouts = set_layouts;
     ci.pushConstantRangeCount = pcCount;
     ci.pPushConstantRanges = pushConstants;
     return ci;
 }
 
-inline VkDescriptorSetLayoutBinding descSetLayoutBinding(uint32_t binding, VkDescriptorType type,
-                                                         VkShaderStageFlags stage, uint32_t descriptorCount = 1)
+inline VkDescriptorSetLayoutBinding desc_set_layout_binding(uint32_t binding, VkDescriptorType type,
+                                                            VkShaderStageFlags stage, uint32_t descriptorCount = 1)
 {
     VkDescriptorSetLayoutBinding b{};
     b.binding = binding;
@@ -209,8 +209,8 @@ inline VkDescriptorSetLayoutBinding descSetLayoutBinding(uint32_t binding, VkDes
     return b;
 }
 
-inline VkRenderingAttachmentInfo renderingAttachment(VkImageView view, VkImageLayout layout, VkAttachmentLoadOp loadOp,
-                                                     VkAttachmentStoreOp storeOp, VkClearValue clear)
+inline VkRenderingAttachmentInfo rendering_attachment(VkImageView view, VkImageLayout layout, VkAttachmentLoadOp loadOp,
+                                                      VkAttachmentStoreOp storeOp, VkClearValue clear)
 {
     VkRenderingAttachmentInfo r{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     r.imageView = view;
@@ -221,8 +221,8 @@ inline VkRenderingAttachmentInfo renderingAttachment(VkImageView view, VkImageLa
     return r;
 }
 
-inline VkRenderingInfo renderingCI(VkExtent2D extent, VkRenderingAttachmentInfo* colorAttachments, uint32_t colorCount,
-                                   VkRenderingAttachmentInfo* depthAttachment = nullptr)
+inline VkRenderingInfo rendering_ci(VkExtent2D extent, VkRenderingAttachmentInfo* colorAttachments, uint32_t colorCount,
+                                    VkRenderingAttachmentInfo* depthAttachment = nullptr)
 {
     VkRenderingInfo r{VK_STRUCTURE_TYPE_RENDERING_INFO};
     r.renderArea = {{0, 0}, extent};

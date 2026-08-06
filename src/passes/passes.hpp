@@ -19,7 +19,7 @@ public:
     const char* name() const override { return "cull"; }
 
 private:
-    Pipeline m_pipeline;
+    Pipeline pipeline_;
     static constexpr uint32_t kWorkgroup = 64;
 };
 
@@ -33,11 +33,11 @@ public:
     void record(RecordContext& ctx, RenderState& state) override;
     const char* name() const override { return "shadow"; }
 
-    ResourceHandle shadowHandle() const { return m_shadowHandle; }
+    ResourceHandle shadow_handle() const { return shadow_handle_; }
 
 private:
-    Pipeline m_pipeline;
-    ResourceHandle m_shadowHandle = kInvalidHandle;
+    Pipeline pipeline_;
+    ResourceHandle shadow_handle_ = kInvalidHandle;
     static constexpr uint32_t kSize = 2048;
 };
 
@@ -56,19 +56,19 @@ private:
     // Push constants for the sky background pass.
     struct SkyPC
     {
-        glm::mat4 invViewProj;
-        glm::vec4 cameraPos;
-        glm::vec4 screenSize;
+        glm::mat4 inv_view_proj;
+        glm::vec4 camera_pos;
+        glm::vec4 screen_size;
     };
     static_assert(sizeof(SkyPC) == 96);
 
-    Pipeline m_pipeline;
-    Pipeline m_skyPipeline;
-    ResourceHandle m_colorHandle = kInvalidHandle;
-    ResourceHandle m_resolveHandle = kInvalidHandle;
-    ResourceHandle m_velocityColorHandle = kInvalidHandle;
-    ResourceHandle m_velocityHandle = kInvalidHandle;
-    ResourceHandle m_depthHandle = kInvalidHandle;
+    Pipeline pipeline_;
+    Pipeline sky_pipeline_;
+    ResourceHandle color_handle_ = kInvalidHandle;
+    ResourceHandle resolve_handle_ = kInvalidHandle;
+    ResourceHandle velocity_color_handle_ = kInvalidHandle;
+    ResourceHandle velocity_handle_ = kInvalidHandle;
+    ResourceHandle depth_handle_ = kInvalidHandle;
 };
 
 // Temporal anti-aliasing: reproject a ping-pong history along motion vectors,
@@ -82,22 +82,22 @@ public:
     void record(RecordContext& ctx, RenderState& state) override;
     const char* name() const override { return "taa"; }
 
-    void advance() { m_historyIndex ^= 1; }
+    void advance() { history_index_ ^= 1; }
 
 private:
-    Pipeline m_pipeline;
-    VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE;
-    VkDescriptorPool m_pool = VK_NULL_HANDLE;
-    std::array<VkDescriptorSet, kMaxFramesInFlight> m_sets{};
-    VkSampler m_sampler = VK_NULL_HANDLE;
-    VkImage m_history[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-    VmaAllocation m_historyAlloc[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-    VkImageView m_historyView[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-    uint32_t m_historyIndex = 0;
-    Context* m_ctx = nullptr;
-    ResourceHandle m_historyRead = kInvalidHandle;
-    ResourceHandle m_historyWrite = kInvalidHandle;
-    ResourceHandle m_outputHandle = kInvalidHandle;
+    Pipeline pipeline_;
+    VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kMaxFramesInFlight> sets_{};
+    VkSampler sampler_ = VK_NULL_HANDLE;
+    VkImage history_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VmaAllocation history_alloc_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkImageView history_view_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    uint32_t history_index_ = 0;
+    Context* ctx_ = nullptr;
+    ResourceHandle history_read_ = kInvalidHandle;
+    ResourceHandle history_write_ = kInvalidHandle;
+    ResourceHandle output_handle_ = kInvalidHandle;
 };
 
 // Tonemap (ACES) the TAA output to the swapchain.
@@ -111,22 +111,22 @@ public:
     const char* name() const override { return "post"; }
 
     // The swapchain image/view arrive per frame (after acquire).
-    void setSwapchain(VkImage image, VkImageView view)
+    void set_swapchain(VkImage image, VkImageView view)
     {
-        m_swapImage = image;
-        m_swapView = view;
+        swap_image_ = image;
+        swap_view_ = view;
     }
 
 private:
-    Pipeline m_pipeline;
-    VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE;
-    VkDescriptorPool m_pool = VK_NULL_HANDLE;
-    std::array<VkDescriptorSet, kMaxFramesInFlight> m_sets{};
-    VkSampler m_sampler = VK_NULL_HANDLE;
-    VkImage m_swapImage = VK_NULL_HANDLE;
-    VkImageView m_swapView = VK_NULL_HANDLE;
-    Context* m_ctx = nullptr;
-    ResourceHandle m_presentHandle = kInvalidHandle;
+    Pipeline pipeline_;
+    VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kMaxFramesInFlight> sets_{};
+    VkSampler sampler_ = VK_NULL_HANDLE;
+    VkImage swap_image_ = VK_NULL_HANDLE;
+    VkImageView swap_view_ = VK_NULL_HANDLE;
+    Context* ctx_ = nullptr;
+    ResourceHandle present_handle_ = kInvalidHandle;
 };
 
 // ImGui debug overlay composited over the post output.

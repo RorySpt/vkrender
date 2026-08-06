@@ -36,19 +36,19 @@ public:
 
     bool init(App& app);
     void destroy();
-    void drawFrame();
+    void draw_frame();
 
 private:
     struct SceneUBO
     {
-        glm::mat4 viewProj; // jittered (TAA samples at subpixel offsets)
-        glm::mat4 prevViewProj; // previous frame's jittered view-projection
+        glm::mat4 view_proj; // jittered (TAA samples at subpixel offsets)
+        glm::mat4 prev_view_proj; // previous frame's jittered view-projection
         glm::vec4 jitter; // xy = current NDC jitter (TAA)
-        glm::vec4 prevJitter; // xy = previous frame's NDC jitter
-        glm::mat4 lightVP;
-        glm::vec4 cameraPos;
-        glm::vec4 lightDir; // direction toward the directional light (normalized)
-        glm::vec4 lightColor;
+        glm::vec4 prev_jitter; // xy = previous frame's NDC jitter
+        glm::mat4 light_vp;
+        glm::vec4 camera_pos;
+        glm::vec4 light_dir; // direction toward the directional light (normalized)
+        glm::vec4 light_color;
         glm::vec4 ambient;
         glm::vec4 misc; // x = object count, y = point light count
     };
@@ -58,11 +58,11 @@ private:
     struct ObjectData
     {
         glm::mat4 model;
-        glm::mat4 prevModel; // previous frame's model matrix (TAA motion vectors)
+        glm::mat4 prev_model; // previous frame's model matrix (TAA motion vectors)
         glm::vec4 color;
         glm::vec4 params; // x = texture index, y = metallic, z = roughness, w = emissive
         glm::vec4 bounds; // xyz = world-space center, w = world-space radius
-        uint32_t meshId;
+        uint32_t mesh_id;
         uint32_t pad[3];
     };
     static_assert(sizeof(ObjectData) == 192);
@@ -73,105 +73,105 @@ private:
     static constexpr uint32_t kCullWorkgroup = 64;
     static constexpr uint32_t kMaxPointLights = 8;
 
-    uint32_t objectCount() const { return static_cast<uint32_t>(m_scene.objects().size()); }
+    uint32_t object_count() const { return static_cast<uint32_t>(scene_.objects().size()); }
 
-    void createSwapchain();
-    void recreateSwapchain();
-    void createFrames();
-    void destroyFrames();
-    void createPresentSemaphores();
-    void destroyPresentSemaphores();
-    void createDynamicBuffers();
-    void destroyDynamicBuffers();
-    void createObjectBuffers();
-    void destroyObjectBuffers();
-    void createDescriptors();
-    void destroyDescriptors();
-    void createPasses();
-    void destroyPasses();
-    void createShadowMap();
-    void destroyShadowMap();
-    void updateCamera(const App::Input& input);
-    void fillObjects(float time, ObjectData* out);
-    void buildGeometry();
-    void buildMeshData();
-    void destroyGeometry();
-    void updateSceneUniforms(Frame& frame, float aspect, const glm::vec3& eye);
-    void initImGui();
-    void destroyImGui();
-    void beginImGuiFrame();
-    void readbackTimestamps();
-    void checkShaderHotReload();
-    ResourceHandle buildGraph(VkImage swapImage, VkImageView swapView);
+    void create_swapchain();
+    void recreate_swapchain();
+    void create_frames();
+    void destroy_frames();
+    void create_present_semaphores();
+    void destroy_present_semaphores();
+    void create_dynamic_buffers();
+    void destroy_dynamic_buffers();
+    void create_object_buffers();
+    void destroy_object_buffers();
+    void create_descriptors();
+    void destroy_descriptors();
+    void create_passes();
+    void destroy_passes();
+    void create_shadow_map();
+    void destroy_shadow_map();
+    void update_camera(const App::Input& input);
+    void fill_objects(float time, ObjectData* out);
+    void build_geometry();
+    void build_mesh_data();
+    void destroy_geometry();
+    void update_scene_uniforms(Frame& frame, float aspect, const glm::vec3& eye);
+    void init_im_gui();
+    void destroy_im_gui();
+    void begin_im_gui_frame();
+    void readback_timestamps();
+    void check_shader_hot_reload();
+    ResourceHandle build_graph(VkImage swapImage, VkImageView swapView);
 
-    Context& m_ctx;
-    App* m_app = nullptr;
-    Swapchain m_swap;
-    ResourcePool m_pool;
-    RenderGraph m_graph;
-    Scene m_scene;
-    Model m_model;
-    Ibl m_ibl;
-    uint32_t m_modelTexBase = 0;
+    Context& ctx_;
+    App* app_ = nullptr;
+    Swapchain swap_;
+    ResourcePool pool_;
+    RenderGraph graph_;
+    Scene scene_;
+    Model model_;
+    Ibl ibl_;
+    uint32_t model_tex_base_ = 0;
 
     // Concatenated geometry for indirect drawing + mesh records. The buffer
     // handles are mirrored into RenderState for the passes.
-    VkBuffer m_geometryVertexBuffer = VK_NULL_HANDLE;
-    VmaAllocation m_geometryVertexAlloc = VK_NULL_HANDLE;
-    VkBuffer m_geometryIndexBuffer = VK_NULL_HANDLE;
-    VmaAllocation m_geometryIndexAlloc = VK_NULL_HANDLE;
-    VkBuffer m_meshDataBuffer = VK_NULL_HANDLE; // MeshData[] SSBO
-    VmaAllocation m_meshDataAlloc = VK_NULL_HANDLE;
-    std::vector<MeshData> m_meshes;
-    uint32_t m_groundMeshId = 0; // mesh record of the ground plane (in m_meshes)
+    VkBuffer geometry_vertex_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation geometry_vertex_alloc_ = VK_NULL_HANDLE;
+    VkBuffer geometry_index_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation geometry_index_alloc_ = VK_NULL_HANDLE;
+    VkBuffer mesh_data_buffer_ = VK_NULL_HANDLE; // MeshData[] SSBO
+    VmaAllocation mesh_data_alloc_ = VK_NULL_HANDLE;
+    std::vector<MeshData> meshes_;
+    uint32_t ground_mesh_id_ = 0; // mesh record of the ground plane (in meshes_)
 
-    Camera m_camera;
-    glm::mat4 m_prevViewProj = glm::mat4(1.0f); // TAA: previous frame's view-proj
-    glm::vec2 m_prevJitter{0.0f, 0.0f};
-    std::vector<glm::mat4> m_prevModels; // per-object previous model (TAA velocity)
+    Camera camera_;
+    glm::mat4 prev_view_proj_ = glm::mat4(1.0f); // TAA: previous frame's view-proj
+    glm::vec2 prev_jitter_{0.0f, 0.0f};
+    std::vector<glm::mat4> prev_models_; // per-object previous model (TAA velocity)
 
-    // Point-light SSBO (host-visible, written each frame in fillObjects).
-    VkBuffer m_lightsBuffer = VK_NULL_HANDLE;
-    VmaAllocation m_lightsAlloc = VK_NULL_HANDLE;
-    void* m_lightsMapped = nullptr;
+    // Point-light SSBO (host-visible, written each frame in fill_objects).
+    VkBuffer lights_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation lights_alloc_ = VK_NULL_HANDLE;
+    void* lights_mapped_ = nullptr;
 
     // Shared descriptor pools (owned by the renderer; the layouts/sets live in
     // RenderState and are used by the passes).
-    VkDescriptorPool m_sceneUboPool = VK_NULL_HANDLE;
-    VkDescriptorPool m_sceneSetPool = VK_NULL_HANDLE;
-    VkDescriptorPool m_sceneObjectPool = VK_NULL_HANDLE;
-    VkDescriptorPool m_lightsPool = VK_NULL_HANDLE;
+    VkDescriptorPool scene_ubo_pool_ = VK_NULL_HANDLE;
+    VkDescriptorPool scene_set_pool_ = VK_NULL_HANDLE;
+    VkDescriptorPool scene_object_pool_ = VK_NULL_HANDLE;
+    VkDescriptorPool lights_pool_ = VK_NULL_HANDLE;
 
     // Shared state handed to every pass (persistent resources + per-frame data).
-    RenderState m_state;
+    RenderState state_;
 
     // Self-contained passes.
-    CullPass m_cullPass;
-    ShadowPass m_shadowPass;
-    ScenePass m_scenePass;
-    TaaPass m_taaPass;
-    PostPass m_postPass;
-    UiPass m_uiPass;
+    CullPass cull_pass_;
+    ShadowPass shadow_pass_;
+    ScenePass scene_pass_;
+    TaaPass taa_pass_;
+    PostPass post_pass_;
+    UiPass ui_pass_;
 
-    std::array<Frame, kMaxFramesInFlight> m_frames;
+    std::array<Frame, kMaxFramesInFlight> frames_;
     // One "rendering finished" semaphore per swapchain image: a semaphore is only
     // re-signaled for an image after that image has been presented (acquire only
     // returns released images), so no wait is ever left pending when we signal.
-    std::vector<VkSemaphore> m_presentSemaphores;
-    uint32_t m_frameIndex = 0;
-    uint64_t m_frameCounter = 0;
-    uint32_t m_imageIndex = 0;
+    std::vector<VkSemaphore> present_semaphores_;
+    uint32_t frame_index_ = 0;
+    uint64_t frame_counter_ = 0;
+    uint32_t image_index_ = 0;
 
     // Dear ImGui debug overlay.
-    VkDescriptorPool m_imguiPool = VK_NULL_HANDLE;
+    VkDescriptorPool imgui_pool_ = VK_NULL_HANDLE;
 
     // Per-pass GPU timestamps.
-    VkQueryPool m_timestampPool = VK_NULL_HANDLE;
-    float m_timestampPeriod = 1.0f; // ns per timestamp tick
-    std::array<float, kMaxPasses> m_passTimesMs{};
+    VkQueryPool timestamp_pool_ = VK_NULL_HANDLE;
+    float timestamp_period_ = 1.0f; // ns per timestamp tick
+    std::array<float, kMaxPasses> pass_times_ms_{};
 
     // Shader hot-reload bookkeeping (filename -> last modification time).
-    std::map<std::string, std::filesystem::file_time_type> m_shaderMtimes;
+    std::map<std::string, std::filesystem::file_time_type> shader_mtimes_;
 };
 
 } // namespace vkengine

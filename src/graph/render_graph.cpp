@@ -17,33 +17,33 @@ namespace vkengine
 // ResourceBuilder
 // ---------------------------------------------------------------------------
 
-ResourceBuilder::ResourceBuilder(RenderGraph& graph, uint32_t passIndex) : m_graph(graph), m_passIndex(passIndex) {}
+ResourceBuilder::ResourceBuilder(RenderGraph& graph, uint32_t passIndex) : graph_(graph), pass_index_(passIndex) {}
 
-ResourceHandle ResourceBuilder::addImage(std::string_view name, const ImageDesc& desc, ResourceUsage usage)
+ResourceHandle ResourceBuilder::add_image(std::string_view name, const ImageDesc& desc, ResourceUsage usage)
 {
     ResourceHandle handle =
-        m_graph.createImage(name, desc, /*external=*/false, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED);
-    m_graph.recordUse(m_passIndex, handle, usageSpec(usage));
+        graph_.create_image(name, desc, /*external=*/false, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED);
+    graph_.record_use(pass_index_, handle, usage_spec(usage));
     return handle;
 }
 
-ResourceHandle ResourceBuilder::addExternalImage(std::string_view name, VkImage image, VkImageView view,
-                                                 const ImageDesc& desc, VkImageLayout initialLayout,
-                                                 ResourceUsage usage)
+ResourceHandle ResourceBuilder::add_external_image(std::string_view name, VkImage image, VkImageView view,
+                                                   const ImageDesc& desc, VkImageLayout initialLayout,
+                                                   ResourceUsage usage)
 {
-    ResourceHandle handle = m_graph.createImage(name, desc, /*external=*/true, image, view, initialLayout);
-    m_graph.recordUse(m_passIndex, handle, usageSpec(usage));
+    ResourceHandle handle = graph_.create_image(name, desc, /*external=*/true, image, view, initialLayout);
+    graph_.record_use(pass_index_, handle, usage_spec(usage));
     return handle;
 }
 
-void ResourceBuilder::readImage(ResourceHandle handle, ResourceUsage usage)
+void ResourceBuilder::read_image(ResourceHandle handle, ResourceUsage usage)
 {
-    m_graph.recordUse(m_passIndex, handle, usageSpec(usage));
+    graph_.record_use(pass_index_, handle, usage_spec(usage));
 }
 
-void ResourceBuilder::writeImage(ResourceHandle handle, ResourceUsage usage)
+void ResourceBuilder::write_image(ResourceHandle handle, ResourceUsage usage)
 {
-    m_graph.recordUse(m_passIndex, handle, usageSpec(usage));
+    graph_.record_use(pass_index_, handle, usage_spec(usage));
 }
 
 // ---------------------------------------------------------------------------
@@ -51,46 +51,46 @@ void ResourceBuilder::writeImage(ResourceHandle handle, ResourceUsage usage)
 // ---------------------------------------------------------------------------
 
 RecordContext::RecordContext(RenderGraph& graph, VkCommandBuffer cmd, uint32_t passIndex)
-    : m_graph(graph), m_cmd(cmd), m_passIndex(passIndex)
+    : graph_(graph), cmd_(cmd), pass_index_(passIndex)
 {
 }
 
-VkImageView RecordContext::imageView(ResourceHandle handle) const { return m_graph.m_resources[handle].view; }
+VkImageView RecordContext::image_view(ResourceHandle handle) const { return graph_.resources_[handle].view; }
 
-VkImageLayout RecordContext::layout(ResourceHandle handle) const { return m_graph.m_resources[handle].curLayout; }
+VkImageLayout RecordContext::layout(ResourceHandle handle) const { return graph_.resources_[handle].cur_layout; }
 
-VkExtent2D RecordContext::extent(ResourceHandle handle) const { return m_graph.m_resources[handle].desc.extent; }
+VkExtent2D RecordContext::extent(ResourceHandle handle) const { return graph_.resources_[handle].desc.extent; }
 
-VkFormat RecordContext::format(ResourceHandle handle) const { return m_graph.m_resources[handle].desc.format; }
+VkFormat RecordContext::format(ResourceHandle handle) const { return graph_.resources_[handle].desc.format; }
 
 // ---------------------------------------------------------------------------
 // RenderGraph
 // ---------------------------------------------------------------------------
 
-RenderGraph::RenderGraph(Context& ctx, ResourcePool& pool) : m_ctx(ctx), m_pool(pool) {}
+RenderGraph::RenderGraph(Context& ctx, ResourcePool& pool) : ctx_(ctx), pool_(pool) {}
 
 RenderGraph::~RenderGraph() = default;
 
 void RenderGraph::clear()
 {
-    m_passes.clear();
-    m_resources.clear();
-    m_adj.clear();
-    m_indegree.clear();
-    m_order.clear();
+    passes_.clear();
+    resources_.clear();
+    adj_.clear();
+    indegree_.clear();
+    order_.clear();
 }
 
-void RenderGraph::addPass(std::string_view name, DeclareFn declare, RecordFn record)
+void RenderGraph::add_pass(std::string_view name, DeclareFn declare, RecordFn record)
 {
     PassRecord pass;
     pass.name = name;
     pass.declare = std::move(declare);
     pass.record = std::move(record);
-    m_passes.push_back(std::move(pass));
+    passes_.push_back(std::move(pass));
 }
 
-ResourceHandle RenderGraph::createImage(std::string_view name, const ImageDesc& desc, bool external, VkImage image,
-                                        VkImageView view, VkImageLayout initialLayout)
+ResourceHandle RenderGraph::create_image(std::string_view name, const ImageDesc& desc, bool external, VkImage image,
+                                         VkImageView view, VkImageLayout initialLayout)
 {
     ResourceRecord r;
     r.name = name;
@@ -98,198 +98,198 @@ ResourceHandle RenderGraph::createImage(std::string_view name, const ImageDesc& 
     r.external = external;
     r.image = image;
     r.view = view;
-    r.curLayout = initialLayout;
+    r.cur_layout = initialLayout;
     if (!external)
     {
-        uint32_t slot = m_pool.acquire(desc, m_frameIndex);
-        r.image = m_pool.image(slot);
-        r.view = m_pool.view(slot);
+        uint32_t slot = pool_.acquire(desc, frame_index_);
+        r.image = pool_.image(slot);
+        r.view = pool_.view(slot);
     }
-    m_resources.push_back(std::move(r));
-    return static_cast<ResourceHandle>(m_resources.size() - 1);
+    resources_.push_back(std::move(r));
+    return static_cast<ResourceHandle>(resources_.size() - 1);
 }
 
-void RenderGraph::recordUse(uint32_t passIndex, ResourceHandle handle, UsageSpec spec)
+void RenderGraph::record_use(uint32_t passIndex, ResourceHandle handle, UsageSpec spec)
 {
-    m_passes[passIndex].uses.emplace_back(handle, spec);
-    m_resources[handle].usedBy.emplace_back(passIndex, spec);
+    passes_[passIndex].uses.emplace_back(handle, spec);
+    resources_[handle].used_by.emplace_back(passIndex, spec);
 }
 
-void RenderGraph::buildEdges()
+void RenderGraph::build_edges()
 {
-    m_adj.assign(m_passes.size(), {});
-    m_indegree.assign(m_passes.size(), 0);
+    adj_.assign(passes_.size(), {});
+    indegree_.assign(passes_.size(), 0);
 
     // For every resource impose the declaration order of its users as a total
     // order (reader-before-writer, writer-before-reader, writer-before-writer).
     // This is always safe: each use depends on the state left by the previous use.
-    for (const ResourceRecord& r : m_resources)
+    for (const ResourceRecord& r : resources_)
     {
-        for (size_t i = 0; i < r.usedBy.size(); ++i)
+        for (size_t i = 0; i < r.used_by.size(); ++i)
         {
-            for (size_t j = i + 1; j < r.usedBy.size(); ++j)
+            for (size_t j = i + 1; j < r.used_by.size(); ++j)
             {
-                uint32_t a = r.usedBy[i].first;
-                uint32_t b = r.usedBy[j].first;
+                uint32_t a = r.used_by[i].first;
+                uint32_t b = r.used_by[j].first;
                 if (a == b)
                     continue; // in-place use handled by the pass itself
-                m_adj[a].push_back(b);
-                ++m_indegree[b];
+                adj_[a].push_back(b);
+                ++indegree_[b];
             }
         }
     }
 }
 
-void RenderGraph::topologicalSort()
+void RenderGraph::topological_sort()
 {
     std::priority_queue<uint32_t, std::vector<uint32_t>, std::greater<uint32_t>> ready;
-    for (uint32_t i = 0; i < m_passes.size(); ++i)
+    for (uint32_t i = 0; i < passes_.size(); ++i)
     {
-        if (m_indegree[i] == 0)
+        if (indegree_[i] == 0)
             ready.push(i);
     }
-    m_order.clear();
+    order_.clear();
     while (!ready.empty())
     {
         uint32_t u = ready.top();
         ready.pop();
-        m_order.push_back(u);
-        for (uint32_t v : m_adj[u])
+        order_.push_back(u);
+        for (uint32_t v : adj_[u])
         {
-            if (--m_indegree[v] == 0)
+            if (--indegree_[v] == 0)
                 ready.push(v);
         }
     }
-    if (m_order.size() != m_passes.size())
+    if (order_.size() != passes_.size())
     {
-        spdlog::error("Render graph contains a cycle ({} of {} passes ordered)", m_order.size(), m_passes.size());
+        spdlog::error("Render graph contains a cycle ({} of {} passes ordered)", order_.size(), passes_.size());
         assert(false);
     }
 }
 
-void RenderGraph::insertBarriers(const PassRecord& pass, VkCommandBuffer cmd)
+void RenderGraph::insert_barriers(const PassRecord& pass, VkCommandBuffer cmd)
 {
     std::vector<VkImageMemoryBarrier2> barriers;
     barriers.reserve(pass.uses.size());
 
     for (const auto& [handle, spec] : pass.uses)
     {
-        ResourceRecord& r = m_resources[handle];
+        ResourceRecord& r = resources_[handle];
 
-        VkPipelineStageFlags2 srcStage = r.lastStage;
-        VkAccessFlags2 srcAccess = r.lastAccess;
-        VkImageLayout oldLayout = r.curLayout;
-        bool needsBarrier = false;
+        VkPipelineStageFlags2 src_stage = r.last_stage;
+        VkAccessFlags2 src_access = r.last_access;
+        VkImageLayout old_layout = r.cur_layout;
+        bool needs_barrier = false;
 
-        if (r.curLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+        if (r.cur_layout == VK_IMAGE_LAYOUT_UNDEFINED)
         {
             // First touch: contents are discarded, only the layout transition matters.
-            srcStage = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
-            srcAccess = 0;
-            oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            needsBarrier = true;
+            src_stage = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+            src_access = 0;
+            old_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            needs_barrier = true;
         }
-        else if (r.curLayout != spec.layout || r.lastAccess != spec.access)
+        else if (r.cur_layout != spec.layout || r.last_access != spec.access)
         {
-            needsBarrier = true;
+            needs_barrier = true;
         }
 
-        if (needsBarrier)
+        if (needs_barrier)
         {
             VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-            barrier.srcStageMask = srcStage;
-            barrier.srcAccessMask = srcAccess;
+            barrier.srcStageMask = src_stage;
+            barrier.srcAccessMask = src_access;
             barrier.dstStageMask = spec.stage;
             barrier.dstAccessMask = spec.access;
-            barrier.oldLayout = oldLayout;
+            barrier.oldLayout = old_layout;
             barrier.newLayout = spec.layout;
             barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             barrier.image = r.image;
-            barrier.subresourceRange = {imageAspect(r.desc.format), 0, r.desc.mips, 0, r.desc.layers};
+            barrier.subresourceRange = {image_aspect(r.desc.format), 0, r.desc.mips, 0, r.desc.layers};
             barriers.push_back(barrier);
         }
 
-        r.curLayout = spec.layout;
-        r.lastStage = spec.stage;
-        r.lastAccess = spec.access;
+        r.cur_layout = spec.layout;
+        r.last_stage = spec.stage;
+        r.last_access = spec.access;
     }
 
     if (!barriers.empty())
     {
-        VkDependencyInfo dependencyInfo{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        dependencyInfo.imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size());
-        dependencyInfo.pImageMemoryBarriers = barriers.data();
-        vkCmdPipelineBarrier2(cmd, &dependencyInfo);
+        VkDependencyInfo dependency_info{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dependency_info.imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size());
+        dependency_info.pImageMemoryBarriers = barriers.data();
+        vkCmdPipelineBarrier2(cmd, &dependency_info);
     }
 }
 
-void RenderGraph::insertPresentBarrier(VkCommandBuffer cmd, ResourceHandle handle)
+void RenderGraph::insert_present_barrier(VkCommandBuffer cmd, ResourceHandle handle)
 {
-    ResourceRecord& r = m_resources[handle];
+    ResourceRecord& r = resources_[handle];
 
     VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    barrier.srcStageMask = r.lastStage;
-    barrier.srcAccessMask = r.lastAccess;
+    barrier.srcStageMask = r.last_stage;
+    barrier.srcAccessMask = r.last_access;
     barrier.dstStageMask = VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT;
     barrier.dstAccessMask = 0;
-    barrier.oldLayout = r.curLayout;
+    barrier.oldLayout = r.cur_layout;
     barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = r.image;
     barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
-    VkDependencyInfo dependencyInfo{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dependencyInfo.imageMemoryBarrierCount = 1;
-    dependencyInfo.pImageMemoryBarriers = &barrier;
-    vkCmdPipelineBarrier2(cmd, &dependencyInfo);
+    VkDependencyInfo dependency_info{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency_info.imageMemoryBarrierCount = 1;
+    dependency_info.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(cmd, &dependency_info);
 
-    r.curLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    r.cur_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 }
 
 void RenderGraph::build()
 {
-    for (uint32_t i = 0; i < m_passes.size(); ++i)
+    for (uint32_t i = 0; i < passes_.size(); ++i)
     {
         ResourceBuilder builder(*this, i);
-        m_passes[i].declare(builder);
+        passes_[i].declare(builder);
     }
 }
 
-void RenderGraph::setTimestampPool(VkQueryPool pool, uint32_t baseOffset)
+void RenderGraph::set_timestamp_pool(VkQueryPool pool, uint32_t baseOffset)
 {
-    m_timestampPool = pool;
-    m_timestampBase = baseOffset;
+    timestamp_pool_ = pool;
+    timestamp_base_ = baseOffset;
 }
 
 void RenderGraph::execute(VkCommandBuffer cmd, ResourceHandle presentResource)
 {
     // 1. Derive the dependency DAG and sort it.
-    buildEdges();
-    topologicalSort();
+    build_edges();
+    topological_sort();
 
     // 2. Record passes in topological order, inserting barriers first.
-    if (m_timestampPool)
+    if (timestamp_pool_)
     {
-        vkCmdResetQueryPool(cmd, m_timestampPool, m_timestampBase, static_cast<uint32_t>(m_passes.size()) * 2);
+        vkCmdResetQueryPool(cmd, timestamp_pool_, timestamp_base_, static_cast<uint32_t>(passes_.size()) * 2);
     }
     uint32_t query = 0;
-    for (uint32_t passIndex : m_order)
+    for (uint32_t pass_index : order_)
     {
-        if (m_timestampPool)
+        if (timestamp_pool_)
         {
-            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, m_timestampPool,
-                                 m_timestampBase + query * 2);
+            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, timestamp_pool_,
+                                 timestamp_base_ + query * 2);
         }
-        const PassRecord& pass = m_passes[passIndex];
-        insertBarriers(pass, cmd);
-        RecordContext ctx(*this, cmd, passIndex);
+        const PassRecord& pass = passes_[pass_index];
+        insert_barriers(pass, cmd);
+        RecordContext ctx(*this, cmd, pass_index);
         pass.record(ctx);
-        if (m_timestampPool)
+        if (timestamp_pool_)
         {
-            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, m_timestampPool,
-                                 m_timestampBase + query * 2 + 1);
+            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, timestamp_pool_,
+                                 timestamp_base_ + query * 2 + 1);
         }
         ++query;
     }
@@ -297,7 +297,7 @@ void RenderGraph::execute(VkCommandBuffer cmd, ResourceHandle presentResource)
     // 3. Transition the presentation image out of the rendering layout.
     if (presentResource != kInvalidHandle)
     {
-        insertPresentBarrier(cmd, presentResource);
+        insert_present_barrier(cmd, presentResource);
     }
 }
 

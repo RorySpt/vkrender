@@ -4,11 +4,11 @@ layout(local_size_x = 64) in;
 
 struct ObjectData {
     mat4 model;
-    mat4 prevModel;
+    mat4 prev_model;
     vec4 color;
     vec4 params;
     vec4 bounds;  // xyz = world center, w = world radius
-    uint meshId;
+    uint mesh_id;
     uint pad0;
     uint pad1;
     uint pad2;
@@ -28,14 +28,14 @@ struct DrawCommand {
 };
 
 layout(set = 0, binding = 0) uniform SceneUBO {
-    mat4 viewProj;
-    mat4 prevViewProj;
+    mat4 view_proj;
+    mat4 prev_view_proj;
     vec4 jitter;       // xy = current NDC jitter (TAA)
-    vec4 prevJitter;   // xy = previous frame's NDC jitter
-    mat4 lightVP;
-    vec4 cameraPos;
-    vec4 lightDir;
-    vec4 lightColor;
+    vec4 prev_jitter;   // xy = previous frame's NDC jitter
+    mat4 light_vp;
+    vec4 camera_pos;
+    vec4 light_dir;
+    vec4 light_color;
     vec4 ambient;
     vec4 misc;  // x = object count, y = point light count
 } ubo;
@@ -75,12 +75,12 @@ bool sphereVisible(vec3 center, float radius) {
 void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= uint(ubo.misc.x)) return;
-    extractPlanes(ubo.viewProj);
+    extractPlanes(ubo.view_proj);
 
     ObjectData obj = objects[i];
     if (sphereVisible(obj.bounds.xyz, obj.bounds.w)) {
         uint slot = atomicAdd(drawCount, 1);
-        MeshData mesh = meshes[obj.meshId];
+        MeshData mesh = meshes[obj.mesh_id];
         DrawCommand cmd;
         cmd.indexCount = mesh.counts.x;
         cmd.instanceCount = 1;

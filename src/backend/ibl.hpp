@@ -19,14 +19,14 @@ public:
     bool init(Context& ctx);
     void destroy(Context& ctx);
 
-    VkImageView envView() const { return m_env.view; }
-    VkSampler envSampler() const { return m_env.sampler; }
-    VkImageView irradianceView() const { return m_irr.view; }
-    VkSampler irradianceSampler() const { return m_irr.sampler; }
-    VkImageView prefilterView() const { return m_prefilter.view; }
-    VkSampler prefilterSampler() const { return m_prefilter.sampler; }
-    VkImageView brdfView() const { return m_brdf.view; }
-    VkSampler brdfSampler() const { return m_brdf.sampler; }
+    VkImageView env_view() const { return env_.view; }
+    VkSampler env_sampler() const { return env_.sampler; }
+    VkImageView irradiance_view() const { return irr_.view; }
+    VkSampler irradiance_sampler() const { return irr_.sampler; }
+    VkImageView prefilter_view() const { return prefilter_.view; }
+    VkSampler prefilter_sampler() const { return prefilter_.sampler; }
+    VkImageView brdf_view() const { return brdf_.view; }
+    VkSampler brdf_sampler() const { return brdf_.sampler; }
 
 private:
     struct OwnedImage
@@ -41,37 +41,38 @@ private:
         uint32_t layers = 1;
     };
 
-    bool createImage(Context& ctx, VkFormat format, VkExtent2D extent, uint32_t mips, uint32_t layers, OwnedImage& out);
-    void destroyImage(Context& ctx, OwnedImage& img);
-    void makePipeline(Context& ctx, const char* file, const std::vector<VkDescriptorSetLayout>& layouts,
-                      VkPushConstantRange* pc, Pipeline& out);
-    void generateSky(Context& ctx);
-    void generateCube(Context& ctx);
-    void generateIrradiance(Context& ctx);
-    void generatePrefilter(Context& ctx);
-    void generateBrdf(Context& ctx);
+    bool create_image(Context& ctx, VkFormat format, VkExtent2D extent, uint32_t mips, uint32_t layers,
+                      OwnedImage& out);
+    void destroy_image(Context& ctx, OwnedImage& img);
+    void make_pipeline(Context& ctx, const char* file, const std::vector<VkDescriptorSetLayout>& layouts,
+                       VkPushConstantRange* pc, Pipeline& out);
+    void generate_sky(Context& ctx);
+    void generate_cube(Context& ctx);
+    void generate_irradiance(Context& ctx);
+    void generate_prefilter(Context& ctx);
+    void generate_brdf(Context& ctx);
 
-    OwnedImage m_sky; // equirect HDR
-    OwnedImage m_env; // environment cubemap
-    OwnedImage m_irr; // irradiance cubemap
-    OwnedImage m_prefilter; // prefiltered cubemap (roughness mips)
-    OwnedImage m_brdf; // BRDF LUT (R16G16)
+    OwnedImage sky_; // equirect HDR
+    OwnedImage env_; // environment cubemap
+    OwnedImage irr_; // irradiance cubemap
+    OwnedImage prefilter_; // prefiltered cubemap (roughness mips)
+    OwnedImage brdf_; // BRDF LUT (R16G16)
 
-    std::vector<VkImageView> m_prefilterMipViews;
+    std::vector<VkImageView> prefilter_mip_views_;
 
-    VkDescriptorSetLayout m_layoutAO = VK_NULL_HANDLE; // storage image
-    VkDescriptorSetLayout m_layoutAB = VK_NULL_HANDLE; // storage image + combined sampler
-    VkDescriptorPool m_pool = VK_NULL_HANDLE;
-    VkDescriptorSet m_skySet = VK_NULL_HANDLE;
-    VkDescriptorSet m_cubeSet = VK_NULL_HANDLE;
-    VkDescriptorSet m_irrSet = VK_NULL_HANDLE;
-    VkDescriptorSet m_prefilterSet = VK_NULL_HANDLE;
-    VkDescriptorSet m_brdfSet = VK_NULL_HANDLE;
-    Pipeline m_skyPipeline;
-    Pipeline m_cubePipeline;
-    Pipeline m_irrPipeline;
-    Pipeline m_prefilterPipeline;
-    Pipeline m_brdfPipeline;
+    VkDescriptorSetLayout layout_ao_ = VK_NULL_HANDLE; // storage image
+    VkDescriptorSetLayout layout_ab_ = VK_NULL_HANDLE; // storage image + combined sampler
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    VkDescriptorSet sky_set_ = VK_NULL_HANDLE;
+    VkDescriptorSet cube_set_ = VK_NULL_HANDLE;
+    VkDescriptorSet irr_set_ = VK_NULL_HANDLE;
+    VkDescriptorSet prefilter_set_ = VK_NULL_HANDLE;
+    VkDescriptorSet brdf_set_ = VK_NULL_HANDLE;
+    Pipeline sky_pipeline_;
+    Pipeline cube_pipeline_;
+    Pipeline irr_pipeline_;
+    Pipeline prefilter_pipeline_;
+    Pipeline brdf_pipeline_;
 };
 
 } // namespace vkengine

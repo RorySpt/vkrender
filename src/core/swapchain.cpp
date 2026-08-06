@@ -14,39 +14,39 @@ void Swapchain::create(Context& ctx, uint32_t width, uint32_t height)
     VkDevice device = ctx.device();
 
     VkSurfaceCapabilitiesKHR caps{};
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ctx.physicalDevice(), ctx.surface(), &caps);
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ctx.physical_device(), ctx.surface(), &caps);
 
-    uint32_t imageCount = caps.minImageCount + 1;
-    if (caps.maxImageCount > 0 && imageCount > caps.maxImageCount)
+    uint32_t image_count = caps.minImageCount + 1;
+    if (caps.maxImageCount > 0 && image_count > caps.maxImageCount)
     {
-        imageCount = caps.maxImageCount;
+        image_count = caps.maxImageCount;
     }
 
-    m_format = ctx.chooseSurfaceFormat().format;
-    m_extent = ctx.chooseExtent(width, height);
-    if (m_extent.width == 0 || m_extent.height == 0)
+    format_ = ctx.choose_surface_format().format;
+    extent_ = ctx.choose_extent(width, height);
+    if (extent_.width == 0 || extent_.height == 0)
     {
         // Surface has no area (window minimized); defer creation rather than abort.
-        spdlog::warn("Swapchain creation deferred (extent {}x{})", m_extent.width, m_extent.height);
+        spdlog::warn("Swapchain creation deferred (extent {}x{})", extent_.width, extent_.height);
         return;
     }
-    VkPresentModeKHR presentMode = ctx.choosePresentMode();
+    VkPresentModeKHR present_mode = ctx.choose_present_mode();
 
-    VkSwapchainCreateInfoKHR createInfo{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
-    createInfo.surface = ctx.surface();
-    createInfo.minImageCount = imageCount;
-    createInfo.imageFormat = m_format;
-    createInfo.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-    createInfo.imageExtent = m_extent;
-    createInfo.imageArrayLayers = 1;
-    createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    createInfo.preTransform = caps.currentTransform;
-    createInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    createInfo.presentMode = presentMode;
-    createInfo.clipped = VK_TRUE;
+    VkSwapchainCreateInfoKHR create_info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    create_info.surface = ctx.surface();
+    create_info.minImageCount = image_count;
+    create_info.imageFormat = format_;
+    create_info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    create_info.imageExtent = extent_;
+    create_info.imageArrayLayers = 1;
+    create_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    create_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    create_info.preTransform = caps.currentTransform;
+    create_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    create_info.presentMode = present_mode;
+    create_info.clipped = VK_TRUE;
 
-    VkResult result = vkCreateSwapchainKHR(device, &createInfo, nullptr, &m_handle);
+    VkResult result = vkCreateSwapchainKHR(device, &create_info, nullptr, &handle_);
     if (result != VK_SUCCESS)
     {
         spdlog::critical("vkCreateSwapchainKHR failed: {}", static_cast<int>(result));
@@ -54,36 +54,36 @@ void Swapchain::create(Context& ctx, uint32_t width, uint32_t height)
     }
 
     uint32_t count = 0;
-    vkGetSwapchainImagesKHR(device, m_handle, &count, nullptr);
-    m_images.resize(count);
-    vkGetSwapchainImagesKHR(device, m_handle, &count, m_images.data());
+    vkGetSwapchainImagesKHR(device, handle_, &count, nullptr);
+    images_.resize(count);
+    vkGetSwapchainImagesKHR(device, handle_, &count, images_.data());
 
-    m_views.resize(m_images.size());
-    for (size_t i = 0; i < m_images.size(); ++i)
+    views_.resize(images_.size());
+    for (size_t i = 0; i < images_.size(); ++i)
     {
-        VkImageViewCreateInfo viewInfo = imageViewCI(m_images[i], m_format, VK_IMAGE_ASPECT_COLOR_BIT);
-        vkCreateImageView(device, &viewInfo, nullptr, &m_views[i]);
-        ctx.setObjectName(reinterpret_cast<uint64_t>(m_views[i]), VK_OBJECT_TYPE_IMAGE_VIEW,
+        VkImageViewCreateInfo view_info = image_view_ci(images_[i], format_, VK_IMAGE_ASPECT_COLOR_BIT);
+        vkCreateImageView(device, &view_info, nullptr, &views_[i]);
+        ctx.set_object_name(reinterpret_cast<uint64_t>(views_[i]), VK_OBJECT_TYPE_IMAGE_VIEW,
                           ("swapchain view " + std::to_string(i)).c_str());
     }
 
-    spdlog::info("Swapchain created: {}x{}, {} images, format {}, present mode {}", m_extent.width, m_extent.height,
-                 m_images.size(), static_cast<int>(m_format), static_cast<int>(presentMode));
+    spdlog::info("Swapchain created: {}x{}, {} images, format {}, present mode {}", extent_.width, extent_.height,
+                 images_.size(), static_cast<int>(format_), static_cast<int>(present_mode));
 }
 
 void Swapchain::destroy(Context& ctx)
 {
     VkDevice device = ctx.device();
-    for (VkImageView view : m_views)
+    for (VkImageView view : views_)
     {
         vkDestroyImageView(device, view, nullptr);
     }
-    m_views.clear();
-    m_images.clear();
-    if (m_handle)
+    views_.clear();
+    images_.clear();
+    if (handle_)
     {
-        vkDestroySwapchainKHR(device, m_handle, nullptr);
-        m_handle = VK_NULL_HANDLE;
+        vkDestroySwapchainKHR(device, handle_, nullptr);
+        handle_ = VK_NULL_HANDLE;
     }
 }
 

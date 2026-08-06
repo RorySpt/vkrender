@@ -19,14 +19,14 @@ layout(set = 0, binding = 3) uniform samplerCube uPrefilter;
 layout(set = 0, binding = 4) uniform sampler2D uBrdfLut;
 
 layout(set = 1, binding = 0) uniform SceneUBO {
-    mat4 viewProj;
-    mat4 prevViewProj;
+    mat4 view_proj;
+    mat4 prev_view_proj;
     vec4 jitter;       // xy = current NDC jitter (TAA)
-    vec4 prevJitter;   // xy = previous frame's NDC jitter
-    mat4 lightVP;
-    vec4 cameraPos;
-    vec4 lightDir;   // normalized direction toward the directional light
-    vec4 lightColor;
+    vec4 prev_jitter;   // xy = previous frame's NDC jitter
+    mat4 light_vp;
+    vec4 camera_pos;
+    vec4 light_dir;   // normalized direction toward the directional light
+    vec4 light_color;
     vec4 ambient;
     vec4 misc;       // x = object count, y = point light count
 } ubo;
@@ -66,9 +66,9 @@ float geometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
 }
 
 float computeShadow(vec3 worldPos) {
-    vec4 lightPos = ubo.lightVP * vec4(worldPos, 1.0);
+    vec4 lightPos = ubo.light_vp * vec4(worldPos, 1.0);
     vec3 ndc = lightPos.xyz / lightPos.w;
-    // lightVP already emits Vulkan clip-space depth in [0, 1]. Only the
+    // light_vp already emits Vulkan clip-space depth in [0, 1]. Only the
     // screen axes need the NDC-to-texture remap.
     vec3 uvz = vec3(ndc.xy * 0.5 + 0.5, ndc.z);
     if (uvz.x < 0.0 || uvz.x > 1.0 || uvz.y < 0.0 || uvz.y > 1.0 || uvz.z < 0.0 || uvz.z > 1.0) {
@@ -79,8 +79,8 @@ float computeShadow(vec3 worldPos) {
 
 void main() {
     vec3 N = normalize(inWorldNormal);
-    vec3 V = normalize(ubo.cameraPos.xyz - inWorldPos);
-    vec3 L = normalize(ubo.lightDir.xyz);
+    vec3 V = normalize(ubo.camera_pos.xyz - inWorldPos);
+    vec3 L = normalize(ubo.light_dir.xyz);
     vec3 H = normalize(V + L);
 
     vec3 baseColor = texture(uTextures[nonuniformEXT(inTexIndex)], inUv).rgb * inColor.rgb;
@@ -99,7 +99,7 @@ void main() {
     float shadow = computeShadow(inWorldPos);
 
     // Cook-Torrance direct lighting. shadow is 1.0 where lit, 0.0 where occluded.
-    vec3 radiance = ubo.lightColor.rgb * NdotL * shadow;
+    vec3 radiance = ubo.light_color.rgb * NdotL * shadow;
     vec3 F = fresnelSchlick(max(dot(H, V), 0.0), F0);
     float NDF = distributionGGX(N, H, roughness);
     float G = geometrySmith(N, V, L, roughness);

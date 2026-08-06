@@ -19,11 +19,11 @@ namespace vkengine
 namespace
 {
 
-    const char* kValidationLayer = "VK_LAYER_KHRONOS_validation";
+    const char* k_validation_layer = "VK_LAYER_KHRONOS_validation";
 
-    VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
-                                                 VkDebugUtilsMessageTypeFlagsEXT,
-                                                 const VkDebugUtilsMessengerCallbackDataEXT* data, void*)
+    VKAPI_ATTR VkBool32 VKAPI_CALL debug_callback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                                  VkDebugUtilsMessageTypeFlagsEXT,
+                                                  const VkDebugUtilsMessengerCallbackDataEXT* data, void*)
     {
         spdlog::level::level_enum level = spdlog::level::debug;
         if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
@@ -34,7 +34,7 @@ namespace
         return VK_FALSE;
     }
 
-    bool hasLayer(const char* name)
+    bool has_layer(const char* name)
     {
         uint32_t count = 0;
         vkEnumerateInstanceLayerProperties(&count, nullptr);
@@ -52,44 +52,44 @@ namespace
 
 void Context::create(const char* appName, bool enableValidation)
 {
-    m_enableValidation = enableValidation && hasLayer(kValidationLayer);
-    if (enableValidation && !m_enableValidation)
+    enableValidation = enableValidation && has_layer(k_validation_layer);
+    if (enableValidation && !enableValidation)
     {
         spdlog::warn("VK_LAYER_KHRONOS_validation not available; running without validation");
     }
-    createInstance(appName);
-    setupDebugMessenger();
+    create_instance(appName);
+    setup_debug_messenger();
 }
 
-void Context::createInstance(const char* appName)
+void Context::create_instance(const char* appName)
 {
-    uint32_t glfwCount = 0;
-    const char** glfwExts = glfwGetRequiredInstanceExtensions(&glfwCount);
-    if (!glfwExts)
+    uint32_t glfw_count = 0;
+    const char** glfw_exts = glfwGetRequiredInstanceExtensions(&glfw_count);
+    if (!glfw_exts)
     {
         spdlog::critical("GLFW could not determine required Vulkan instance extensions");
         std::abort();
     }
-    std::vector<const char*> extensions(glfwExts, glfwExts + glfwCount);
-    if (m_enableValidation)
+    std::vector<const char*> extensions(glfw_exts, glfw_exts + glfw_count);
+    if (enable_validation_)
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
 
-    VkApplicationInfo appInfo{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    appInfo.pApplicationName = appName;
-    appInfo.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
-    appInfo.apiVersion = VK_API_VERSION_1_3;
+    VkApplicationInfo app_info{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app_info.pApplicationName = appName;
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
+    app_info.apiVersion = VK_API_VERSION_1_3;
 
-    VkInstanceCreateInfo createInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-    createInfo.pApplicationInfo = &appInfo;
-    createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
-    createInfo.ppEnabledExtensionNames = extensions.data();
-    if (m_enableValidation)
+    VkInstanceCreateInfo create_info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    create_info.pApplicationInfo = &app_info;
+    create_info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+    create_info.ppEnabledExtensionNames = extensions.data();
+    if (enable_validation_)
     {
-        createInfo.enabledLayerCount = 1;
-        createInfo.ppEnabledLayerNames = &kValidationLayer;
+        create_info.enabledLayerCount = 1;
+        create_info.ppEnabledLayerNames = &k_validation_layer;
     }
 
-    VkResult result = vkCreateInstance(&createInfo, nullptr, &m_instance);
+    VkResult result = vkCreateInstance(&create_info, nullptr, &instance_);
     if (result != VK_SUCCESS)
     {
         spdlog::critical("vkCreateInstance failed: {}", static_cast<int>(result));
@@ -98,71 +98,71 @@ void Context::createInstance(const char* appName)
     spdlog::info("Vulkan instance created");
 }
 
-void Context::setupDebugMessenger()
+void Context::setup_debug_messenger()
 {
-    if (!m_enableValidation)
+    if (!enable_validation_)
         return;
-    auto createFn = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
-        vkGetInstanceProcAddr(m_instance, "vkCreateDebugUtilsMessengerEXT"));
-    if (!createFn)
+    auto create_fn = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+        vkGetInstanceProcAddr(instance_, "vkCreateDebugUtilsMessengerEXT"));
+    if (!create_fn)
         return;
 
-    VkDebugUtilsMessengerCreateInfoEXT createInfo{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
-    createInfo.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT |
+    VkDebugUtilsMessengerCreateInfoEXT create_info{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+    create_info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT |
         VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
         VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
-    createInfo.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+    create_info.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
         VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
-    createInfo.pfnUserCallback = debugCallback;
-    if (createFn(m_instance, &createInfo, nullptr, &m_debugMessenger) != VK_SUCCESS)
+    create_info.pfnUserCallback = debug_callback;
+    if (create_fn(instance_, &create_info, nullptr, &debug_messenger_) != VK_SUCCESS)
     {
         spdlog::warn("Failed to create debug messenger");
     }
 }
 
-void Context::setSurface(VkSurfaceKHR surface) { m_surface = surface; }
+void Context::set_surface(VkSurfaceKHR surface) { surface_ = surface; }
 
-void Context::initDevice()
+void Context::init_device()
 {
-    pickPhysicalDevice();
-    createDevice();
-    createAllocator();
-    createPipelineCache();
-    m_setObjectName = reinterpret_cast<PFN_vkSetDebugUtilsObjectNameEXT>(
-        vkGetDeviceProcAddr(m_device, "vkSetDebugUtilsObjectNameEXT"));
+    pick_physical_device();
+    create_device();
+    create_allocator();
+    create_pipeline_cache();
+    set_object_name_ = reinterpret_cast<PFN_vkSetDebugUtilsObjectNameEXT>(
+        vkGetDeviceProcAddr(device_, "vkSetDebugUtilsObjectNameEXT"));
 }
 
-void Context::pickPhysicalDevice()
+void Context::pick_physical_device()
 {
     uint32_t count = 0;
-    vkEnumeratePhysicalDevices(m_instance, &count, nullptr);
+    vkEnumeratePhysicalDevices(instance_, &count, nullptr);
     if (count == 0)
     {
         spdlog::critical("No Vulkan physical devices found");
         std::abort();
     }
     std::vector<VkPhysicalDevice> devices(count);
-    vkEnumeratePhysicalDevices(m_instance, &count, devices.data());
+    vkEnumeratePhysicalDevices(instance_, &count, devices.data());
 
-    int bestScore = -1;
+    int best_score = -1;
     for (VkPhysicalDevice device : devices)
     {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(device, &props);
 
         // queue family supporting graphics AND present
-        uint32_t familyCount = 0;
-        vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, nullptr);
-        std::vector<VkQueueFamilyProperties> families(familyCount);
-        vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, families.data());
+        uint32_t family_count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(device, &family_count, nullptr);
+        std::vector<VkQueueFamilyProperties> families(family_count);
+        vkGetPhysicalDeviceQueueFamilyProperties(device, &family_count, families.data());
 
         bool usable = false;
-        for (uint32_t i = 0; i < familyCount; ++i)
+        for (uint32_t i = 0; i < family_count; ++i)
         {
             if (!(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
                 continue;
             VkBool32 present = VK_FALSE;
-            vkGetPhysicalDeviceSurfaceSupportKHR(device, i, m_surface, &present);
+            vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface_, &present);
             if (present)
             {
                 usable = true;
@@ -191,40 +191,40 @@ void Context::pickPhysicalDevice()
             score += 1000;
         else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
             score += 500;
-        if (score > bestScore)
+        if (score > best_score)
         {
-            bestScore = score;
-            m_physicalDevice = device;
+            best_score = score;
+            physical_device_ = device;
         }
         spdlog::info("Physical device: {} (type {}, score {})", props.deviceName, static_cast<int>(props.deviceType),
                      score);
     }
 
-    if (bestScore < 0)
+    if (best_score < 0)
     {
         spdlog::critical("No suitable Vulkan device (needs graphics+present queue and Vulkan 1.3)");
         std::abort();
     }
 }
 
-void Context::createDevice()
+void Context::create_device()
 {
     // pick queue family with graphics + present
-    uint32_t familyCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &familyCount, nullptr);
-    std::vector<VkQueueFamilyProperties> families(familyCount);
-    vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &familyCount, families.data());
+    uint32_t family_count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(physical_device_, &family_count, nullptr);
+    std::vector<VkQueueFamilyProperties> families(family_count);
+    vkGetPhysicalDeviceQueueFamilyProperties(physical_device_, &family_count, families.data());
 
     bool found = false;
-    for (uint32_t i = 0; i < familyCount; ++i)
+    for (uint32_t i = 0; i < family_count; ++i)
     {
         if (!(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
             continue;
         VkBool32 present = VK_FALSE;
-        vkGetPhysicalDeviceSurfaceSupportKHR(m_physicalDevice, i, m_surface, &present);
+        vkGetPhysicalDeviceSurfaceSupportKHR(physical_device_, i, surface_, &present);
         if (present)
         {
-            m_queueFamily = i;
+            queue_family_ = i;
             found = true;
             break;
         }
@@ -236,10 +236,10 @@ void Context::createDevice()
     }
 
     float priority = 1.0f;
-    VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-    queueInfo.queueFamilyIndex = m_queueFamily;
-    queueInfo.queueCount = 1;
-    queueInfo.pQueuePriorities = &priority;
+    VkDeviceQueueCreateInfo queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    queue_info.queueFamilyIndex = queue_family_;
+    queue_info.queueCount = 1;
+    queue_info.pQueuePriorities = &priority;
 
     VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     v12.drawIndirectCount = VK_TRUE;
@@ -256,33 +256,33 @@ void Context::createDevice()
     features2.pNext = &v13;
     features2.features.samplerAnisotropy = VK_TRUE;
 
-    const char* deviceExtension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
-    VkDeviceCreateInfo createInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-    createInfo.pNext = &features2;
-    createInfo.queueCreateInfoCount = 1;
-    createInfo.pQueueCreateInfos = &queueInfo;
-    createInfo.enabledExtensionCount = 1;
-    createInfo.ppEnabledExtensionNames = &deviceExtension;
+    const char* device_extension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    VkDeviceCreateInfo create_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    create_info.pNext = &features2;
+    create_info.queueCreateInfoCount = 1;
+    create_info.pQueueCreateInfos = &queue_info;
+    create_info.enabledExtensionCount = 1;
+    create_info.ppEnabledExtensionNames = &device_extension;
 
-    VkResult result = vkCreateDevice(m_physicalDevice, &createInfo, nullptr, &m_device);
+    VkResult result = vkCreateDevice(physical_device_, &create_info, nullptr, &device_);
     if (result != VK_SUCCESS)
     {
         spdlog::critical("vkCreateDevice failed: {}", static_cast<int>(result));
         std::abort();
     }
-    vkGetDeviceQueue(m_device, m_queueFamily, 0, &m_graphicsQueue);
-    spdlog::info("Logical device created (queue family {})", m_queueFamily);
+    vkGetDeviceQueue(device_, queue_family_, 0, &graphics_queue_);
+    spdlog::info("Logical device created (queue family {})", queue_family_);
 }
 
-void Context::createAllocator()
+void Context::create_allocator()
 {
-    VmaAllocatorCreateInfo createInfo{};
-    createInfo.vulkanApiVersion = VK_API_VERSION_1_3;
-    createInfo.instance = m_instance;
-    createInfo.physicalDevice = m_physicalDevice;
-    createInfo.device = m_device;
+    VmaAllocatorCreateInfo create_info{};
+    create_info.vulkanApiVersion = VK_API_VERSION_1_3;
+    create_info.instance = instance_;
+    create_info.physicalDevice = physical_device_;
+    create_info.device = device_;
     // VMA_STATIC_VULKAN_FUNCTIONS=1: functions come from the linked loader.
-    VkResult result = vmaCreateAllocator(&createInfo, &m_allocator);
+    VkResult result = vmaCreateAllocator(&create_info, &allocator_);
     if (result != VK_SUCCESS)
     {
         spdlog::critical("vkCreateAllocator failed: {}", static_cast<int>(result));
@@ -290,36 +290,36 @@ void Context::createAllocator()
     }
 }
 
-void Context::createPipelineCache()
+void Context::create_pipeline_cache()
 {
-    m_pipelineCache = VK_NULL_HANDLE;
+    pipeline_cache_ = VK_NULL_HANDLE;
     std::ifstream file("vkengine_pipelines.cache", std::ios::binary);
     if (file)
     {
         std::vector<char> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-        VkPipelineCacheCreateInfo createInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-        createInfo.initialDataSize = data.size();
-        createInfo.pInitialData = data.empty() ? nullptr : data.data();
-        if (vkCreatePipelineCache(m_device, &createInfo, nullptr, &m_pipelineCache) == VK_SUCCESS)
+        VkPipelineCacheCreateInfo create_info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        create_info.initialDataSize = data.size();
+        create_info.pInitialData = data.empty() ? nullptr : data.data();
+        if (vkCreatePipelineCache(device_, &create_info, nullptr, &pipeline_cache_) == VK_SUCCESS)
         {
             spdlog::info("Loaded pipeline cache ({} bytes)", data.size());
             return;
         }
     }
-    VkPipelineCacheCreateInfo createInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    vkCreatePipelineCache(m_device, &createInfo, nullptr, &m_pipelineCache);
+    VkPipelineCacheCreateInfo create_info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    vkCreatePipelineCache(device(), &create_info, nullptr, &pipeline_cache_);
 }
 
-void Context::savePipelineCache()
+void Context::save_pipeline_cache()
 {
-    if (!m_pipelineCache)
+    if (!pipeline_cache())
         return;
     size_t size = 0;
-    vkGetPipelineCacheData(m_device, m_pipelineCache, &size, nullptr);
+    vkGetPipelineCacheData(device(), pipeline_cache(), &size, nullptr);
     std::vector<char> data(size);
     if (size > 0)
     {
-        vkGetPipelineCacheData(m_device, m_pipelineCache, &size, data.data());
+        vkGetPipelineCacheData(device(), pipeline_cache(), &size, data.data());
     }
     std::ofstream file("vkengine_pipelines.cache", std::ios::binary);
     file.write(data.data(), data.size());
@@ -328,89 +328,89 @@ void Context::savePipelineCache()
 
 void Context::destroy()
 {
-    if (m_allocator)
+    if (allocator_)
     {
-        vmaDestroyAllocator(m_allocator);
-        m_allocator = VK_NULL_HANDLE;
+        vmaDestroyAllocator(allocator_);
+        allocator_ = VK_NULL_HANDLE;
     }
-    if (m_pipelineCache)
+    if (pipeline_cache_)
     {
-        savePipelineCache();
-        vkDestroyPipelineCache(m_device, m_pipelineCache, nullptr);
-        m_pipelineCache = VK_NULL_HANDLE;
+        save_pipeline_cache();
+        vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
+        pipeline_cache_ = VK_NULL_HANDLE;
     }
-    if (m_device)
+    if (device_)
     {
-        vkDestroyDevice(m_device, nullptr);
-        m_device = VK_NULL_HANDLE;
+        vkDestroyDevice(device_, nullptr);
+        device_ = VK_NULL_HANDLE;
     }
-    if (m_surface && m_instance)
+    if (surface_ && instance_)
     {
-        vkDestroySurfaceKHR(m_instance, m_surface, nullptr);
-        m_surface = VK_NULL_HANDLE;
+        vkDestroySurfaceKHR(instance_, surface_, nullptr);
+        surface_ = VK_NULL_HANDLE;
     }
-    if (m_debugMessenger && m_instance)
+    if (debug_messenger_ && instance_)
     {
-        auto destroyFn = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
-            vkGetInstanceProcAddr(m_instance, "vkDestroyDebugUtilsMessengerEXT"));
-        if (destroyFn)
-            destroyFn(m_instance, m_debugMessenger, nullptr);
-        m_debugMessenger = VK_NULL_HANDLE;
+        auto destroy_fn = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+            vkGetInstanceProcAddr(instance_, "vkDestroyDebugUtilsMessengerEXT"));
+        if (destroy_fn)
+            destroy_fn(instance_, debug_messenger_, nullptr);
+        debug_messenger_ = VK_NULL_HANDLE;
     }
-    if (m_instance)
+    if (instance_)
     {
-        vkDestroyInstance(m_instance, nullptr);
-        m_instance = VK_NULL_HANDLE;
+        vkDestroyInstance(instance_, nullptr);
+        instance_ = VK_NULL_HANDLE;
     }
 }
 
-void Context::immediateSubmit(const std::function<void(VkCommandBuffer)>& fn)
+void Context::immediate_submit(const std::function<void(VkCommandBuffer)>& fn)
 {
-    VkCommandPoolCreateInfo poolCI = cmdPoolCI(m_queueFamily, VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
+    VkCommandPoolCreateInfo pool_ci = cmd_pool_ci(queue_family(), VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
     VkCommandPool pool = VK_NULL_HANDLE;
-    vkCreateCommandPool(m_device, &poolCI, nullptr, &pool);
+    vkCreateCommandPool(device(), &pool_ci, nullptr, &pool);
 
-    VkCommandBufferAllocateInfo allocInfo = cmdBufferACI(pool);
+    VkCommandBufferAllocateInfo alloc_info = cmd_buffer_aci(pool);
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    vkAllocateCommandBuffers(m_device, &allocInfo, &cmd);
+    vkAllocateCommandBuffers(device(), &alloc_info, &cmd);
 
-    VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &beginInfo);
+    VkCommandBufferBeginInfo begin_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &begin_info);
     fn(cmd);
     vkEndCommandBuffer(cmd);
 
-    VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VkFence fence = VK_NULL_HANDLE;
-    vkCreateFence(m_device, &fenceInfo, nullptr, &fence);
+    vkCreateFence(device(), &fence_info, nullptr, &fence);
 
-    VkSubmitInfo submitInfo{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &cmd;
-    vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, fence);
-    vkWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX);
+    VkSubmitInfo submit_info{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit_info.commandBufferCount = 1;
+    submit_info.pCommandBuffers = &cmd;
+    vkQueueSubmit(graphics_queue(), 1, &submit_info, fence);
+    vkWaitForFences(device(), 1, &fence, VK_TRUE, UINT64_MAX);
 
-    vkDestroyFence(m_device, fence, nullptr);
-    vkDestroyCommandPool(m_device, pool, nullptr);
+    vkDestroyFence(device(), fence, nullptr);
+    vkDestroyCommandPool(device(), pool, nullptr);
 }
 
-void Context::setObjectName(uint64_t handle, VkObjectType type, const char* name)
+void Context::set_object_name(uint64_t handle, VkObjectType type, const char* name)
 {
-    if (!m_enableValidation || !m_setObjectName)
+    if (!enable_validation() || !set_object_name_)
         return;
     VkDebugUtilsObjectNameInfoEXT info{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};
     info.objectType = type;
     info.objectHandle = handle;
     info.pObjectName = name;
-    m_setObjectName(m_device, &info);
+    set_object_name_(device(), &info);
 }
 
-VkSurfaceFormatKHR Context::chooseSurfaceFormat() const
+VkSurfaceFormatKHR Context::choose_surface_format() const
 {
     uint32_t count = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(m_physicalDevice, m_surface, &count, nullptr);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, surface_, &count, nullptr);
     std::vector<VkSurfaceFormatKHR> formats(count);
-    vkGetPhysicalDeviceSurfaceFormatsKHR(m_physicalDevice, m_surface, &count, formats.data());
+    vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, surface_, &count, formats.data());
     if (formats.empty())
     {
         return {VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
@@ -425,12 +425,12 @@ VkSurfaceFormatKHR Context::chooseSurfaceFormat() const
     return formats[0];
 }
 
-VkPresentModeKHR Context::choosePresentMode() const
+VkPresentModeKHR Context::choose_present_mode() const
 {
     uint32_t count = 0;
-    vkGetPhysicalDeviceSurfacePresentModesKHR(m_physicalDevice, m_surface, &count, nullptr);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device_, surface_, &count, nullptr);
     std::vector<VkPresentModeKHR> modes(count);
-    vkGetPhysicalDeviceSurfacePresentModesKHR(m_physicalDevice, m_surface, &count, modes.data());
+    vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device_, surface_, &count, modes.data());
     for (VkPresentModeKHR mode : modes)
     {
         if (mode == VK_PRESENT_MODE_MAILBOX_KHR)
@@ -439,10 +439,10 @@ VkPresentModeKHR Context::choosePresentMode() const
     return VK_PRESENT_MODE_FIFO_KHR;
 }
 
-VkExtent2D Context::chooseExtent(uint32_t width, uint32_t height) const
+VkExtent2D Context::choose_extent(uint32_t width, uint32_t height) const
 {
     VkSurfaceCapabilitiesKHR caps{};
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_physicalDevice, m_surface, &caps);
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device_, surface_, &caps);
     if (caps.currentExtent.width != UINT32_MAX)
         return caps.currentExtent;
     VkExtent2D extent{width, height};

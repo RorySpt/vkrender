@@ -12,8 +12,8 @@ namespace vkengine
 // between (the device needs present support from the surface):
 //   ctx.create(appName, enableValidation);
 //   surface = create via GLFW
-//   ctx.setSurface(surface);
-//   ctx.initDevice();
+//   ctx.set_surface(surface);
+//   ctx.init_device();
 class Context
 {
 public:
@@ -25,48 +25,48 @@ public:
 
     void create(const char* appName, bool enableValidation);
     void destroy();
-    void setSurface(VkSurfaceKHR surface);
-    void initDevice();
+    void set_surface(VkSurfaceKHR surface);
+    void init_device();
 
     // Runs fn on a one-shot command buffer and waits for completion.
-    void immediateSubmit(const std::function<void(VkCommandBuffer)>& fn);
+    void immediate_submit(const std::function<void(VkCommandBuffer)>& fn);
 
-    void setObjectName(uint64_t handle, VkObjectType type, const char* name);
+    void set_object_name(uint64_t handle, VkObjectType type, const char* name);
 
-    VkInstance instance() const { return m_instance; }
-    VkPhysicalDevice physicalDevice() const { return m_physicalDevice; }
-    VkDevice device() const { return m_device; }
-    VkQueue graphicsQueue() const { return m_graphicsQueue; }
-    uint32_t queueFamily() const { return m_queueFamily; }
-    VkSurfaceKHR surface() const { return m_surface; }
-    bool enableValidation() const { return m_enableValidation; }
-    VmaAllocator allocator() const { return m_allocator; }
-    VkPipelineCache pipelineCache() const { return m_pipelineCache; }
+    VkInstance instance() const { return instance_; }
+    VkPhysicalDevice physical_device() const { return physical_device_; }
+    VkDevice device() const { return device_; }
+    VkQueue graphics_queue() const { return graphics_queue_; }
+    uint32_t queue_family() const { return queue_family_; }
+    VkSurfaceKHR surface() const { return surface_; }
+    bool enable_validation() const { return enable_validation_; }
+    VmaAllocator allocator() const { return allocator_; }
+    VkPipelineCache pipeline_cache() const { return pipeline_cache_; }
 
-    VkSurfaceFormatKHR chooseSurfaceFormat() const;
-    VkPresentModeKHR choosePresentMode() const;
-    VkExtent2D chooseExtent(uint32_t width, uint32_t height) const;
+    VkSurfaceFormatKHR choose_surface_format() const;
+    VkPresentModeKHR choose_present_mode() const;
+    VkExtent2D choose_extent(uint32_t width, uint32_t height) const;
 
 private:
-    void createInstance(const char* appName);
-    void pickPhysicalDevice();
-    void createDevice();
-    void createAllocator();
-    void createPipelineCache();
-    void savePipelineCache();
-    void setupDebugMessenger();
+    void create_instance(const char* appName);
+    void pick_physical_device();
+    void create_device();
+    void create_allocator();
+    void create_pipeline_cache();
+    void save_pipeline_cache();
+    void setup_debug_messenger();
 
-    VkInstance m_instance = VK_NULL_HANDLE;
-    VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
-    VkDevice m_device = VK_NULL_HANDLE;
-    VkQueue m_graphicsQueue = VK_NULL_HANDLE;
-    uint32_t m_queueFamily = 0;
-    VkSurfaceKHR m_surface = VK_NULL_HANDLE;
-    VmaAllocator m_allocator = VK_NULL_HANDLE;
-    VkPipelineCache m_pipelineCache = VK_NULL_HANDLE;
-    VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;
-    PFN_vkSetDebugUtilsObjectNameEXT m_setObjectName = nullptr;
-    bool m_enableValidation = false;
+    VkInstance instance_ = VK_NULL_HANDLE;
+    VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
+    VkDevice device_ = VK_NULL_HANDLE;
+    VkQueue graphics_queue_ = VK_NULL_HANDLE;
+    uint32_t queue_family_ = 0;
+    VkSurfaceKHR surface_ = VK_NULL_HANDLE;
+    VmaAllocator allocator_ = VK_NULL_HANDLE;
+    VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT debug_messenger_ = VK_NULL_HANDLE;
+    PFN_vkSetDebugUtilsObjectNameEXT set_object_name_ = nullptr;
+    bool enable_validation_ = false;
 };
 
 } // namespace vkengine

@@ -18,16 +18,16 @@ namespace vkengine
 
 void CullPass::create(Context& ctx, RenderState& state)
 {
-    auto cs = compileGlsl(loadShaderFile("cull.comp.glsl"), VK_SHADER_STAGE_COMPUTE_BIT, "cull.comp.glsl");
+    auto cs = compile_glsl(load_shader_file("cull.comp.glsl"), VK_SHADER_STAGE_COMPUTE_BIT, "cull.comp.glsl");
     if (cs.empty())
     {
         spdlog::critical("Failed to compile cull shader");
         std::abort();
     }
-    m_pipeline = Pipeline::createCompute(ctx, cs, {state.sceneUboLayout, state.sceneObjectLayout});
+    pipeline_ = Pipeline::create_compute(ctx, cs, {state.scene_ubo_layout, state.scene_object_layout});
 }
 
-void CullPass::destroy(Context& ctx) { m_pipeline.destroy(ctx.device()); }
+void CullPass::destroy(Context& ctx) { pipeline_.destroy(ctx.device()); }
 
 void CullPass::declare(ResourceBuilder&, RenderState&) {}
 
@@ -35,24 +35,24 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
 {
     Frame& frame = *state.frame;
     // Reset the draw count before the culling pass accumulates into it.
-    vkCmdFillBuffer(ctx.cmd(), frame.drawCountBuffer, 0, sizeof(uint32_t), 0);
-    VkBufferMemoryBarrier2 resetBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-    resetBarrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    resetBarrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    resetBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-    resetBarrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-    resetBarrier.buffer = frame.drawCountBuffer;
-    resetBarrier.offset = 0;
-    resetBarrier.size = VK_WHOLE_SIZE;
-    VkDependencyInfo resetDep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    resetDep.bufferMemoryBarrierCount = 1;
-    resetDep.pBufferMemoryBarriers = &resetBarrier;
-    vkCmdPipelineBarrier2(ctx.cmd(), &resetDep);
+    vkCmdFillBuffer(ctx.cmd(), frame.draw_count_buffer, 0, sizeof(uint32_t), 0);
+    VkBufferMemoryBarrier2 reset_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    reset_barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    reset_barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    reset_barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    reset_barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    reset_barrier.buffer = frame.draw_count_buffer;
+    reset_barrier.offset = 0;
+    reset_barrier.size = VK_WHOLE_SIZE;
+    VkDependencyInfo reset_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    reset_dep.bufferMemoryBarrierCount = 1;
+    reset_dep.pBufferMemoryBarriers = &reset_barrier;
+    vkCmdPipelineBarrier2(ctx.cmd(), &reset_dep);
 
-    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline.pipeline());
-    VkDescriptorSet sets[2] = {frame.uboSet, frame.objectSet};
-    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline.layout(), 0, 2, sets, 0, nullptr);
-    vkCmdDispatch(ctx.cmd(), (state.objectCount + kWorkgroup - 1) / kWorkgroup, 1, 1);
+    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.pipeline());
+    VkDescriptorSet sets[2] = {frame.ubo_set, frame.object_set};
+    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.layout(), 0, 2, sets, 0, nullptr);
+    vkCmdDispatch(ctx.cmd(), (state.object_count + kWorkgroup - 1) / kWorkgroup, 1, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -61,30 +61,30 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
 
 void ShadowPass::create(Context& ctx, RenderState& state)
 {
-    auto vs = compileGlsl(loadShaderFile("shadow.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "shadow.vert.glsl");
-    auto fs = compileGlsl(loadShaderFile("shadow.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT, "shadow.frag.glsl");
+    auto vs = compile_glsl(load_shader_file("shadow.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "shadow.vert.glsl");
+    auto fs = compile_glsl(load_shader_file("shadow.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT, "shadow.frag.glsl");
     if (vs.empty() || fs.empty())
     {
         spdlog::critical("Failed to compile shadow shaders");
         std::abort();
     }
-    VkPushConstantRange pushConstant{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4)};
-    VertexLayout vertexLayout;
-    vertexLayout.bindings = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX}};
-    vertexLayout.attributes = {{0, 0, VK_FORMAT_R16G16B16_SFLOAT, offsetof(Vertex, pos)}};
-    m_pipeline = Pipeline::create(ctx, vs, fs, vertexLayout, {state.sceneObjectLayout}, &pushConstant, 1, {},
-                                  state.depthFormat, VK_SAMPLE_COUNT_1_BIT, 1.0f, 1.0f);
+    VkPushConstantRange push_constant{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4)};
+    VertexLayout vertex_layout;
+    vertex_layout.bindings = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX}};
+    vertex_layout.attributes = {{0, 0, VK_FORMAT_R16G16B16_SFLOAT, offsetof(Vertex, pos)}};
+    pipeline_ = Pipeline::create(ctx, vs, fs, vertex_layout, {state.scene_object_layout}, &push_constant, 1, {},
+                                   state.depth_format, VK_SAMPLE_COUNT_1_BIT, 1.0f, 1.0f);
 }
 
-void ShadowPass::destroy(Context& ctx) { m_pipeline.destroy(ctx.device()); }
+void ShadowPass::destroy(Context& ctx) { pipeline_.destroy(ctx.device()); }
 
 void ShadowPass::declare(ResourceBuilder& b, RenderState& state)
 {
     ImageDesc desc{
-        state.depthFormat, {kSize, kSize}, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
-    m_shadowHandle = b.addExternalImage("shadowMap", state.shadowImage, state.shadowView, desc,
-                                        VK_IMAGE_LAYOUT_UNDEFINED, ResourceUsage::DepthWrite);
-    state.shadowHandle = m_shadowHandle;
+        state.depth_format, {kSize, kSize}, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
+    shadow_handle_ = b.add_external_image("shadowMap", state.shadow_image, state.shadow_view, desc,
+                                          VK_IMAGE_LAYOUT_UNDEFINED, ResourceUsage::DepthWrite);
+    state.shadow_handle = shadow_handle_;
 }
 
 void ShadowPass::record(RecordContext& ctx, RenderState& state)
@@ -102,32 +102,31 @@ void ShadowPass::record(RecordContext& ctx, RenderState& state)
         b.offset = 0;
         b.size = VK_WHOLE_SIZE;
     }
-    barriers[0].buffer = frame.indirectBuffer;
-    barriers[1].buffer = frame.drawCountBuffer;
+    barriers[0].buffer = frame.indirect_buffer;
+    barriers[1].buffer = frame.draw_count_buffer;
     VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     dep.bufferMemoryBarrierCount = 2;
     dep.pBufferMemoryBarriers = barriers;
     vkCmdPipelineBarrier2(ctx.cmd(), &dep);
 
-    VkClearValue clearDepth;
-    clearDepth.depthStencil = {1.0f, 0u};
-    VkRenderingAttachmentInfo depthAtt =
-        renderingAttachment(ctx.imageView(m_shadowHandle), ctx.layout(m_shadowHandle), VK_ATTACHMENT_LOAD_OP_CLEAR,
-                            VK_ATTACHMENT_STORE_OP_STORE, clearDepth);
-    VkRenderingInfo renderingInfo = renderingCI(ctx.extent(m_shadowHandle), nullptr, 0, &depthAtt);
-    vkCmdBeginRendering(ctx.cmd(), &renderingInfo);
-    setViewportAndScissor(ctx.cmd(), ctx.extent(m_shadowHandle));
+    VkClearValue clear_depth;
+    clear_depth.depthStencil = {1.0f, 0u};
+    VkRenderingAttachmentInfo depth_att =
+        rendering_attachment(ctx.image_view(shadow_handle_), ctx.layout(shadow_handle_), VK_ATTACHMENT_LOAD_OP_CLEAR,
+                            VK_ATTACHMENT_STORE_OP_STORE, clear_depth);
+    VkRenderingInfo rendering_info = rendering_ci(ctx.extent(shadow_handle()), nullptr, 0, &depth_att);
+    vkCmdBeginRendering(ctx.cmd(), &rendering_info);
+    set_viewport_and_scissor(ctx.cmd(), ctx.extent(shadow_handle()));
 
-    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline.pipeline());
-    vkCmdPushConstants(ctx.cmd(), m_pipeline.layout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4),
-                       &state.lightVP);
-    VkDescriptorSet shadowSet = frame.objectSet;
-    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline.layout(), 0, 1, &shadowSet, 0,
+    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.pipeline());
+    vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4), &state.light_vp);
+    VkDescriptorSet shadow_set = frame.object_set;
+    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.layout(), 0, 1, &shadow_set, 0,
                             nullptr);
     VkDeviceSize zero = 0;
-    vkCmdBindVertexBuffers(ctx.cmd(), 0, 1, &state.geometryVertexBuffer, &zero);
-    vkCmdBindIndexBuffer(ctx.cmd(), state.geometryIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
-    vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.indirectBuffer, 0, frame.drawCountBuffer, 0, state.objectCount,
+    vkCmdBindVertexBuffers(ctx.cmd(), 0, 1, &state.geometry_vertex_buffer, &zero);
+    vkCmdBindIndexBuffer(ctx.cmd(), state.geometry_index_buffer, 0, VK_INDEX_TYPE_UINT32);
+    vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.indirect_buffer, 0, frame.draw_count_buffer, 0, state.object_count,
                                   sizeof(VkDrawIndexedIndirectCommand));
     vkCmdEndRendering(ctx.cmd());
 }
@@ -138,38 +137,38 @@ void ShadowPass::record(RecordContext& ctx, RenderState& state)
 
 void ScenePass::create(Context& ctx, RenderState& state)
 {
-    auto vs = compileGlsl(loadShaderFile("scene.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "scene.vert.glsl");
-    auto fs = compileGlsl(loadShaderFile("scene.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT, "scene.frag.glsl");
+    auto vs = compile_glsl(load_shader_file("scene.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "scene.vert.glsl");
+    auto fs = compile_glsl(load_shader_file("scene.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT, "scene.frag.glsl");
     if (vs.empty() || fs.empty())
     {
         spdlog::critical("Failed to compile scene shaders");
         std::abort();
     }
-    VertexLayout vertexLayout;
-    vertexLayout.bindings = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX}};
-    vertexLayout.attributes = {
+    VertexLayout vertex_layout;
+    vertex_layout.bindings = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX}};
+    vertex_layout.attributes = {
         {0, 0, VK_FORMAT_R16G16B16_SFLOAT, offsetof(Vertex, pos)},
         {1, 0, VK_FORMAT_R16G16_SFLOAT, offsetof(Vertex, oct)},
         {2, 0, VK_FORMAT_R16G16_SFLOAT, offsetof(Vertex, uv)},
     };
-    std::vector<VkDescriptorSetLayout> setLayouts = {state.sceneSetLayout, state.sceneUboLayout,
-                                                     state.sceneObjectLayout, state.lightsLayout};
-    m_pipeline = Pipeline::create(ctx, vs, fs, vertexLayout, setLayouts, nullptr, 0,
-                                  std::vector<VkFormat>{state.colorFormat, state.velocityFormat}, state.depthFormat,
-                                  state.samples);
+    std::vector<VkDescriptorSetLayout> set_layouts = {state.scene_set_layout, state.scene_ubo_layout,
+                                                      state.scene_object_layout, state.lights_layout};
+    pipeline_ = Pipeline::create(ctx, vs, fs, vertex_layout, set_layouts, nullptr, 0,
+                                 std::vector<VkFormat>{state.color_format, state.velocity_format}, state.depth_format,
+                                 state.samples);
 
     // Sky background: fullscreen triangle sampling the environment cubemap.
-    auto skyVs = compileGlsl(loadShaderFile("sky.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "sky.vert.glsl");
-    auto skyFs = compileGlsl(loadShaderFile("sky.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT, "sky.frag.glsl");
-    if (skyVs.empty() || skyFs.empty())
+    auto sky_vs = compile_glsl(load_shader_file("sky.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "sky.vert.glsl");
+    auto sky_fs = compile_glsl(load_shader_file("sky.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT, "sky.frag.glsl");
+    if (sky_vs.empty() || sky_fs.empty())
     {
         spdlog::critical("Failed to compile sky shaders");
         std::abort();
     }
-    VertexLayout emptyLayout;
-    VkPushConstantRange skyPushConstant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SkyPC)};
-    m_skyPipeline = Pipeline::create(ctx, skyVs, skyFs, emptyLayout, {state.sceneSetLayout}, &skyPushConstant, 1,
-                                     std::vector<VkFormat>{state.colorFormat, state.velocityFormat}, state.depthFormat,
+    VertexLayout empty_layout;
+    VkPushConstantRange sky_push_constant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SkyPC)};
+    sky_pipeline_ = Pipeline::create(ctx, sky_vs, sky_fs, empty_layout, {state.scene_set_layout}, &sky_push_constant, 1,
+                                     std::vector<VkFormat>{state.color_format, state.velocity_format}, state.depth_format,
                                      state.samples, 0.0f, 0.0f,
                                      /*depthTest=*/false);
 }
@@ -177,85 +176,86 @@ void ScenePass::create(Context& ctx, RenderState& state)
 void ScenePass::destroy(Context& ctx)
 {
     VkDevice device = ctx.device();
-    m_skyPipeline.destroy(device);
-    m_pipeline.destroy(device);
+    sky_pipeline_.destroy(device);
+    pipeline_.destroy(device);
 }
 
 void ScenePass::declare(ResourceBuilder& b, RenderState& state)
 {
-    m_colorHandle =
-        b.addImage("sceneColor", {state.colorFormat, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, state.samples},
+    color_handle_ =
+        b.add_image("sceneColor", {state.color_format, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, state.samples},
                    ResourceUsage::ColorWrite);
-    m_resolveHandle =
-        b.addImage("sceneResolve",
-                   {state.colorFormat, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+    resolve_handle_ =
+        b.add_image("sceneResolve",
+                   {state.color_format, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                     VK_SAMPLE_COUNT_1_BIT},
                    ResourceUsage::ColorWrite);
-    m_velocityColorHandle = b.addImage(
-        "velocityColor", {state.velocityFormat, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, state.samples},
+    velocity_color_handle_ = b.add_image(
+        "velocityColor", {state.velocity_format, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, state.samples},
         ResourceUsage::ColorWrite);
-    m_velocityHandle =
-        b.addImage("velocityResolve",
-                   {state.velocityFormat, state.extent,
+    velocity_handle_ =
+        b.add_image("velocityResolve",
+                   {state.velocity_format, state.extent,
                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT},
                    ResourceUsage::ColorWrite);
-    m_depthHandle = b.addImage(
-        "sceneDepth", {state.depthFormat, state.extent, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, state.samples},
+    depth_handle_ = b.add_image(
+        "sceneDepth", {state.depth_format, state.extent, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, state.samples},
         ResourceUsage::DepthWrite);
-    b.readImage(state.shadowHandle, ResourceUsage::DepthRead);
-    state.sceneResolveHandle = m_resolveHandle;
-    state.sceneVelocityHandle = m_velocityHandle;
+    b.read_image(state.shadow_handle, ResourceUsage::DepthRead);
+    state.scene_resolve_handle = resolve_handle_;
+    state.scene_velocity_handle = velocity_handle_;
 }
 
 void ScenePass::record(RecordContext& ctx, RenderState& state)
 {
     Frame& frame = *state.frame;
-    VkClearValue clearColor;
-    clearColor.color = {{0.02f, 0.02f, 0.05f, 1.0f}};
-    VkClearValue clearVelocity;
-    clearVelocity.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
-    VkClearValue clearDepth;
-    clearDepth.depthStencil = {1.0f, 0u};
-    VkRenderingAttachmentInfo colorAtt =
-        renderingAttachment(ctx.imageView(m_colorHandle), ctx.layout(m_colorHandle), VK_ATTACHMENT_LOAD_OP_CLEAR,
-                            VK_ATTACHMENT_STORE_OP_DONT_CARE, clearColor);
-    colorAtt.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-    colorAtt.resolveImageView = ctx.imageView(m_resolveHandle);
-    colorAtt.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    VkRenderingAttachmentInfo velocityAtt =
-        renderingAttachment(ctx.imageView(m_velocityColorHandle), ctx.layout(m_velocityColorHandle),
-                            VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_DONT_CARE, clearVelocity);
-    velocityAtt.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-    velocityAtt.resolveImageView = ctx.imageView(m_velocityHandle);
-    velocityAtt.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    VkRenderingAttachmentInfo depthAtt =
-        renderingAttachment(ctx.imageView(m_depthHandle), ctx.layout(m_depthHandle), VK_ATTACHMENT_LOAD_OP_CLEAR,
-                            VK_ATTACHMENT_STORE_OP_DONT_CARE, clearDepth);
-    VkRenderingAttachmentInfo attachments[2] = {colorAtt, velocityAtt};
-    VkRenderingInfo renderingInfo = renderingCI(ctx.extent(m_colorHandle), attachments, 2, &depthAtt);
-    vkCmdBeginRendering(ctx.cmd(), &renderingInfo);
-    setViewportAndScissor(ctx.cmd(), ctx.extent(m_colorHandle));
+    VkClearValue clear_color;
+    clear_color.color = {{0.02f, 0.02f, 0.05f, 1.0f}};
+    VkClearValue clear_velocity;
+    clear_velocity.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
+    VkClearValue clear_depth;
+    clear_depth.depthStencil = {1.0f, 0u};
+    VkRenderingAttachmentInfo color_att =
+        rendering_attachment(ctx.image_view(color_handle_), ctx.layout(color_handle_), VK_ATTACHMENT_LOAD_OP_CLEAR,
+                            VK_ATTACHMENT_STORE_OP_DONT_CARE, clear_color);
+    color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+    color_att.resolveImageView = ctx.image_view(resolve_handle_);
+    color_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkRenderingAttachmentInfo velocity_att =
+        rendering_attachment(ctx.image_view(velocity_color_handle_), ctx.layout(velocity_color_handle_),
+                            VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_DONT_CARE, clear_velocity);
+    velocity_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+    velocity_att.resolveImageView = ctx.image_view(velocity_handle_);
+    velocity_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkRenderingAttachmentInfo depth_att =
+        rendering_attachment(ctx.image_view(depth_handle_), ctx.layout(depth_handle_), VK_ATTACHMENT_LOAD_OP_CLEAR,
+                            VK_ATTACHMENT_STORE_OP_DONT_CARE, clear_depth);
+    VkRenderingAttachmentInfo attachments[2] = {color_att, velocity_att};
+    VkRenderingInfo rendering_info = rendering_ci(ctx.extent(color_handle_), attachments, 2, &depth_att);
+    vkCmdBeginRendering(ctx.cmd(), &rendering_info);
+    set_viewport_and_scissor(ctx.cmd(), ctx.extent(color_handle_));
 
     // Sky background first: fullscreen triangle, no depth test/write.
     float aspect = static_cast<float>(state.extent.width) / static_cast<float>(std::max(1u, state.extent.height));
-    glm::mat4 invViewProj = glm::inverse(state.camera->proj(aspect) * state.camera->view());
-    SkyPC skyPc{invViewProj, glm::vec4(state.camera->eye(), 1.0f),
-                glm::vec4(static_cast<float>(state.extent.width), static_cast<float>(state.extent.height), 0.0f, 0.0f)};
-    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_skyPipeline.pipeline());
-    vkCmdPushConstants(ctx.cmd(), m_skyPipeline.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(skyPc), &skyPc);
-    VkDescriptorSet skySet = state.sceneSet;
-    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_skyPipeline.layout(), 0, 1, &skySet, 0,
+    glm::mat4 inv_view_proj = glm::inverse(state.camera->proj(aspect) * state.camera->view());
+    SkyPC sky_pc{
+        inv_view_proj, glm::vec4(state.camera->eye(), 1.0f),
+        glm::vec4(static_cast<float>(state.extent.width), static_cast<float>(state.extent.height), 0.0f, 0.0f)};
+    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipeline_.pipeline());
+    vkCmdPushConstants(ctx.cmd(), sky_pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(sky_pc), &sky_pc);
+    VkDescriptorSet sky_set = state.scene_set;
+    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipeline_.layout(), 0, 1, &sky_set, 0,
                             nullptr);
     vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
 
-    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline.pipeline());
-    VkDescriptorSet sceneSets[4] = {state.sceneSet, frame.uboSet, frame.objectSet, state.lightsSet};
-    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline.layout(), 0, 4, sceneSets, 0,
+    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.pipeline());
+    VkDescriptorSet scene_sets[4] = {state.scene_set, frame.ubo_set, frame.object_set, state.lights_set};
+    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.layout(), 0, 4, scene_sets, 0,
                             nullptr);
     VkDeviceSize zero = 0;
-    vkCmdBindVertexBuffers(ctx.cmd(), 0, 1, &state.geometryVertexBuffer, &zero);
-    vkCmdBindIndexBuffer(ctx.cmd(), state.geometryIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
-    vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.indirectBuffer, 0, frame.drawCountBuffer, 0, state.objectCount,
+    vkCmdBindVertexBuffers(ctx.cmd(), 0, 1, &state.geometry_vertex_buffer, &zero);
+    vkCmdBindIndexBuffer(ctx.cmd(), state.geometry_index_buffer, 0, VK_INDEX_TYPE_UINT32);
+    vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.indirect_buffer, 0, frame.draw_count_buffer, 0, state.object_count,
                                   sizeof(VkDrawIndexedIndirectCommand));
     vkCmdEndRendering(ctx.cmd());
 }
@@ -267,60 +267,60 @@ void ScenePass::record(RecordContext& ctx, RenderState& state)
 void TaaPass::create(Context& ctx, RenderState& state)
 {
     VkDevice device = ctx.device();
-    m_ctx = &ctx;
+    ctx_ = &ctx;
 
     VkDescriptorSetLayoutBinding bindings[3] = {
-        descSetLayoutBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
-        descSetLayoutBinding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
-        descSetLayoutBinding(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+        desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+        desc_set_layout_binding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+        desc_set_layout_binding(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
     };
-    VkDescriptorSetLayoutCreateInfo layoutCI{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layoutCI.bindingCount = 3;
-    layoutCI.pBindings = bindings;
-    vkCreateDescriptorSetLayout(device, &layoutCI, nullptr, &m_setLayout);
-    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxFramesInFlight * 3};
-    VkDescriptorPoolCreateInfo poolCI{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    poolCI.maxSets = kMaxFramesInFlight;
-    poolCI.poolSizeCount = 1;
-    poolCI.pPoolSizes = &poolSize;
-    vkCreateDescriptorPool(device, &poolCI, nullptr, &m_pool);
-    VkDescriptorSetAllocateInfo allocInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    allocInfo.descriptorPool = m_pool;
-    allocInfo.descriptorSetCount = 1;
-    allocInfo.pSetLayouts = &m_setLayout;
+    VkDescriptorSetLayoutCreateInfo layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    layout_ci.bindingCount = 3;
+    layout_ci.pBindings = bindings;
+    vkCreateDescriptorSetLayout(device, &layout_ci, nullptr, &set_layout_);
+    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxFramesInFlight * 3};
+    VkDescriptorPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pool_ci.maxSets = kMaxFramesInFlight;
+    pool_ci.poolSizeCount = 1;
+    pool_ci.pPoolSizes = &pool_size;
+    vkCreateDescriptorPool(device, &pool_ci, nullptr, &pool_);
+    VkDescriptorSetAllocateInfo alloc_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    alloc_info.descriptorPool = pool_;
+    alloc_info.descriptorSetCount = 1;
+    alloc_info.pSetLayouts = &set_layout_;
     for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
     {
-        vkAllocateDescriptorSets(device, &allocInfo, &m_sets[i]);
+        vkAllocateDescriptorSets(device, &alloc_info, &sets_[i]);
     }
 
-    auto vs = compileGlsl(loadShaderFile("taa.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "taa.vert.glsl");
-    auto fs = compileGlsl(loadShaderFile("taa.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT, "taa.frag.glsl");
+    auto vs = compile_glsl(load_shader_file("taa.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "taa.vert.glsl");
+    auto fs = compile_glsl(load_shader_file("taa.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT, "taa.frag.glsl");
     if (vs.empty() || fs.empty())
     {
         spdlog::critical("Failed to compile taa shaders");
         std::abort();
     }
-    VertexLayout emptyLayout;
-    m_pipeline = Pipeline::create(ctx, vs, fs, emptyLayout, {m_setLayout}, nullptr, 0,
-                                  std::vector<VkFormat>{state.colorFormat, state.colorFormat}, VK_FORMAT_UNDEFINED,
-                                  VK_SAMPLE_COUNT_1_BIT);
+    VertexLayout empty_layout;
+    pipeline_ = Pipeline::create(ctx, vs, fs, empty_layout, {set_layout_}, nullptr, 0,
+                                 std::vector<VkFormat>{state.color_format, state.color_format}, VK_FORMAT_UNDEFINED,
+                                 VK_SAMPLE_COUNT_1_BIT);
 
-    VkSamplerCreateInfo samplerInfo = samplerCI(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 1.0f);
-    vkCreateSampler(device, &samplerInfo, nullptr, &m_sampler);
+    VkSamplerCreateInfo sampler_info = sampler_ci(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 1.0f);
+    vkCreateSampler(device, &sampler_info, nullptr, &sampler_);
 
     // Ping-pong history images, presented in the layouts the first frame expects:
     // history[0] is read first (COLOR_ATTACHMENT), history[1] is written first.
     for (int i = 0; i < 2; ++i)
     {
-        VkImageCreateInfo imageInfo =
-            imageCI(state.colorFormat, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-        VmaAllocationCreateInfo imageAllocInfo{};
-        imageAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-        vmaCreateImage(ctx.allocator(), &imageInfo, &imageAllocInfo, &m_history[i], &m_historyAlloc[i], nullptr);
-        VkImageViewCreateInfo viewInfo = imageViewCI(m_history[i], state.colorFormat, VK_IMAGE_ASPECT_COLOR_BIT);
-        vkCreateImageView(device, &viewInfo, nullptr, &m_historyView[i]);
+        VkImageCreateInfo image_info =
+            image_ci(state.color_format, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        VmaAllocationCreateInfo image_alloc_info{};
+        image_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        vmaCreateImage(ctx.allocator(), &image_info, &image_alloc_info, &history_[i], &history_alloc_[i], nullptr);
+        VkImageViewCreateInfo view_info = image_view_ci(history_[i], state.color_format, VK_IMAGE_ASPECT_COLOR_BIT);
+        vkCreateImageView(device, &view_info, nullptr, &history_view_[i]);
     }
-    ctx.immediateSubmit(
+    ctx.immediate_submit(
         [&](VkCommandBuffer cmd)
         {
             VkImageMemoryBarrier2 barriers[2]{};
@@ -334,16 +334,16 @@ void TaaPass::create(Context& ctx, RenderState& state)
                 b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             }
-            barriers[0].image = m_history[0];
+            barriers[0].image = history_[0];
             barriers[0].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            barriers[1].image = m_history[1];
+            barriers[1].image = history_[1];
             barriers[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
             dep.imageMemoryBarrierCount = 2;
             dep.pImageMemoryBarriers = barriers;
             vkCmdPipelineBarrier2(cmd, &dep);
         });
-    m_historyIndex = 0;
+    history_index_ = 0;
 }
 
 void TaaPass::destroy(Context& ctx)
@@ -351,78 +351,78 @@ void TaaPass::destroy(Context& ctx)
     VkDevice device = ctx.device();
     for (int i = 0; i < 2; ++i)
     {
-        if (m_historyView[i])
-            vkDestroyImageView(device, m_historyView[i], nullptr);
-        if (m_history[i])
+        if (history_view_[i])
+            vkDestroyImageView(device, history_view_[i], nullptr);
+        if (history_[i])
         {
-            vkDestroyImage(device, m_history[i], nullptr);
-            vmaFreeMemory(ctx.allocator(), m_historyAlloc[i]);
+            vkDestroyImage(device, history_[i], nullptr);
+            vmaFreeMemory(ctx.allocator(), history_alloc_[i]);
         }
     }
-    if (m_pool)
-        vkDestroyDescriptorPool(device, m_pool, nullptr);
-    if (m_setLayout)
-        vkDestroyDescriptorSetLayout(device, m_setLayout, nullptr);
-    if (m_sampler)
-        vkDestroySampler(device, m_sampler, nullptr);
-    m_pipeline.destroy(device);
+    if (pool_)
+        vkDestroyDescriptorPool(device, pool_, nullptr);
+    if (set_layout_)
+        vkDestroyDescriptorSetLayout(device, set_layout_, nullptr);
+    if (sampler_)
+        vkDestroySampler(device, sampler_, nullptr);
+    pipeline_.destroy(device);
 }
 
 void TaaPass::declare(ResourceBuilder& b, RenderState& state)
 {
-    b.readImage(state.sceneResolveHandle, ResourceUsage::ShaderRead);
-    b.readImage(state.sceneVelocityHandle, ResourceUsage::ShaderRead);
-    ImageDesc historyDesc{state.colorFormat, state.extent,
-                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
-    m_historyRead =
-        b.addExternalImage("taaHistoryRead", m_history[m_historyIndex], m_historyView[m_historyIndex], historyDesc,
+    b.read_image(state.scene_resolve_handle, ResourceUsage::ShaderRead);
+    b.read_image(state.scene_velocity_handle, ResourceUsage::ShaderRead);
+    ImageDesc history_desc{state.color_format, state.extent,
+                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
+    history_read_ =
+        b.add_external_image("taaHistoryRead", history_[history_index_], history_view_[history_index_], history_desc,
                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, ResourceUsage::ShaderRead);
-    m_historyWrite =
-        b.addExternalImage("taaHistoryWrite", m_history[1 - m_historyIndex], m_historyView[1 - m_historyIndex],
-                           historyDesc, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, ResourceUsage::ColorWrite);
-    m_outputHandle =
-        b.addImage("taaOutput",
-                   {state.colorFormat, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+    history_write_ =
+        b.add_external_image("taaHistoryWrite", history_[1 - history_index_], history_view_[1 - history_index_],
+                           history_desc, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, ResourceUsage::ColorWrite);
+    output_handle_ =
+        b.add_image("taaOutput",
+                   {state.color_format, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                     VK_SAMPLE_COUNT_1_BIT},
                    ResourceUsage::ColorWrite);
-    state.taaOutputHandle = m_outputHandle;
+    state.taa_output_handle = output_handle_;
 }
 
 void TaaPass::record(RecordContext& ctx, RenderState& state)
 {
-    VkDescriptorImageInfo currentInfo{m_sampler, ctx.imageView(state.sceneResolveHandle),
-                                      ctx.layout(state.sceneResolveHandle)};
-    VkDescriptorImageInfo velocityInfo{m_sampler, ctx.imageView(state.sceneVelocityHandle),
-                                       ctx.layout(state.sceneVelocityHandle)};
-    VkDescriptorImageInfo historyInfo{m_sampler, ctx.imageView(m_historyRead), ctx.layout(m_historyRead)};
-    VkDescriptorImageInfo imageInfos[3] = {currentInfo, velocityInfo, historyInfo};
+    VkDescriptorImageInfo current_info{sampler_, ctx.image_view(state.scene_resolve_handle),
+                                       ctx.layout(state.scene_resolve_handle)};
+    VkDescriptorImageInfo velocity_info{sampler_, ctx.image_view(state.scene_velocity_handle),
+                                        ctx.layout(state.scene_velocity_handle)};
+    VkDescriptorImageInfo history_info{sampler_, ctx.image_view(history_read_), ctx.layout(history_read_)};
+    VkDescriptorImageInfo image_infos[3] = {current_info, velocity_info, history_info};
     VkWriteDescriptorSet writes[3]{};
     for (int i = 0; i < 3; ++i)
     {
         writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        writes[i].dstSet = m_sets[state.frameIndex];
+        writes[i].dstSet = sets_[state.frame_index];
         writes[i].dstBinding = i;
         writes[i].descriptorCount = 1;
         writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[i].pImageInfo = &imageInfos[i];
+        writes[i].pImageInfo = &image_infos[i];
     }
-    vkUpdateDescriptorSets(m_ctx->device(), 3, writes, 0, nullptr);
+    vkUpdateDescriptorSets(ctx_->device(), 3, writes, 0, nullptr);
 
-    VkClearValue clearColor;
-    clearColor.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
-    VkRenderingAttachmentInfo colorAtt =
-        renderingAttachment(ctx.imageView(m_outputHandle), ctx.layout(m_outputHandle), VK_ATTACHMENT_LOAD_OP_CLEAR,
-                            VK_ATTACHMENT_STORE_OP_STORE, clearColor);
-    VkRenderingAttachmentInfo historyAtt =
-        renderingAttachment(ctx.imageView(m_historyWrite), ctx.layout(m_historyWrite), VK_ATTACHMENT_LOAD_OP_CLEAR,
-                            VK_ATTACHMENT_STORE_OP_STORE, clearColor);
-    VkRenderingAttachmentInfo attachments[2] = {colorAtt, historyAtt};
-    VkRenderingInfo renderingInfo = renderingCI(ctx.extent(m_outputHandle), attachments, 2, nullptr);
-    vkCmdBeginRendering(ctx.cmd(), &renderingInfo);
-    setViewportAndScissor(ctx.cmd(), ctx.extent(m_outputHandle));
-    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline.pipeline());
-    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline.layout(), 0, 1,
-                            &m_sets[state.frameIndex], 0, nullptr);
+    VkClearValue clear_color;
+    clear_color.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+    VkRenderingAttachmentInfo color_att =
+        rendering_attachment(ctx.image_view(output_handle_), ctx.layout(output_handle_), VK_ATTACHMENT_LOAD_OP_CLEAR,
+                            VK_ATTACHMENT_STORE_OP_STORE, clear_color);
+    VkRenderingAttachmentInfo history_att =
+        rendering_attachment(ctx.image_view(history_write_), ctx.layout(history_write_), VK_ATTACHMENT_LOAD_OP_CLEAR,
+                            VK_ATTACHMENT_STORE_OP_STORE, clear_color);
+    VkRenderingAttachmentInfo attachments[2] = {color_att, history_att};
+    VkRenderingInfo rendering_info = rendering_ci(ctx.extent(output_handle_), attachments, 2, nullptr);
+    vkCmdBeginRendering(ctx.cmd(), &rendering_info);
+    set_viewport_and_scissor(ctx.cmd(), ctx.extent(output_handle_));
+    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.pipeline());
+    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.layout(), 0, 1,
+                            &sets_[state.frame_index], 0, nullptr);
     vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
     vkCmdEndRendering(ctx.cmd());
 }
@@ -434,90 +434,91 @@ void TaaPass::record(RecordContext& ctx, RenderState& state)
 void PostPass::create(Context& ctx, RenderState& state)
 {
     VkDevice device = ctx.device();
-    m_ctx = &ctx;
+    ctx_ = &ctx;
 
     VkDescriptorSetLayoutBinding binding =
-        descSetLayoutBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
-    VkDescriptorSetLayoutCreateInfo layoutCI{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layoutCI.bindingCount = 1;
-    layoutCI.pBindings = &binding;
-    vkCreateDescriptorSetLayout(device, &layoutCI, nullptr, &m_setLayout);
-    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxFramesInFlight};
-    VkDescriptorPoolCreateInfo poolCI{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    poolCI.maxSets = kMaxFramesInFlight;
-    poolCI.poolSizeCount = 1;
-    poolCI.pPoolSizes = &poolSize;
-    vkCreateDescriptorPool(device, &poolCI, nullptr, &m_pool);
-    VkDescriptorSetAllocateInfo allocInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    allocInfo.descriptorPool = m_pool;
-    allocInfo.descriptorSetCount = 1;
-    allocInfo.pSetLayouts = &m_setLayout;
+        desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
+    VkDescriptorSetLayoutCreateInfo layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    layout_ci.bindingCount = 1;
+    layout_ci.pBindings = &binding;
+    vkCreateDescriptorSetLayout(device, &layout_ci, nullptr, &set_layout_);
+    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxFramesInFlight};
+    VkDescriptorPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pool_ci.maxSets = kMaxFramesInFlight;
+    pool_ci.poolSizeCount = 1;
+    pool_ci.pPoolSizes = &pool_size;
+    vkCreateDescriptorPool(device, &pool_ci, nullptr, &pool_);
+    VkDescriptorSetAllocateInfo alloc_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    alloc_info.descriptorPool = pool_;
+    alloc_info.descriptorSetCount = 1;
+    alloc_info.pSetLayouts = &set_layout_;
     for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
     {
-        vkAllocateDescriptorSets(device, &allocInfo, &m_sets[i]);
+        vkAllocateDescriptorSets(device, &alloc_info, &sets_[i]);
     }
 
-    auto vs = compileGlsl(loadShaderFile("post.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "post.vert.glsl");
-    auto fs = compileGlsl(loadShaderFile("post.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT, "post.frag.glsl");
+    auto vs = compile_glsl(load_shader_file("post.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "post.vert.glsl");
+    auto fs = compile_glsl(load_shader_file("post.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT, "post.frag.glsl");
     if (vs.empty() || fs.empty())
     {
         spdlog::critical("Failed to compile post shaders");
         std::abort();
     }
-    VertexLayout emptyLayout;
-    VkPushConstantRange pushConstant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::vec4)};
-    m_pipeline = Pipeline::create(ctx, vs, fs, emptyLayout, {m_setLayout}, &pushConstant, 1,
-                                  std::vector<VkFormat>{state.swapFormat}, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT);
+    VertexLayout empty_layout;
+    VkPushConstantRange push_constant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::vec4)};
+    pipeline_ = Pipeline::create(ctx, vs, fs, empty_layout, {set_layout_}, &push_constant, 1,
+                                  std::vector<VkFormat>{state.swap_format}, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT);
 
-    VkSamplerCreateInfo samplerInfo = samplerCI(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 1.0f);
-    vkCreateSampler(device, &samplerInfo, nullptr, &m_sampler);
+    VkSamplerCreateInfo sampler_info = sampler_ci(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 1.0f);
+    vkCreateSampler(device, &sampler_info, nullptr, &sampler_);
 }
 
 void PostPass::destroy(Context& ctx)
 {
     VkDevice device = ctx.device();
-    if (m_pool)
-        vkDestroyDescriptorPool(device, m_pool, nullptr);
-    if (m_setLayout)
-        vkDestroyDescriptorSetLayout(device, m_setLayout, nullptr);
-    if (m_sampler)
-        vkDestroySampler(device, m_sampler, nullptr);
-    m_pipeline.destroy(device);
+    if (pool_)
+        vkDestroyDescriptorPool(device, pool_, nullptr);
+    if (set_layout_)
+        vkDestroyDescriptorSetLayout(device, set_layout_, nullptr);
+    if (sampler_)
+        vkDestroySampler(device, sampler_, nullptr);
+    pipeline_.destroy(device);
 }
 
 void PostPass::declare(ResourceBuilder& b, RenderState& state)
 {
-    b.readImage(state.taaOutputHandle, ResourceUsage::ShaderRead);
-    ImageDesc swapDesc{state.swapFormat, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
-    m_presentHandle = b.addExternalImage("swapchain", m_swapImage, m_swapView, swapDesc, VK_IMAGE_LAYOUT_UNDEFINED,
+    b.read_image(state.taa_output_handle, ResourceUsage::ShaderRead);
+    ImageDesc swap_desc{state.swap_format, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
+    present_handle_ = b.add_external_image("swapchain", swap_image_, swap_view_, swap_desc, VK_IMAGE_LAYOUT_UNDEFINED,
                                          ResourceUsage::ColorWrite);
-    state.presentHandle = m_presentHandle;
+    state.present_handle = present_handle_;
 }
 
 void PostPass::record(RecordContext& ctx, RenderState& state)
 {
-    VkDescriptorImageInfo imageInfo{m_sampler, ctx.imageView(state.taaOutputHandle), ctx.layout(state.taaOutputHandle)};
+    VkDescriptorImageInfo image_info{sampler_, ctx.image_view(state.taa_output_handle),
+                                     ctx.layout(state.taa_output_handle)};
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = m_sets[state.frameIndex];
+    write.dstSet = sets_[state.frame_index];
     write.dstBinding = 0;
     write.descriptorCount = 1;
     write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo = &imageInfo;
-    vkUpdateDescriptorSets(m_ctx->device(), 1, &write, 0, nullptr);
+    write.pImageInfo = &image_info;
+    vkUpdateDescriptorSets(ctx_->device(), 1, &write, 0, nullptr);
 
-    VkClearValue clearColor;
-    clearColor.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
-    VkRenderingAttachmentInfo colorAtt =
-        renderingAttachment(ctx.imageView(m_presentHandle), ctx.layout(m_presentHandle), VK_ATTACHMENT_LOAD_OP_CLEAR,
-                            VK_ATTACHMENT_STORE_OP_STORE, clearColor);
-    VkRenderingInfo renderingInfo = renderingCI(ctx.extent(m_presentHandle), &colorAtt, 1, nullptr);
-    vkCmdBeginRendering(ctx.cmd(), &renderingInfo);
-    setViewportAndScissor(ctx.cmd(), ctx.extent(m_presentHandle));
-    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline.pipeline());
-    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline.layout(), 0, 1,
-                            &m_sets[state.frameIndex], 0, nullptr);
+    VkClearValue clear_color;
+    clear_color.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+    VkRenderingAttachmentInfo color_att =
+        rendering_attachment(ctx.image_view(present_handle_), ctx.layout(present_handle_), VK_ATTACHMENT_LOAD_OP_CLEAR,
+                            VK_ATTACHMENT_STORE_OP_STORE, clear_color);
+    VkRenderingInfo rendering_info = rendering_ci(ctx.extent(present_handle_), &color_att, 1, nullptr);
+    vkCmdBeginRendering(ctx.cmd(), &rendering_info);
+    set_viewport_and_scissor(ctx.cmd(), ctx.extent(present_handle_));
+    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.pipeline());
+    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.layout(), 0, 1,
+                            &sets_[state.frame_index], 0, nullptr);
     glm::vec4 params(state.exposure, 0.0f, 0.0f, 0.0f);
-    vkCmdPushConstants(ctx.cmd(), m_pipeline.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
+    vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
     vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
     vkCmdEndRendering(ctx.cmd());
 }
@@ -530,17 +531,17 @@ void UiPass::create(Context&, RenderState&) {}
 void UiPass::destroy(Context&) {}
 void UiPass::declare(ResourceBuilder& b, RenderState& state)
 {
-    b.writeImage(state.presentHandle, ResourceUsage::ColorWrite);
+    b.write_image(state.present_handle, ResourceUsage::ColorWrite);
 }
 void UiPass::record(RecordContext& ctx, RenderState& state)
 {
-    VkClearValue clearColor;
-    clearColor.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
-    VkRenderingAttachmentInfo colorAtt =
-        renderingAttachment(ctx.imageView(state.presentHandle), ctx.layout(state.presentHandle),
-                            VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, clearColor);
-    VkRenderingInfo renderingInfo = renderingCI(ctx.extent(state.presentHandle), &colorAtt, 1, nullptr);
-    vkCmdBeginRendering(ctx.cmd(), &renderingInfo);
+    VkClearValue clear_color;
+    clear_color.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+    VkRenderingAttachmentInfo color_att =
+        rendering_attachment(ctx.image_view(state.present_handle), ctx.layout(state.present_handle),
+                            VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, clear_color);
+    VkRenderingInfo rendering_info = rendering_ci(ctx.extent(state.present_handle), &color_att, 1, nullptr);
+    vkCmdBeginRendering(ctx.cmd(), &rendering_info);
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), ctx.cmd());
     vkCmdEndRendering(ctx.cmd());
 }

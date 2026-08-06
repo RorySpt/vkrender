@@ -12,7 +12,7 @@
 namespace vkengine
 {
 
-std::vector<uint32_t> compileGlsl(const std::string& source, VkShaderStageFlagBits stage, const char* filename)
+std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagBits stage, const char* filename)
 {
     shaderc::Compiler compiler;
     shaderc::CompileOptions options;
@@ -38,7 +38,7 @@ std::vector<uint32_t> compileGlsl(const std::string& source, VkShaderStageFlagBi
     return {result.cbegin(), result.cend()};
 }
 
-std::string loadShaderFile(const char* filename)
+std::string load_shader_file(const char* filename)
 {
     std::filesystem::path path = VKENGINE_SHADER_DIR;
     path /= filename;
@@ -52,15 +52,15 @@ std::string loadShaderFile(const char* filename)
 }
 
 Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const std::vector<uint32_t>& fs,
-                          const VertexLayout& vertexLayout, const std::vector<VkDescriptorSetLayout>& setLayouts,
+                          const VertexLayout& vertexLayout, const std::vector<VkDescriptorSetLayout>& set_layouts,
                           const VkPushConstantRange* pushConstants, uint32_t pcCount,
-                          const std::vector<VkFormat>& colorFormats, VkFormat depthFormat,
+                          const std::vector<VkFormat>& colorFormats, VkFormat depth_format,
                           VkSampleCountFlagBits samples, float depthBiasConstant, float depthBiasSlope, bool depthTest)
 {
     VkDevice device = ctx.device();
     Pipeline result;
 
-    auto createModule = [&](const std::vector<uint32_t>& spirv)
+    auto create_module = [&](const std::vector<uint32_t>& spirv)
     {
         VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         ci.codeSize = spirv.size() * sizeof(uint32_t);
@@ -70,114 +70,114 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const s
         return module;
     };
 
-    VkShaderModule vsModule = createModule(vs);
-    VkShaderModule fsModule = createModule(fs);
+    VkShaderModule vs_module = create_module(vs);
+    VkShaderModule fs_module = create_module(fs);
 
-    VkPipelineShaderStageCreateInfo stages[2] = {shaderStageCI(VK_SHADER_STAGE_VERTEX_BIT, vsModule),
-                                                 shaderStageCI(VK_SHADER_STAGE_FRAGMENT_BIT, fsModule)};
+    VkPipelineShaderStageCreateInfo stages[2] = {shader_stage_ci(VK_SHADER_STAGE_VERTEX_BIT, vs_module),
+                                                 shader_stage_ci(VK_SHADER_STAGE_FRAGMENT_BIT, fs_module)};
 
-    VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    vertexInput.vertexBindingDescriptionCount = static_cast<uint32_t>(vertexLayout.bindings.size());
-    vertexInput.pVertexBindingDescriptions = vertexLayout.bindings.data();
-    vertexInput.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertexLayout.attributes.size());
-    vertexInput.pVertexAttributeDescriptions = vertexLayout.attributes.data();
+    VkPipelineVertexInputStateCreateInfo vertex_input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vertex_input.vertexBindingDescriptionCount = static_cast<uint32_t>(vertexLayout.bindings.size());
+    vertex_input.pVertexBindingDescriptions = vertexLayout.bindings.data();
+    vertex_input.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertexLayout.attributes.size());
+    vertex_input.pVertexAttributeDescriptions = vertexLayout.attributes.data();
 
-    VkPipelineInputAssemblyStateCreateInfo inputAssembly = inputAssemblyCI();
-    VkPipelineViewportStateCreateInfo viewportState = viewportStateCI();
-    VkPipelineRasterizationStateCreateInfo rasterization = rasterCI(VK_CULL_MODE_NONE);
+    VkPipelineInputAssemblyStateCreateInfo input_assembly = input_assembly_ci();
+    VkPipelineViewportStateCreateInfo viewport_state = viewport_state_ci();
+    VkPipelineRasterizationStateCreateInfo rasterization = raster_ci(VK_CULL_MODE_NONE);
     rasterization.depthBiasEnable = (depthBiasConstant != 0.0f || depthBiasSlope != 0.0f) ? VK_TRUE : VK_FALSE;
     rasterization.depthBiasConstantFactor = depthBiasConstant;
     rasterization.depthBiasSlopeFactor = depthBiasSlope;
-    VkPipelineMultisampleStateCreateInfo multisample = multisampleCI(samples);
-    VkPipelineDepthStencilStateCreateInfo depthStencil =
-        depthStencilCI(depthFormat != VK_FORMAT_UNDEFINED && depthTest);
+    VkPipelineMultisampleStateCreateInfo multisample = multisample_ci(samples);
+    VkPipelineDepthStencilStateCreateInfo depth_stencil =
+        depth_stencil_ci(depth_format != VK_FORMAT_UNDEFINED && depthTest);
     // One blend attachment state per color attachment (all identical, no blend).
-    std::vector<VkPipelineColorBlendAttachmentState> blendAttachments;
+    std::vector<VkPipelineColorBlendAttachmentState> blend_attachments;
     if (!colorFormats.empty())
     {
-        blendAttachments.assign(colorFormats.size(), colorBlendAttachmentCI());
+        blend_attachments.assign(colorFormats.size(), color_blend_attachment_ci());
     }
-    VkPipelineColorBlendStateCreateInfo colorBlend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    colorBlend.attachmentCount = static_cast<uint32_t>(blendAttachments.size());
-    colorBlend.pAttachments = blendAttachments.empty() ? nullptr : blendAttachments.data();
-    VkPipelineDynamicStateCreateInfo dynamicState = dynamicStateCI();
+    VkPipelineColorBlendStateCreateInfo color_blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    color_blend.attachmentCount = static_cast<uint32_t>(blend_attachments.size());
+    color_blend.pAttachments = blend_attachments.empty() ? nullptr : blend_attachments.data();
+    VkPipelineDynamicStateCreateInfo dynamic_state = dynamic_state_ci();
 
-    VkPipelineLayoutCreateInfo layoutCI =
-        pipelineLayoutCI(setLayouts.data(), static_cast<uint32_t>(setLayouts.size()), pushConstants, pcCount);
-    vkCreatePipelineLayout(device, &layoutCI, nullptr, &result.m_layout);
+    VkPipelineLayoutCreateInfo layout_ci =
+        pipeline_layout_ci(set_layouts.data(), static_cast<uint32_t>(set_layouts.size()), pushConstants, pcCount);
+    vkCreatePipelineLayout(device, &layout_ci, nullptr, &result.layout_);
 
-    VkPipelineRenderingCreateInfo renderingInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-    renderingInfo.colorAttachmentCount = static_cast<uint32_t>(colorFormats.size());
-    renderingInfo.pColorAttachmentFormats = colorFormats.data();
-    renderingInfo.depthAttachmentFormat = depthFormat;
-    renderingInfo.stencilAttachmentFormat = VK_FORMAT_UNDEFINED;
+    VkPipelineRenderingCreateInfo rendering_info{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rendering_info.colorAttachmentCount = static_cast<uint32_t>(colorFormats.size());
+    rendering_info.pColorAttachmentFormats = colorFormats.data();
+    rendering_info.depthAttachmentFormat = depth_format;
+    rendering_info.stencilAttachmentFormat = VK_FORMAT_UNDEFINED;
 
-    VkGraphicsPipelineCreateInfo pipelineCI{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    pipelineCI.pNext = &renderingInfo;
-    pipelineCI.stageCount = 2;
-    pipelineCI.pStages = stages;
-    pipelineCI.pVertexInputState = &vertexInput;
-    pipelineCI.pInputAssemblyState = &inputAssembly;
-    pipelineCI.pViewportState = &viewportState;
-    pipelineCI.pRasterizationState = &rasterization;
-    pipelineCI.pMultisampleState = &multisample;
-    pipelineCI.pDepthStencilState = &depthStencil;
-    pipelineCI.pColorBlendState = &colorBlend;
-    pipelineCI.pDynamicState = &dynamicState;
-    pipelineCI.layout = result.m_layout;
+    VkGraphicsPipelineCreateInfo pipeline_ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    pipeline_ci.pNext = &rendering_info;
+    pipeline_ci.stageCount = 2;
+    pipeline_ci.pStages = stages;
+    pipeline_ci.pVertexInputState = &vertex_input;
+    pipeline_ci.pInputAssemblyState = &input_assembly;
+    pipeline_ci.pViewportState = &viewport_state;
+    pipeline_ci.pRasterizationState = &rasterization;
+    pipeline_ci.pMultisampleState = &multisample;
+    pipeline_ci.pDepthStencilState = &depth_stencil;
+    pipeline_ci.pColorBlendState = &color_blend;
+    pipeline_ci.pDynamicState = &dynamic_state;
+    pipeline_ci.layout = result.layout_;
 
-    VkResult vkResult =
-        vkCreateGraphicsPipelines(device, ctx.pipelineCache(), 1, &pipelineCI, nullptr, &result.m_pipeline);
-    if (vkResult != VK_SUCCESS)
+    VkResult vk_result =
+        vkCreateGraphicsPipelines(device, ctx.pipeline_cache(), 1, &pipeline_ci, nullptr, &result.pipeline_);
+    if (vk_result != VK_SUCCESS)
     {
-        spdlog::critical("vkCreateGraphicsPipelines failed: {}", static_cast<int>(vkResult));
+        spdlog::critical("vkCreateGraphicsPipelines failed: {}", static_cast<int>(vk_result));
     }
 
-    vkDestroyShaderModule(device, fsModule, nullptr);
-    vkDestroyShaderModule(device, vsModule, nullptr);
+    vkDestroyShaderModule(device, fs_module, nullptr);
+    vkDestroyShaderModule(device, vs_module, nullptr);
     return result;
 }
 
 void Pipeline::destroy(VkDevice device)
 {
-    if (m_pipeline)
+    if (pipeline_)
     {
-        vkDestroyPipeline(device, m_pipeline, nullptr);
-        m_pipeline = VK_NULL_HANDLE;
+        vkDestroyPipeline(device, pipeline_, nullptr);
+        pipeline_ = VK_NULL_HANDLE;
     }
-    if (m_layout)
+    if (layout_)
     {
-        vkDestroyPipelineLayout(device, m_layout, nullptr);
-        m_layout = VK_NULL_HANDLE;
+        vkDestroyPipelineLayout(device, layout_, nullptr);
+        layout_ = VK_NULL_HANDLE;
     }
 }
 
-Pipeline Pipeline::createCompute(Context& ctx, const std::vector<uint32_t>& cs,
-                                 const std::vector<VkDescriptorSetLayout>& setLayouts,
-                                 const VkPushConstantRange* pushConstants, uint32_t pcCount)
+Pipeline Pipeline::create_compute(Context& ctx, const std::vector<uint32_t>& cs,
+                                  const std::vector<VkDescriptorSetLayout>& set_layouts,
+                                  const VkPushConstantRange* pushConstants, uint32_t pcCount)
 {
     VkDevice device = ctx.device();
     Pipeline result;
 
-    VkShaderModuleCreateInfo moduleCI{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    moduleCI.codeSize = cs.size() * sizeof(uint32_t);
-    moduleCI.pCode = cs.data();
+    VkShaderModuleCreateInfo module_ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    module_ci.codeSize = cs.size() * sizeof(uint32_t);
+    module_ci.pCode = cs.data();
     VkShaderModule module = VK_NULL_HANDLE;
-    vkCreateShaderModule(device, &moduleCI, nullptr, &module);
+    vkCreateShaderModule(device, &module_ci, nullptr, &module);
 
-    VkPipelineShaderStageCreateInfo stage = shaderStageCI(VK_SHADER_STAGE_COMPUTE_BIT, module);
-    VkPipelineLayoutCreateInfo layoutCI =
-        pipelineLayoutCI(setLayouts.data(), static_cast<uint32_t>(setLayouts.size()), pushConstants, pcCount);
-    vkCreatePipelineLayout(device, &layoutCI, nullptr, &result.m_layout);
+    VkPipelineShaderStageCreateInfo stage = shader_stage_ci(VK_SHADER_STAGE_COMPUTE_BIT, module);
+    VkPipelineLayoutCreateInfo layout_ci =
+        pipeline_layout_ci(set_layouts.data(), static_cast<uint32_t>(set_layouts.size()), pushConstants, pcCount);
+    vkCreatePipelineLayout(device, &layout_ci, nullptr, &result.layout_);
 
-    VkComputePipelineCreateInfo computeCI{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-    computeCI.stage = stage;
-    computeCI.layout = result.m_layout;
-    VkResult vkResult =
-        vkCreateComputePipelines(device, ctx.pipelineCache(), 1, &computeCI, nullptr, &result.m_pipeline);
-    if (vkResult != VK_SUCCESS)
+    VkComputePipelineCreateInfo compute_ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    compute_ci.stage = stage;
+    compute_ci.layout = result.layout_;
+    VkResult vk_result =
+        vkCreateComputePipelines(device, ctx.pipeline_cache(), 1, &compute_ci, nullptr, &result.pipeline_);
+    if (vk_result != VK_SUCCESS)
     {
-        spdlog::critical("vkCreateComputePipelines failed: {}", static_cast<int>(vkResult));
+        spdlog::critical("vkCreateComputePipelines failed: {}", static_cast<int>(vk_result));
     }
     vkDestroyShaderModule(device, module, nullptr);
     return result;

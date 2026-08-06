@@ -18,48 +18,48 @@ namespace vkengine
 namespace
 {
 
-    VkBuffer createDeviceBuffer(Context& ctx, VkDeviceSize size, VkBufferUsageFlags usage, const void* data,
-                                VmaAllocation& outAllocation)
+    VkBuffer create_device_buffer(Context& ctx, VkDeviceSize size, VkBufferUsageFlags usage, const void* data,
+                                  VmaAllocation& outAllocation)
     {
-        VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bufferInfo.size = size;
-        bufferInfo.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        buffer_info.size = size;
+        buffer_info.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-        VmaAllocationCreateInfo deviceAllocInfo{};
-        deviceAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        VmaAllocationCreateInfo device_alloc_info{};
+        device_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         VkBuffer buffer = VK_NULL_HANDLE;
-        vmaCreateBuffer(ctx.allocator(), &bufferInfo, &deviceAllocInfo, &buffer, &outAllocation, nullptr);
+        vmaCreateBuffer(ctx.allocator(), &buffer_info, &device_alloc_info, &buffer, &outAllocation, nullptr);
 
-        VkBufferCreateInfo stagingInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        stagingInfo.size = size;
-        stagingInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        VkBufferCreateInfo staging_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        staging_info.size = size;
+        staging_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         VkBuffer staging = VK_NULL_HANDLE;
-        VmaAllocation stagingAlloc = VK_NULL_HANDLE;
-        VmaAllocationCreateInfo stagingAllocInfo{};
-        stagingAllocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-        stagingAllocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
-        vmaCreateBuffer(ctx.allocator(), &stagingInfo, &stagingAllocInfo, &staging, &stagingAlloc, nullptr);
+        VmaAllocation staging_alloc = VK_NULL_HANDLE;
+        VmaAllocationCreateInfo staging_alloc_info{};
+        staging_alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
+        staging_alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+        vmaCreateBuffer(ctx.allocator(), &staging_info, &staging_alloc_info, &staging, &staging_alloc, nullptr);
 
         void* mapped = nullptr;
-        vmaMapMemory(ctx.allocator(), stagingAlloc, &mapped);
+        vmaMapMemory(ctx.allocator(), staging_alloc, &mapped);
         std::memcpy(mapped, data, size);
-        vmaUnmapMemory(ctx.allocator(), stagingAlloc);
+        vmaUnmapMemory(ctx.allocator(), staging_alloc);
 
-        ctx.immediateSubmit(
+        ctx.immediate_submit(
             [&](VkCommandBuffer cmd)
             {
                 VkBufferCopy copy{0, 0, size};
                 vkCmdCopyBuffer(cmd, staging, buffer, 1, &copy);
             });
 
-        vmaDestroyBuffer(ctx.allocator(), staging, stagingAlloc);
+        vmaDestroyBuffer(ctx.allocator(), staging, staging_alloc);
         return buffer;
     }
 
 } // namespace
 
-bool Model::loadFromFile(Context& ctx, const std::string& path)
+bool Model::load_from_file(Context& ctx, const std::string& path)
 {
     cgltf_options options{};
     cgltf_data* data = nullptr;
@@ -75,17 +75,17 @@ bool Model::loadFromFile(Context& ctx, const std::string& path)
         return false;
     }
 
-    // Decode textures; remember the mapping glTF-texture-index -> m_textures slot.
-    std::vector<int> textureSlots(data->textures_count, -1);
+    // Decode textures; remember the mapping glTF-texture-index -> textures_ slot.
+    std::vector<int> texture_slots(data->textures_count, -1);
     for (cgltf_size t = 0; t < data->textures_count; ++t)
     {
         const cgltf_image* image = data->textures[t].image;
         const unsigned char* bytes = nullptr;
-        size_t byteLen = 0;
+        size_t byte_len = 0;
         if (image && image->buffer_view)
         {
             bytes = static_cast<const unsigned char*>(image->buffer_view->buffer->data) + image->buffer_view->offset;
-            byteLen = image->buffer_view->size;
+            byte_len = image->buffer_view->size;
         }
         else if (image && image->uri)
         {
@@ -100,7 +100,7 @@ bool Model::loadFromFile(Context& ctx, const std::string& path)
         unsigned char* pixels = nullptr;
         if (bytes)
         {
-            pixels = stbi_load_from_memory(bytes, static_cast<int>(byteLen), &w, &h, &channels, 4);
+            pixels = stbi_load_from_memory(bytes, static_cast<int>(byte_len), &w, &h, &channels, 4);
         }
         else
         {
@@ -112,10 +112,10 @@ bool Model::loadFromFile(Context& ctx, const std::string& path)
             continue;
         }
         Texture tex;
-        if (tex.createFromPixels(ctx, pixels, {static_cast<uint32_t>(w), static_cast<uint32_t>(h)}))
+        if (tex.create_from_pixels(ctx, pixels, {static_cast<uint32_t>(w), static_cast<uint32_t>(h)}))
         {
-            textureSlots[t] = static_cast<int>(m_textures.size());
-            m_textures.push_back(std::move(tex));
+            texture_slots[t] = static_cast<int>(textures_.size());
+            textures_.push_back(std::move(tex));
         }
         stbi_image_free(pixels);
     }
@@ -130,48 +130,48 @@ bool Model::loadFromFile(Context& ctx, const std::string& path)
         {
             const cgltf_primitive* prim = &mesh->primitives[pi];
 
-            const cgltf_accessor* posAcc = nullptr;
-            const cgltf_accessor* nrmAcc = nullptr;
-            const cgltf_accessor* uvAcc = nullptr;
+            const cgltf_accessor* pos_acc = nullptr;
+            const cgltf_accessor* nrm_acc = nullptr;
+            const cgltf_accessor* uv_acc = nullptr;
             for (cgltf_size a = 0; a < prim->attributes_count; ++a)
             {
                 const cgltf_attribute* attr = &prim->attributes[a];
                 if (attr->type == cgltf_attribute_type_position)
-                    posAcc = attr->data;
+                    pos_acc = attr->data;
                 else if (attr->type == cgltf_attribute_type_normal)
-                    nrmAcc = attr->data;
+                    nrm_acc = attr->data;
                 else if (attr->type == cgltf_attribute_type_texcoord && attr->index == 0)
-                    uvAcc = attr->data;
+                    uv_acc = attr->data;
             }
-            if (!posAcc)
+            if (!pos_acc)
                 continue;
 
-            const uint32_t baseVertex = static_cast<uint32_t>(vertices.size());
-            const uint32_t firstIndex = static_cast<uint32_t>(indices.size());
-            for (cgltf_size v = 0; v < posAcc->count; ++v)
+            const uint32_t base_vertex = static_cast<uint32_t>(vertices.size());
+            const uint32_t first_index = static_cast<uint32_t>(indices.size());
+            for (cgltf_size v = 0; v < pos_acc->count; ++v)
             {
                 glm::vec3 p{0.0f}, n{0.0f, 0.0f, 1.0f};
                 glm::vec2 u{0.0f};
-                cgltf_accessor_read_float(posAcc, v, &p.x, 3);
-                if (nrmAcc && v < nrmAcc->count)
-                    cgltf_accessor_read_float(nrmAcc, v, &n.x, 3);
-                if (uvAcc && v < uvAcc->count)
-                    cgltf_accessor_read_float(uvAcc, v, &u.x, 2);
+                cgltf_accessor_read_float(pos_acc, v, &p.x, 3);
+                if (nrm_acc && v < nrm_acc->count)
+                    cgltf_accessor_read_float(nrm_acc, v, &n.x, 3);
+                if (uv_acc && v < uv_acc->count)
+                    cgltf_accessor_read_float(uv_acc, v, &u.x, 2);
                 vertices.push_back(Vertex::make(p, n, u));
             }
-            const cgltf_size indexCount = prim->indices ? prim->indices->count : posAcc->count;
-            for (cgltf_size i = 0; i < indexCount; ++i)
+            const cgltf_size index_count = prim->indices ? prim->indices->count : pos_acc->count;
+            for (cgltf_size i = 0; i < index_count; ++i)
             {
                 const cgltf_size index = prim->indices ? cgltf_accessor_read_index(prim->indices, i) : i;
                 indices.push_back(static_cast<uint32_t>(index));
             }
 
-            glm::vec3 minPos(posAcc->min[0], posAcc->min[1], posAcc->min[2]);
-            glm::vec3 maxPos(posAcc->max[0], posAcc->max[1], posAcc->max[2]);
-            MeshData meshData{};
-            meshData.counts = glm::uvec4(static_cast<uint32_t>(indexCount), firstIndex, baseVertex, 0);
-            meshData.bounds = glm::vec4((minPos + maxPos) * 0.5f, glm::length((maxPos - minPos) * 0.5f));
-            m_meshes.push_back(meshData);
+            glm::vec3 min_pos(pos_acc->min[0], pos_acc->min[1], pos_acc->min[2]);
+            glm::vec3 max_pos(pos_acc->max[0], pos_acc->max[1], pos_acc->max[2]);
+            MeshData mesh_data{};
+            mesh_data.counts = glm::uvec4(static_cast<uint32_t>(index_count), first_index, base_vertex, 0);
+            mesh_data.bounds = glm::vec4((min_pos + max_pos) * 0.5f, glm::length((max_pos - min_pos) * 0.5f));
+            meshes_.push_back(mesh_data);
 
             Material material{};
             if (prim->material)
@@ -184,10 +184,10 @@ bool Model::loadFromFile(Context& ctx, const std::string& path)
                 if (pbr->base_color_texture.texture)
                 {
                     const cgltf_size ti = pbr->base_color_texture.texture - data->textures;
-                    material.baseColorTex = (ti < data->textures_count) ? static_cast<float>(textureSlots[ti]) : -1.0f;
+                    material.base_color_tex = (ti < data->textures_count) ? static_cast<float>(texture_slots[ti]) : -1.0f;
                 }
             }
-            m_materials.push_back(material);
+            materials_.push_back(material);
         }
     }
 
@@ -197,43 +197,44 @@ bool Model::loadFromFile(Context& ctx, const std::string& path)
         return false;
     }
 
-    m_cpuVertices = std::move(vertices);
-    m_cpuIndices = std::move(indices);
-    uploadGeometry(ctx, m_cpuVertices.data(), m_cpuVertices.size() * sizeof(Vertex), m_cpuIndices.data(),
-                   m_cpuIndices.size() * sizeof(uint32_t));
-    spdlog::info("Loaded model '{}': {} meshes, {} verts, {} indices, {} textures", path, m_meshes.size(),
-                 m_cpuVertices.size(), m_cpuIndices.size(), m_textures.size());
+    cpu_vertices_ = std::move(vertices);
+    cpu_indices_ = std::move(indices);
+    upload_geometry(ctx, cpu_vertices_.data(), cpu_vertices_.size() * sizeof(Vertex), cpu_indices_.data(),
+                    cpu_indices_.size() * sizeof(uint32_t));
+    spdlog::info("Loaded model '{}': {} meshes, {} verts, {} indices, {} textures", path, meshes_.size(),
+                 cpu_vertices_.size(), cpu_indices_.size(), textures_.size());
     return true;
 }
 
-bool Model::uploadGeometry(Context& ctx, const void* vertices, VkDeviceSize vertexBytes, const void* indices,
-                           VkDeviceSize indexBytes)
+bool Model::upload_geometry(Context& ctx, const void* vertices, VkDeviceSize vertexBytes, const void* indices,
+                            VkDeviceSize indexBytes)
 {
-    m_vertexBuffer = createDeviceBuffer(ctx, vertexBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices, m_vertexAlloc);
-    m_indexBuffer = createDeviceBuffer(ctx, indexBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices, m_indexAlloc);
+    vertex_buffer_ =
+        create_device_buffer(ctx, vertexBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices, vertex_alloc_);
+    index_buffer_ = create_device_buffer(ctx, indexBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices, index_alloc_);
     return true;
 }
 
 void Model::destroy(Context& ctx)
 {
-    for (Texture& tex : m_textures)
+    for (Texture& tex : textures_)
     {
         tex.destroy(ctx);
     }
-    m_textures.clear();
-    m_materials.clear();
-    m_meshes.clear();
-    if (m_indexBuffer)
+    textures_.clear();
+    materials_.clear();
+    meshes_.clear();
+    if (mmioSetBuffer)
     {
-        vkDestroyBuffer(ctx.device(), m_indexBuffer, nullptr);
-        vmaFreeMemory(ctx.allocator(), m_indexAlloc);
-        m_indexBuffer = VK_NULL_HANDLE;
+        vkDestroyBuffer(ctx.device(), index_buffer_, nullptr);
+        vmaFreeMemory(ctx.allocator(), index_alloc_);
+        index_buffer_ = VK_NULL_HANDLE;
     }
-    if (m_vertexBuffer)
+    if (vertex_buffer_)
     {
-        vkDestroyBuffer(ctx.device(), m_vertexBuffer, nullptr);
-        vmaFreeMemory(ctx.allocator(), m_vertexAlloc);
-        m_vertexBuffer = VK_NULL_HANDLE;
+        vkDestroyBuffer(ctx.device(), vertex_buffer_, nullptr);
+        vmaFreeMemory(ctx.allocator(), vertex_alloc_);
+        vertex_buffer_ = VK_NULL_HANDLE;
     }
 }
 

@@ -17,38 +17,38 @@ public:
     App(const App&) = delete;
     App& operator=(const App&) = delete;
 
-    bool shouldClose() const { return glfwWindowShouldClose(m_window); }
-    void pollEvents() { glfwPollEvents(); }
+    bool should_close() const { return glfwWindowShouldClose(window_); }
+    void poll_events() { glfwPollEvents(); }
     // True while the window is minimized/iconified (no drawable surface).
-    bool iconified() const { return glfwGetWindowAttrib(m_window, GLFW_ICONIFIED) != 0; }
+    bool iconified() const { return glfwGetWindowAttrib(window_, GLFW_ICONIFIED) != 0; }
 
-    GLFWwindow* window() const { return m_window; }
-    VkExtent2D framebufferSize() const;
+    GLFWwindow* window() const { return window_; }
+    VkExtent2D framebuffer_size() const;
     float time() const { return static_cast<float>(glfwGetTime()); }
 
     struct Input
     {
         glm::dvec2 cursor{0.0, 0.0};
-        glm::dvec2 cursorDelta{0.0, 0.0};
+        glm::dvec2 cursor_delta{0.0, 0.0};
         double scroll = 0.0;
-        bool leftButton = false;
+        bool left_button = false;
     };
-    const Input& input() const { return m_input; }
-    void clearScroll() { m_input.scroll = 0.0; }
+    const Input& input() const { return input_; }
+    void clear_scroll() { input_.scroll = 0.0; }
 
-    bool wasResized() const { return m_resized; }
-    void clearResized() { m_resized = false; }
+    bool was_resized() const { return resized_; }
+    void clear_resized() { resized_ = false; }
 
 private:
-    static void framebufferResizeCallback(GLFWwindow* window, int width, int height);
-    static void cursorPosCallback(GLFWwindow* window, double x, double y);
-    static void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods);
-    static void scrollCallback(GLFWwindow* window, double xoffset, double yoffset);
+    static void framebuffer_resize_callback(GLFWwindow* window, int width, int height);
+    static void cursor_pos_callback(GLFWwindow* window, double x, double y);
+    static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
+    static void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 
-    GLFWwindow* m_window = nullptr;
-    bool m_resized = false;
-    bool m_firstCursor = true;
-    Input m_input{};
+    GLFWwindow* window_ = nullptr;
+    bool resized_ = false;
+    bool first_cursor_ = true;
+    Input input_{};
 };
 
 } // namespace vkengine

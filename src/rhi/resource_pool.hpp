@@ -37,16 +37,16 @@ public:
     void destroy();
     void reset(); // wait idle and free every slot
 
-    // Returns a slot index for an image matching desc. frameIndex must be
+    // Returns a slot index for an image matching desc. frame_index must be
     // monotonically increasing.
-    uint32_t acquire(const ImageDesc& desc, uint32_t frameIndex);
+    uint32_t acquire(const ImageDesc& desc, uint32_t frame_index);
 
-    VkImage image(uint32_t slot) const { return m_slots[slot].image; }
-    VkImageView view(uint32_t slot) const { return m_slots[slot].view; }
-    size_t size() const { return m_slots.size(); }
+    VkImage image(uint32_t slot) const { return slots_[slot].image; }
+    VkImageView view(uint32_t slot) const { return slots_[slot].view; }
+    size_t size() const { return slots_.size(); }
 
-    uint64_t hits() const { return m_hits; }
-    uint64_t misses() const { return m_misses; }
+    uint64_t hits() const { return hits_; }
+    uint64_t misses() const { return misses_; }
 
 private:
     struct Slot
@@ -55,14 +55,14 @@ private:
         VkImage image = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
         VmaAllocation allocation = VK_NULL_HANDLE;
-        uint32_t frameLastUsed = 0;
+        uint32_t frame_last_used = 0;
     };
-    Slot createSlot(const ImageDesc& desc, uint32_t frameIndex);
+    Slot create_slot(const ImageDesc& desc, uint32_t frame_index);
 
-    Context* m_ctx = nullptr;
-    std::vector<Slot> m_slots;
-    uint64_t m_hits = 0;
-    uint64_t m_misses = 0;
+    Context* ctx_ = nullptr;
+    std::vector<Slot> slots_;
+    uint64_t hits_ = 0;
+    uint64_t misses_ = 0;
 };
 
 } // namespace vkengine

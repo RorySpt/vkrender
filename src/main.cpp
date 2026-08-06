@@ -8,11 +8,11 @@
 int main()
 {
     using namespace vkengine;
-    initLog();
+    init_log();
 
-    constexpr uint32_t kWidth = 1280;
-    constexpr uint32_t kHeight = 720;
-    App app(kWidth, kHeight, "vkengine");
+    constexpr uint32_t k_width = 1280;
+    constexpr uint32_t k_height = 720;
+    App app(k_width, k_height, "vkengine");
 
     Context ctx;
     ctx.create("vkengine", /*enableValidation=*/true);
@@ -23,8 +23,8 @@ int main()
         spdlog::critical("Failed to create window surface");
         return 1;
     }
-    ctx.setSurface(surface);
-    ctx.initDevice();
+    ctx.set_surface(surface);
+    ctx.init_device();
 
     Renderer renderer(ctx);
     if (!renderer.init(app))
@@ -33,10 +33,10 @@ int main()
         return 1;
     }
 
-    while (!app.shouldClose())
+    while (!app.should_close())
     {
-        app.pollEvents();
-        renderer.drawFrame();
+        app.poll_events();
+        renderer.draw_frame();
     }
 
     renderer.destroy(); // waits idle internally, then tears down all Vulkan objects
