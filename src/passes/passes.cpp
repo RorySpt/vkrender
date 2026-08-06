@@ -529,7 +529,14 @@ void PostPass::create(Context& ctx, RenderState& state)
         std::abort();
     }
     VertexLayout empty_layout;
-    VkPushConstantRange push_constant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::vec4)};
+    struct PostParams
+    {
+        glm::vec4 params;  // exposure, bloom intensity, bloom threshold, unused
+        glm::vec4 grade;   // contrast, saturation, bloom radius px, unused
+        glm::vec4 sharpen; // sharpen amount, 0,0,0
+    };
+    static_assert(sizeof(PostParams) == 48);
+    VkPushConstantRange push_constant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PostParams)};
     pipeline_ = Pipeline::create(ctx, vs, fs, empty_layout, {set_layout_}, &push_constant, 1,
                                   std::vector<VkFormat>{state.swap_format}, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT);
 
@@ -581,7 +588,16 @@ void PostPass::record(RecordContext& ctx, RenderState& state)
     vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.pipeline());
     vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.layout(), 0, 1,
                             &sets_[state.frame_index], 0, nullptr);
-    glm::vec4 params(state.exposure, 0.0f, 0.0f, 0.0f);
+    struct PostParams
+    {
+        glm::vec4 params;
+        glm::vec4 grade;
+        glm::vec4 sharpen;
+    };
+    PostParams params{};
+    params.params = glm::vec4(state.exposure, 0.45f, 0.9f, 0.0f); // exposure, bloom intensity, bloom threshold
+    params.grade = glm::vec4(1.02f, 1.08f, 2.0f, 0.0f); // contrast, saturation, bloom radius px
+    params.sharpen = glm::vec4(0.25f, 0.0f, 0.0f, 0.0f); // sharpen amount
     vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
     vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
     vkCmdEndRendering(ctx.cmd());
