@@ -50,7 +50,7 @@ private:
         glm::vec4 light_dir; // direction toward the directional light (normalized)
         glm::vec4 light_color;
         glm::vec4 ambient;
-        glm::vec4 misc; // x = object count, y = point light count
+        glm::vec4 misc; // x = object count, y = point light count, zw = tile size px
     };
 
     // Per-object data consumed by both the culling compute pass and the vertex
@@ -69,9 +69,14 @@ private:
 
     static constexpr uint32_t kBindlessTextureCount = 16;
     static constexpr uint32_t kShadowMapSize = 2048;
-    static constexpr uint32_t kMaxPasses = 6; // cull, shadow, scene, taa, post, ui
+    static constexpr uint32_t kMaxPasses = 7; // cull, cluster, shadow, scene, taa, post, ui
     static constexpr uint32_t kCullWorkgroup = 64;
-    static constexpr uint32_t kMaxPointLights = 8;
+    static constexpr uint32_t kMaxPointLights = 64;
+    static constexpr uint32_t kClusterTileSize = 16;          // px per tile (x and y)
+    static constexpr uint32_t kMaxLightsPerTile = 32;        // cap per-tile light count
+    static constexpr uint32_t kMaxTilesX = 128;              // max grid columns (1280/16)
+    static constexpr uint32_t kMaxTilesY = 96;               // max grid rows (720/16)
+    static constexpr uint32_t kMaxTiles = kMaxTilesX * kMaxTilesY;
 
     uint32_t object_count() const { return static_cast<uint32_t>(scene_.objects().size()); }
 
@@ -83,6 +88,8 @@ private:
     void destroy_present_semaphores();
     void create_dynamic_buffers();
     void destroy_dynamic_buffers();
+    void create_cluster_buffers();
+    void destroy_cluster_buffers();
     void create_object_buffers();
     void destroy_object_buffers();
     void create_descriptors();
@@ -135,6 +142,13 @@ private:
     VmaAllocation lights_alloc_ = VK_NULL_HANDLE;
     void* lights_mapped_ = nullptr;
 
+    // Tiled-light cluster buffers (GPU-written storage): per-tile light list +
+    // per-tile grid header, consumed by the scene fragment shader.
+    VkBuffer tile_list_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation tile_list_alloc_ = VK_NULL_HANDLE;
+    VkBuffer tile_grid_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation tile_grid_alloc_ = VK_NULL_HANDLE;
+
     // Shared descriptor pools (owned by the renderer; the layouts/sets live in
     // RenderState and are used by the passes).
     VkDescriptorPool scene_ubo_pool_ = VK_NULL_HANDLE;
@@ -147,6 +161,7 @@ private:
 
     // Self-contained passes.
     CullPass cull_pass_;
+    ClusterPass cluster_pass_;
     ShadowPass shadow_pass_;
     ScenePass scene_pass_;
     TaaPass taa_pass_;

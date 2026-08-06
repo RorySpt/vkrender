@@ -42,6 +42,11 @@ struct RenderState
     VkDescriptorSet lights_set = VK_NULL_HANDLE;
     VkBuffer geometry_vertex_buffer = VK_NULL_HANDLE;
     VkBuffer geometry_index_buffer = VK_NULL_HANDLE;
+    // Tiled-light cluster resources (set 3): point lights + per-tile light list
+    // + per-tile grid, shared between the cluster compute pass and the scene shader.
+    VkBuffer lights_buffer = VK_NULL_HANDLE;
+    VkBuffer tile_list_buffer = VK_NULL_HANDLE;
+    VkBuffer tile_grid_buffer = VK_NULL_HANDLE;
     VkFormat color_format = VK_FORMAT_UNDEFINED;
     VkFormat depth_format = VK_FORMAT_UNDEFINED;
     VkFormat velocity_format = VK_FORMAT_UNDEFINED;

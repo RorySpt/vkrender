@@ -14,11 +14,11 @@
 #include <cstring>
 #include <filesystem>
 
-constexpr const char* kPassNames[] = {"cull", "shadow", "scene", "taa", "post", "ui"};
+constexpr const char* kPassNames[] = {"cull", "cluster", "shadow", "scene", "taa", "post", "ui"};
 
 constexpr const char* kShaderFiles[] = {"scene.vert.glsl", "scene.frag.glsl", "shadow.vert.glsl", "shadow.frag.glsl",
-                                        "post.vert.glsl",  "post.frag.glsl",  "cull.comp.glsl",   "sky.vert.glsl",
-                                        "sky.frag.glsl",   "taa.vert.glsl",   "taa.frag.glsl"};
+                                        "post.vert.glsl",  "post.frag.glsl",  "cull.comp.glsl",   "cluster.comp.glsl",
+                                        "sky.vert.glsl",   "sky.frag.glsl",   "taa.vert.glsl",    "taa.frag.glsl"};
 
 namespace vkengine
 {
@@ -509,6 +509,18 @@ void Renderer::destroy_dynamic_buffers()
         vmaFreeMemory(ctx_.allocator(), lights_alloc_);
         lights_buffer_ = VK_NULL_HANDLE;
     }
+    if (tile_list_buffer_)
+    {
+        vkDestroyBuffer(ctx_.device(), tile_list_buffer_, nullptr);
+        vmaFreeMemory(ctx_.allocator(), tile_list_alloc_);
+        tile_list_buffer_ = VK_NULL_HANDLE;
+    }
+    if (tile_grid_buffer_)
+    {
+        vkDestroyBuffer(ctx_.device(), tile_grid_buffer_, nullptr);
+        vmaFreeMemory(ctx_.allocator(), tile_grid_alloc_);
+        tile_grid_buffer_ = VK_NULL_HANDLE;
+    }
 }
 
 void Renderer::create_descriptors()
@@ -524,6 +536,22 @@ void Renderer::create_descriptors()
     // Point-light SSBO must exist before the set-3 descriptor below is written.
     create_host_buffer(ctx_.allocator(), kMaxPointLights * sizeof(PointLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                      lights_buffer_, lights_alloc_, lights_mapped_);
+    // Tiled-light cluster SSBOs (GPU-written): per-tile light list + grid header.
+    VkBufferCreateInfo list_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    list_ci.size = static_cast<VkDeviceSize>(kMaxTiles) * kMaxLightsPerTile * sizeof(uint32_t);
+    list_ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    VmaAllocationCreateInfo list_alloc_info{};
+    list_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    vmaCreateBuffer(ctx_.allocator(), &list_ci, &list_alloc_info, &tile_list_buffer_, &tile_list_alloc_, nullptr);
+    VkBufferCreateInfo grid_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    grid_ci.size = static_cast<VkDeviceSize>(kMaxTiles) * 2 * sizeof(uint32_t);
+    grid_ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    VmaAllocationCreateInfo grid_alloc_info{};
+    grid_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    vmaCreateBuffer(ctx_.allocator(), &grid_ci, &grid_alloc_info, &tile_grid_buffer_, &tile_grid_alloc_, nullptr);
+    state_.lights_buffer = lights_buffer_;
+    state_.tile_list_buffer = tile_list_buffer_;
+    state_.tile_grid_buffer = tile_grid_buffer_;
 
     // scene pass: per-frame camera/light UBO (set 1), also read by the cull compute
     VkDescriptorSetLayoutBinding ubo_binding =
@@ -678,15 +706,22 @@ void Renderer::create_descriptors()
         vkAllocateDescriptorSets(device, &alloc_info, &frame.object_set);
     }
 
-    // Set 3: point-light SSBO (read by the scene fragment shader).
-    VkDescriptorSetLayoutBinding light_binding =
-        desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT);
+    // Set 3: point-light SSBO + tiled cluster buffers (read by the scene fragment
+    // shader; the cluster compute pass builds bindings 1/2 from binding 0).
+    VkDescriptorSetLayoutBinding light_bindings[3] = {
+        desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                             VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT),
+        desc_set_layout_binding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                             VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT),
+        desc_set_layout_binding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                             VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT),
+    };
     VkDescriptorSetLayoutCreateInfo light_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    light_layout_ci.bindingCount = 1;
-    light_layout_ci.pBindings = &light_binding;
+    light_layout_ci.bindingCount = 3;
+    light_layout_ci.pBindings = light_bindings;
     vkCreateDescriptorSetLayout(device, &light_layout_ci, nullptr, &state_.lights_layout);
 
-    VkDescriptorPoolSize light_pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+    VkDescriptorPoolSize light_pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
     VkDescriptorPoolCreateInfo light_pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     light_pool_ci.maxSets = 1;
     light_pool_ci.poolSizeCount = 1;
@@ -700,13 +735,17 @@ void Renderer::create_descriptors()
     vkAllocateDescriptorSets(device, &light_alloc_info, &state_.lights_set);
 
     VkDescriptorBufferInfo lights_info{lights_buffer_, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet light_write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    light_write.dstSet = state_.lights_set;
-    light_write.dstBinding = 0;
-    light_write.descriptorCount = 1;
-    light_write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    light_write.pBufferInfo = &lights_info;
-    vkUpdateDescriptorSets(device, 1, &light_write, 0, nullptr);
+    VkDescriptorBufferInfo tiles_info{tile_list_buffer_, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo grid_info{tile_grid_buffer_, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet light_writes[3] = {
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 0, 0, 1,
+         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &lights_info, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 1, 0, 1,
+         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &tiles_info, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 2, 0, 1,
+         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &grid_info, nullptr},
+    };
+    vkUpdateDescriptorSets(device, 3, light_writes, 0, nullptr);
 }
 
 void Renderer::destroy_descriptors()
@@ -791,6 +830,7 @@ void Renderer::create_passes()
             shader_mtimes_[name] = mtime;
     }
     cull_pass_.create(ctx_, state_);
+    cluster_pass_.create(ctx_, state_);
     shadow_pass_.create(ctx_, state_);
     scene_pass_.create(ctx_, state_);
     taa_pass_.create(ctx_, state_);
@@ -805,6 +845,7 @@ void Renderer::destroy_passes()
     taa_pass_.destroy(ctx_);
     scene_pass_.destroy(ctx_);
     shadow_pass_.destroy(ctx_);
+    cluster_pass_.destroy(ctx_);
     cull_pass_.destroy(ctx_);
 }
 
@@ -976,7 +1017,11 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     ubo->light_dir = glm::vec4(light_dir, 0.0f);
     ubo->light_color = glm::vec4(1.6f, 1.35f, 1.05f, 1.0f); // HDR intensity (warm sunlight)
     ubo->ambient = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f); // IBL intensity scale
-    ubo->misc = glm::vec4(static_cast<float>(object_count()), static_cast<float>(scene_.lights().size()), 0.0f, 0.0f);
+    // misc: x = object count, y = point light count, z = tile size px, w = tiles_x
+    constexpr uint32_t tile_px = 16;
+    const uint32_t tiles_x = (swap_.extent().width + tile_px - 1) / tile_px;
+    ubo->misc = glm::vec4(static_cast<float>(object_count()), static_cast<float>(scene_.lights().size()),
+                          static_cast<float>(tile_px), static_cast<float>(tiles_x));
 
     prev_view_proj_ = ubo->view_proj;
     prev_jitter_ = jitter_ndc;
@@ -1104,6 +1149,7 @@ ResourceHandle Renderer::build_graph(VkImage swapImage, VkImageView swapView)
             [this, &pass](RecordContext& c) { pass.record(c, state_); });
     };
     add(cull_pass_);
+    add(cluster_pass_);
     add(shadow_pass_);
     add(scene_pass_);
     add(taa_pass_);

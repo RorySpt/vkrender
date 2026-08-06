@@ -28,7 +28,7 @@ layout(set = 1, binding = 0) uniform SceneUBO {
     vec4 light_dir;   // normalized direction toward the directional light
     vec4 light_color;
     vec4 ambient;
-    vec4 misc;       // x = object count, y = point light count
+    vec4 misc;       // x = object count, y = light count, z = tile size px, w = tiles_x
 } ubo;
 
 struct PointLight {
@@ -36,9 +36,16 @@ struct PointLight {
     vec4 color; // rgb = color, w = intensity
 };
 
+// Tiled light cluster (set 3): lights, per-tile light list, per-tile grid header.
 layout(set = 3, binding = 0) readonly buffer LightsBuffer {
-    PointLight lights[8];
+    PointLight lights[64];
 } lightsBuf;
+layout(set = 3, binding = 1) readonly buffer TileLightList {
+    uint lightIndices[];
+};
+layout(set = 3, binding = 2) readonly buffer TileGridBuffer {
+    uint grid[]; // per tile: [count, start]; empty tile -> count == 0
+};
 
 const float PI = 3.14159265359;
 
@@ -107,9 +114,18 @@ void main() {
     vec3 kD = (1.0 - F) * (1.0 - metallic);
     vec3 Lo = (kD * baseColor + specular) * radiance;
 
-    // Point lights (no shadows): loop over the light SSBO, reusing kD/F0 and
-    // re-evaluating the BRDF per light (each has its own half vector).
-    for (int i = 0; i < int(ubo.misc.y); ++i) {
+    // Point lights via tiled cluster: look up this fragment's tile in the grid,
+    // then loop only over the lights that project onto it.
+    int tilePx = int(ubo.misc.z);
+    int tilesX = int(ubo.misc.w);
+    ivec2 fragPos = ivec2(gl_FragCoord.xy);
+    int tx = fragPos.x / tilePx;
+    int ty = fragPos.y / tilePx;
+    int tileId = ty * tilesX + tx;
+    int tileCount = int(grid[tileId * 2]);
+    int tileStart = int(grid[tileId * 2 + 1]);
+    for (int k = 0; k < tileCount; ++k) {
+        int i = int(lightIndices[tileStart + k]);
         PointLight pl = lightsBuf.lights[i];
         vec3 Lp = pl.pos.xyz - inWorldPos;
         float dist = length(Lp);

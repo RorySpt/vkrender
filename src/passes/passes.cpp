@@ -56,6 +56,70 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
 }
 
 // ---------------------------------------------------------------------------
+// ClusterPass (tiled forward lighting)
+// ---------------------------------------------------------------------------
+
+void ClusterPass::create(Context& ctx, RenderState& state)
+{
+    auto cs = compile_glsl(load_shader_file("cluster.comp.glsl"), VK_SHADER_STAGE_COMPUTE_BIT, "cluster.comp.glsl");
+    if (cs.empty())
+    {
+        spdlog::critical("Failed to compile cluster shader");
+        std::abort();
+    }
+    VkPushConstantRange push_constant{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(ClusterPC)};
+    pipeline_ =
+        Pipeline::create_compute(ctx, cs, {state.scene_ubo_layout, state.lights_layout}, &push_constant, 1);
+}
+
+void ClusterPass::destroy(Context& ctx) { pipeline_.destroy(ctx.device()); }
+
+void ClusterPass::declare(ResourceBuilder&, RenderState&) {}
+
+void ClusterPass::record(RecordContext& ctx, RenderState& state)
+{
+    Frame& frame = *state.frame;
+    // The camera's vertical fov / near / far (must match Camera::proj). Used only
+    // for the light -> screen-space footprint; the fragment shader derives the
+    // tile from gl_FragCoord + the tile size carried in the UBO.
+    constexpr float k_fov_deg = 60.0f;
+    constexpr uint32_t tile_px = 16;
+    float tan_half = std::tan(glm::radians(k_fov_deg * 0.5f));
+    float aspect = static_cast<float>(state.extent.width) / static_cast<float>(std::max(1u, state.extent.height));
+    ClusterPC pc{
+        glm::vec4(static_cast<float>(state.extent.width), static_cast<float>(state.extent.height),
+                  static_cast<float>(tile_px), static_cast<float>(tile_px)),
+        glm::vec4(tan_half, tan_half * aspect, 0.1f, 100.0f)};
+
+    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.pipeline());
+    vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    VkDescriptorSet sets[2] = {frame.ubo_set, state.lights_set};
+    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.layout(), 0, 2, sets, 0, nullptr);
+
+    uint32_t tiles_x = std::max(1u, state.extent.width / tile_px);
+    uint32_t tiles_y = std::max(1u, state.extent.height / tile_px);
+    vkCmdDispatch(ctx.cmd(), (tiles_x + kWorkgroup - 1) / kWorkgroup, (tiles_y + kWorkgroup - 1) / kWorkgroup, 1);
+
+    // Make the cluster SSBO writes visible to the scene fragment shader reads.
+    VkBufferMemoryBarrier2 barriers[2]{};
+    for (VkBufferMemoryBarrier2& b : barriers)
+    {
+        b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+        b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        b.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        b.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+        b.size = VK_WHOLE_SIZE;
+    }
+    barriers[0].buffer = state.tile_list_buffer;
+    barriers[1].buffer = state.tile_grid_buffer;
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.bufferMemoryBarrierCount = 2;
+    dep.pBufferMemoryBarriers = barriers;
+    vkCmdPipelineBarrier2(ctx.cmd(), &dep);
+}
+
+// ---------------------------------------------------------------------------
 // ShadowPass
 // ---------------------------------------------------------------------------
 

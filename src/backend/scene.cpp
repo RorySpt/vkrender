@@ -322,6 +322,22 @@ void Scene::build_demo_scene(const Model& model, uint32_t groundMeshId)
     add_light({-7.0f, 1.0f, 5.0f}, 4.0f, {1.0f, 0.9f, 0.7f}, 1.2f); // warm white
     add_light({7.0f, 1.5f, -4.0f}, 4.0f, {0.9f, 0.45f, 0.35f}, 1.2f); // warm pink-red
 
+    // Ring of point lights around the scene to stress-test tiled lighting.
+    constexpr int ring_lights = 24;
+    constexpr float ring_radius = 12.0f;
+    for (int i = 0; i < ring_lights; ++i)
+    {
+        float a = 2.0f * 3.14159265f * static_cast<float>(i) / static_cast<float>(ring_lights) + 0.05f;
+        glm::vec3 p{std::cos(a) * ring_radius, 1.2f + 0.3f * std::sin(a * 3.0f), std::sin(a) * ring_radius};
+        // Cycle hues around the ring, kept dim so the accumulated lighting reads
+        // as accent color rather than flooding the scene.
+        glm::vec3 c{
+            0.5f + 0.5f * std::sin(a * 2.0f),
+            0.5f + 0.5f * std::sin(a * 2.0f + 2.094f),
+            0.5f + 0.5f * std::sin(a * 2.0f + 4.189f)};
+        add_light(p, 1.5f, c, 0.10f);
+    }
+
     spdlog::info("Scene built: {} objects, {} point lights", objects_.size(), lights_.size());
 }
 

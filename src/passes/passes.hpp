@@ -23,6 +23,29 @@ private:
     static constexpr uint32_t kWorkgroup = 64;
 };
 
+// Tiled forward lighting: assign point lights to screen-space tiles via compute,
+// writing a per-tile light list + grid header consumed by the scene fragment shader.
+class ClusterPass : public Pass
+{
+public:
+    void create(Context& ctx, RenderState& state) override;
+    void destroy(Context& ctx) override;
+    void declare(ResourceBuilder& b, RenderState& state) override;
+    void record(RecordContext& ctx, RenderState& state) override;
+    const char* name() const override { return "cluster"; }
+
+    struct ClusterPC
+    {
+        glm::vec4 screen; // xy = render target size, zw = tile size px
+        glm::vec4 proj;   // x = tan(fov/2), y = aspect * tan(fov/2), z = near, w = far
+    };
+    static_assert(sizeof(ClusterPC) == 32);
+
+private:
+    Pipeline pipeline_;
+    static constexpr uint32_t kWorkgroup = 8;
+};
+
 // Depth-only shadow map from the directional light.
 class ShadowPass : public Pass
 {
