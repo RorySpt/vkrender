@@ -4,9 +4,10 @@ layout(location = 0) in vec2 inUv;
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 0) uniform sampler2D uSceneColor;
+layout(set = 0, binding = 1) uniform sampler2D uAo;
 
 layout(push_constant) uniform PushConstants {
-    vec4 params; // x = exposure, y = bloom intensity, z = bloom threshold, w = noise
+    vec4 params; // x = exposure, y = bloom intensity, z = bloom threshold, w = ao strength
     vec4 grade;  // x = contrast, y = saturation, z = bloom radius (in pixels)
     vec4 sharpen; // x = sharpen amount, yzw = unused
 } pc;
@@ -57,6 +58,12 @@ void main() {
     vec3 withBloom = hdr + bloomLight * pc.params.y;
 
     vec3 mapped = acesFilmic(withBloom);
+
+    // Ambient occlusion: darken the image by the SSAO factor. The AO buffer
+    // holds 1.0 = fully lit, 0.0 = fully occluded; strength lerps toward no-op.
+    float ao = texture(uAo, inUv).r;
+    float aoFactor = mix(1.0, ao, pc.params.w);
+    mapped *= aoFactor;
 
     // Color grading: contrast + saturation on the tonemapped result.
     vec3 c = mapped;

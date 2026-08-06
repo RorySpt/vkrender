@@ -92,6 +92,7 @@ private:
     ResourceHandle velocity_color_handle_ = kInvalidHandle;
     ResourceHandle velocity_handle_ = kInvalidHandle;
     ResourceHandle depth_handle_ = kInvalidHandle;
+    ResourceHandle depth_resolve_handle_ = kInvalidHandle; // single-sample depth (SSAO)
 };
 
 // Temporal anti-aliasing: reproject a ping-pong history along motion vectors,
@@ -150,6 +151,35 @@ private:
     VkImageView swap_view_ = VK_NULL_HANDLE;
     Context* ctx_ = nullptr;
     ResourceHandle present_handle_ = kInvalidHandle;
+};
+
+// Screen-space ambient occlusion: sample the resolved depth in a hemisphere,
+// emitting an AO factor used by the post pass to darken occluded areas.
+class SsaoPass : public Pass
+{
+public:
+    void create(Context& ctx, RenderState& state) override;
+    void destroy(Context& ctx) override;
+    void declare(ResourceBuilder& b, RenderState& state) override;
+    void record(RecordContext& ctx, RenderState& state) override;
+    const char* name() const override { return "ssao"; }
+
+    struct SsaoPC
+    {
+        glm::vec4 screen; // xy = extent, zw = texel size
+        glm::vec4 proj;   // x = tan(fov/2), y = aspect*tan(fov/2), z = near, w = far
+        glm::vec4 params; // x = radius, y = intensity, z = bias, w = unused
+    };
+    static_assert(sizeof(SsaoPC) == 48);
+
+private:
+    Pipeline pipeline_;
+    VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kMaxFramesInFlight> sets_{};
+    VkSampler sampler_ = VK_NULL_HANDLE;
+    Context* ctx_ = nullptr;
+    ResourceHandle ao_handle_ = kInvalidHandle;
 };
 
 // ImGui debug overlay composited over the post output.

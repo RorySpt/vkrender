@@ -14,11 +14,12 @@
 #include <cstring>
 #include <filesystem>
 
-constexpr const char* kPassNames[] = {"cull", "cluster", "shadow", "scene", "taa", "post", "ui"};
+constexpr const char* kPassNames[] = {"cull", "cluster", "shadow", "scene", "ssao", "taa", "post", "ui"};
 
 constexpr const char* kShaderFiles[] = {"scene.vert.glsl", "scene.frag.glsl", "shadow.vert.glsl", "shadow.frag.glsl",
                                         "post.vert.glsl",  "post.frag.glsl",  "cull.comp.glsl",   "cluster.comp.glsl",
-                                        "sky.vert.glsl",   "sky.frag.glsl",   "taa.vert.glsl",    "taa.frag.glsl"};
+                                        "sky.vert.glsl",   "sky.frag.glsl",   "taa.vert.glsl",    "taa.frag.glsl",
+                                        "ssao.frag.glsl"};
 
 namespace vkengine
 {
@@ -833,6 +834,7 @@ void Renderer::create_passes()
     cluster_pass_.create(ctx_, state_);
     shadow_pass_.create(ctx_, state_);
     scene_pass_.create(ctx_, state_);
+    ssao_pass_.create(ctx_, state_);
     taa_pass_.create(ctx_, state_);
     post_pass_.create(ctx_, state_);
     ui_pass_.create(ctx_, state_);
@@ -843,6 +845,7 @@ void Renderer::destroy_passes()
     ui_pass_.destroy(ctx_);
     post_pass_.destroy(ctx_);
     taa_pass_.destroy(ctx_);
+    ssao_pass_.destroy(ctx_);
     scene_pass_.destroy(ctx_);
     shadow_pass_.destroy(ctx_);
     cluster_pass_.destroy(ctx_);
@@ -1152,6 +1155,7 @@ ResourceHandle Renderer::build_graph(VkImage swapImage, VkImageView swapView)
     add(cluster_pass_);
     add(shadow_pass_);
     add(scene_pass_);
+    add(ssao_pass_);
     add(taa_pass_);
     add(post_pass_);
     add(ui_pass_);

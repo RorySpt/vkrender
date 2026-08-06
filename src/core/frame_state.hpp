@@ -50,6 +50,7 @@ struct RenderState
     VkFormat color_format = VK_FORMAT_UNDEFINED;
     VkFormat depth_format = VK_FORMAT_UNDEFINED;
     VkFormat velocity_format = VK_FORMAT_UNDEFINED;
+    VkFormat ao_format = VK_FORMAT_R8_UNORM; // SSAO factor buffer
     VkFormat swap_format = VK_FORMAT_UNDEFINED; // present format (stable across resize)
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     VkExtent2D extent{};
@@ -75,6 +76,8 @@ struct RenderState
     ResourceHandle shadow_handle = kInvalidHandle;
     ResourceHandle scene_resolve_handle = kInvalidHandle;
     ResourceHandle scene_velocity_handle = kInvalidHandle;
+    ResourceHandle scene_depth_resolve_handle = kInvalidHandle; // single-sample depth
+    ResourceHandle ao_handle = kInvalidHandle; // SSAO factor (R8)
     ResourceHandle taa_output_handle = kInvalidHandle;
     ResourceHandle present_handle = kInvalidHandle;
 };

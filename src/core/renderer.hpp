@@ -69,7 +69,7 @@ private:
 
     static constexpr uint32_t kBindlessTextureCount = 16;
     static constexpr uint32_t kShadowMapSize = 2048;
-    static constexpr uint32_t kMaxPasses = 7; // cull, cluster, shadow, scene, taa, post, ui
+    static constexpr uint32_t kMaxPasses = 8; // cull, cluster, shadow, scene, ssao, taa, post, ui
     static constexpr uint32_t kCullWorkgroup = 64;
     static constexpr uint32_t kMaxPointLights = 64;
     static constexpr uint32_t kClusterTileSize = 16;          // px per tile (x and y)
@@ -164,6 +164,7 @@ private:
     ClusterPass cluster_pass_;
     ShadowPass shadow_pass_;
     ScenePass scene_pass_;
+    SsaoPass ssao_pass_;
     TaaPass taa_pass_;
     PostPass post_pass_;
     UiPass ui_pass_;
