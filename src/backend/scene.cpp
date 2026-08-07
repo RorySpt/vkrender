@@ -203,12 +203,26 @@ namespace
                     float n = hash2_d(x / 8, y / 8) * 0.5f + 0.5f;
                     c = glm::vec3(n * 0.78f, n * 0.80f, n * 0.84f);
                 }
-                else
+                else if (kind == 4)
                 { // ground: low-contrast warm gray tiles with faint grid lines
                     bool tile = ((x / 32) + (y / 32)) % 2 == 0;
                     c = tile ? glm::vec3(0.42f, 0.40f, 0.37f) : glm::vec3(0.46f, 0.44f, 0.41f);
                     if (x % 32 == 0 || y % 32 == 0)
                         c = glm::mix(c, glm::vec3(0.30f), 0.5f);
+                }
+                else
+                { // kind 5: tangent-space normal map (brick bump). RGB encodes
+                    // N*0.5+0.5; seam edges tilt slightly to read as bevels.
+                    bool brick_row = (y / 16) % 2 == 0;
+                    bool seam = (brick_row ? (x % 64 == 0) : (x % 64 == 32));
+                    float depth = seam ? -0.20f : 0.06f;
+                    if ((y / 16) % 2 == 1 && y % 16 == 15)
+                        depth = -0.20f;
+                    glm::vec3 nv(0.0f, 0.0f, 1.0f);
+                    if (seam)
+                        nv.x = -0.4f; // bevel tilt along the seam
+                    c = nv * 0.5f + 0.5f;
+                    c.z = glm::clamp(0.5f + 0.5f * depth, 0.0f, 1.0f);
                 }
                 size_t i = (size_t(y) * dim + x) * 4;
                 pixels[i + 0] = static_cast<uint8_t>(glm::clamp(c.r, 0.0f, 1.0f) * 255.0f);
@@ -452,7 +466,7 @@ void Scene::destroy_buffers(Context& ctx)
 bool Scene::create_textures(Context& ctx)
 {
     constexpr uint32_t dim = 256;
-    textures_.resize(5);
+    textures_.resize(6); // 0-4 albedo, 5 = normal map
     for (size_t i = 0; i < textures_.size(); ++i)
     {
         std::vector<uint8_t> pixels = make_texture(dim, static_cast<int>(i));

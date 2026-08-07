@@ -86,6 +86,19 @@ float computeShadow(vec3 worldPos) {
 
 void main() {
     vec3 N = normalize(inWorldNormal);
+    // Normal mapping: build a TBN from screen-space derivatives of the world
+    // position + UV, then perturb N with the tangential normal map (texture 5).
+    // Lightweight (no tangent buffer); works for the flat test geometry.
+    {
+        vec3 dp1 = dFdx(inWorldPos);
+        vec3 dp2 = dFdy(inWorldPos);
+        vec2 duv1 = dFdx(inUv);
+        vec2 duv2 = dFdy(inUv);
+        vec3 T = normalize(dp1 * duv2.y - dp2 * duv1.y);
+        vec3 B = normalize(cross(N, T));
+        vec3 tn = normalize(texture(uTextures[5], inUv).xyz * 2.0 - 1.0);
+        N = normalize(T * tn.x + B * tn.y + N * tn.z);
+    }
     vec3 V = normalize(ubo.camera_pos.xyz - inWorldPos);
     vec3 L = normalize(ubo.light_dir.xyz);
     vec3 H = normalize(V + L);
