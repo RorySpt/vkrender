@@ -7,6 +7,9 @@
 namespace vkengine
 {
 
+// Number of directional-light shadow cascades (matches renderer's kShadowCascades).
+inline constexpr uint32_t kVkShadowCascades = 3;
+
 // Per-frame GPU resources: command buffer, semaphores/fence, and the host-visible
 // UBO + object/indirect/draw-count buffers with their descriptor sets.
 struct Frame
@@ -60,17 +63,18 @@ struct RenderState
     VkExtent2D extent{};
     VkSampler linear_sampler = VK_NULL_HANDLE; // generic linear + clamp sampler
 
-    // Directional-light shadow map (shared by the shadow pass and the scene
-    // bindless descriptor set).
+    // Directional-light cascade shadow map (2D array, kShadowCascades layers).
     VkImage shadow_image = VK_NULL_HANDLE;
     VmaAllocation shadow_alloc = VK_NULL_HANDLE;
-    VkImageView shadow_view = VK_NULL_HANDLE;
+    VkImageView shadow_view = VK_NULL_HANDLE; // full 2D array view (sampling)
+    VkImageView shadow_cascade_views[kVkShadowCascades] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkSampler shadow_sampler = VK_NULL_HANDLE;
 
     // per-frame
     Frame* frame = nullptr;
     const Camera* camera = nullptr;
     glm::mat4 light_vp = glm::mat4(1.0f);
+    glm::mat4 cascade_light_vps[kVkShadowCascades] = {glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)};
     float exposure = 1.0f;
     uint32_t object_count = 0;
     uint32_t frame_index = 0;

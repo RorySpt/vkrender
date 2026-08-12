@@ -11,9 +11,9 @@ layout(location = 6) in vec2 inVelocity; // screen-space motion (UV units)
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec2 outVelocity;
 
-// Bindless texture array (set 0) + shadow map + IBL resources.
+// Bindless texture array (set 0) + cascade shadow array + IBL resources.
 layout(set = 0, binding = 0) uniform sampler2D uTextures[16];
-layout(set = 0, binding = 1) uniform sampler2DShadow uShadowMap;
+layout(set = 0, binding = 1) uniform sampler2DArrayShadow uShadowMap;
 layout(set = 0, binding = 2) uniform samplerCube uIrradiance;
 layout(set = 0, binding = 3) uniform samplerCube uPrefilter;
 layout(set = 0, binding = 4) uniform sampler2D uBrdfLut;
@@ -28,6 +28,9 @@ layout(set = 1, binding = 0) uniform SceneUBO {
     vec4 light_dir;   // normalized direction toward the directional light
     vec4 light_color;
     vec4 ambient;
+    mat4 light_vp1;
+    mat4 light_vp2;
+    vec4 cascade_splits;
     vec4 misc;       // x = object count, y = light count, z = tile size px, w = tiles_x
 } ubo;
 
@@ -72,16 +75,27 @@ float geometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
            geometrySchlickGGX(max(dot(N, L), 0.0), roughness);
 }
 
+// Cascade shadow sampling: pick the cascade from the view-space depth (from the
+// camera), then sample that cascade's layer of the depth array with the matching
+// light view-projection.
 float computeShadow(vec3 worldPos) {
-    vec4 lightPos = ubo.light_vp * vec4(worldPos, 1.0);
+    // Cascade selection uses the camera-space depth (forward distance). Under a
+    // perspective projection clip.w == -viewZ, which matches the cascade split
+    // distances (near..far). Do NOT use Euclidean length(): it diverges toward
+    // the screen edges and mis-selects the cascade at the split seams.
+    float viewDepth = (ubo.view_proj * vec4(worldPos, 1.0)).w;
+    int cascade = 0;
+    if (viewDepth > ubo.cascade_splits.x) cascade = 1;
+    if (viewDepth > ubo.cascade_splits.y) cascade = 2;
+    mat4 lvp = cascade == 0 ? ubo.light_vp : (cascade == 1 ? ubo.light_vp1 : ubo.light_vp2);
+
+    vec4 lightPos = lvp * vec4(worldPos, 1.0);
     vec3 ndc = lightPos.xyz / lightPos.w;
-    // light_vp already emits Vulkan clip-space depth in [0, 1]. Only the
-    // screen axes need the NDC-to-texture remap.
     vec3 uvz = vec3(ndc.xy * 0.5 + 0.5, ndc.z);
     if (uvz.x < 0.0 || uvz.x > 1.0 || uvz.y < 0.0 || uvz.y > 1.0 || uvz.z < 0.0 || uvz.z > 1.0) {
-        return 1.0; // outside the shadow volume -> fully lit
+        return 1.0; // outside the cascade shadow volume -> fully lit
     }
-    return texture(uShadowMap, uvz);
+    return texture(uShadowMap, vec4(uvz.xy, float(cascade), uvz.z));
 }
 
 void main() {

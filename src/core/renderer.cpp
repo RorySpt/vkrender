@@ -94,21 +94,35 @@ void Renderer::destroy()
 void Renderer::create_shadow_map()
 {
     VkDevice device = ctx_.device();
+    // 2D array of kShadowCascades layers: one depth shadow per directional cascade.
     VkImageCreateInfo image_info = image_ci(state_.depth_format, {kShadowMapSize, kShadowMapSize},
-                                           VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+                                           VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                           VK_SAMPLE_COUNT_1_BIT, 1, kShadowCascades);
     VmaAllocationCreateInfo alloc_info{};
     alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     vmaCreateImage(ctx_.allocator(), &image_info, &alloc_info, &state_.shadow_image, &state_.shadow_alloc, nullptr);
 
-    VkImageViewCreateInfo view_info = image_view_ci(state_.shadow_image, state_.depth_format, VK_IMAGE_ASPECT_DEPTH_BIT);
+    VkImageViewCreateInfo view_info = image_view_ci(state_.shadow_image, state_.depth_format, VK_IMAGE_ASPECT_DEPTH_BIT,
+                                                    VK_IMAGE_VIEW_TYPE_2D_ARRAY, 1, kShadowCascades);
     vkCreateImageView(device, &view_info, nullptr, &state_.shadow_view);
+
+    // One 2D view per cascade layer, used as the shadow render target.
+    for (uint32_t c = 0; c < kShadowCascades; ++c)
+    {
+        VkImageViewCreateInfo cv{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        cv.image = state_.shadow_image;
+        cv.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        cv.format = state_.depth_format;
+        cv.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, c, 1};
+        vkCreateImageView(device, &cv, nullptr, &state_.shadow_cascade_views[c]);
+    }
 
     VkSamplerCreateInfo sampler_info = sampler_ci(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, 1.0f);
     sampler_info.compareEnable = VK_TRUE;
     sampler_info.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     sampler_info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
     vkCreateSampler(device, &sampler_info, nullptr, &state_.shadow_sampler);
-    spdlog::info("Shadow map created ({}x{} {})", kShadowMapSize, kShadowMapSize,
+    spdlog::info("Shadow map created ({}x{} {} cascades {})", kShadowMapSize, kShadowMapSize, kShadowCascades,
                  static_cast<int>(state_.depth_format));
 }
 
@@ -124,6 +138,14 @@ void Renderer::destroy_shadow_map()
     {
         vkDestroyImageView(device, state_.shadow_view, nullptr);
         state_.shadow_view = VK_NULL_HANDLE;
+    }
+    for (VkImageView& cv : state_.shadow_cascade_views)
+    {
+        if (cv)
+        {
+            vkDestroyImageView(device, cv, nullptr);
+            cv = VK_NULL_HANDLE;
+        }
     }
     if (state_.shadow_image)
     {
@@ -1085,13 +1107,61 @@ void Renderer::destroy_geometry()
 void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3& eye)
 {
     const glm::vec3 light_dir = glm::normalize(glm::vec3(0.5f, 1.0f, 0.3f));
-    // light_dir is the vector from a shaded point toward the sun, so the shadow
-    // camera must look at the scene from that same side.
-    glm::vec3 light_pos = light_dir * 25.0f;
-    glm::mat4 light_view = glm::lookAt(light_pos, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-    glm::mat4 light_proj = glm::orthoRH_ZO(-15.0f, 15.0f, -15.0f, 15.0f, 0.1f, 60.0f);
-    light_proj[1][1] *= -1.0f;
-    state_.light_vp = light_proj * light_view;
+    const glm::mat4 view = camera_.view();
+
+    // 3 cascade splits over the [near, far] range (practical log/uniform blend).
+    constexpr float k_near = 0.1f, k_far = 100.0f;
+    constexpr float k_lambda = 0.5f;
+    float cascade_splits_arr[3];
+    for (int i = 0; i < 3; ++i)
+    {
+        float f = (i + 1) / 3.0f;
+        float logz = k_near * std::pow(k_far / k_near, f);
+        float unifz = k_near + (k_far - k_near) * f;
+        cascade_splits_arr[i] = glm::mix(logz, unifz, k_lambda);
+    }
+
+    // Build an orthographic light matrix tight to each cascade's frustum slice.
+    glm::mat4 light_view = glm::lookAt(light_dir * 25.0f, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::mat4 inv_view = glm::inverse(view);
+    const float tan_half_v = std::tan(glm::radians(60.0f) * 0.5f);
+    const float tan_half_h = tan_half_v * aspect;
+    glm::mat4 cascade_vps[3];
+    for (int c = 0; c < 3; ++c)
+    {
+        float near_slice = (c == 0) ? k_near : cascade_splits_arr[c - 1];
+        float far_slice = cascade_splits_arr[c];
+        // 8 view-space corners of the cascade's frustum slice (view looks down -z,
+        // so the near plane is at -near_slice and the far plane at -far_slice).
+        glm::vec3 corners[8];
+        for (int i = 0; i < 8; ++i)
+        {
+            float ndc_x = (i & 1) ? 1.0f : -1.0f;
+            float ndc_y = (i & 2) ? 1.0f : -1.0f;
+            float z = (i & 4) ? -far_slice : -near_slice;
+            glm::vec3 vs(ndc_x * tan_half_h * (-z), ndc_y * tan_half_v * (-z), z);
+            corners[i] = glm::vec3(inv_view * glm::vec4(vs, 1.0f));
+        }
+        glm::vec3 aabb_min(1e9f), aabb_max(-1e9f);
+        for (const glm::vec3& corner : corners)
+        {
+            glm::vec3 ls = glm::vec3(light_view * glm::vec4(corner, 1.0f));
+            aabb_min = glm::min(aabb_min, ls);
+            aabb_max = glm::max(aabb_max, ls);
+        }
+        // Light-space Z for visible geometry is negative (in front of the light,
+        // at -z). orthoRH_ZO wants positive near/far distances: closest = -maxZ,
+        // farthest = -minZ. Keep a floor so the near plane isn't paper-thin.
+        float near_d = std::max(-aabb_max.z, 0.1f);
+        float far_d = std::max(-aabb_min.z, near_d + 10.0f); // not paper-thin
+        glm::mat4 light_proj =
+            glm::orthoRH_ZO(aabb_min.x, aabb_max.x, aabb_min.y, aabb_max.y, near_d, far_d);
+        light_proj[1][1] *= -1.0f;
+        cascade_vps[c] = light_proj * light_view;
+    }
+    state_.light_vp = cascade_vps[0];
+    for (int i = 0; i < 3; ++i)
+        state_.cascade_light_vps[i] = cascade_vps[i];
 
     // TAA subpixel jitter: Halton(2,3) over a 1-pixel span (±0.5px), in NDC units.
     glm::vec2 jitter_ndc((halton(frame_counter_ + 1, 2) - 0.5f) * 2.0f / static_cast<float>(swap_.extent().width),
@@ -1099,11 +1169,14 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     camera_.set_jitter(jitter_ndc);
 
     SceneUBO* ubo = static_cast<SceneUBO*>(frame.ubo_mapped);
-    ubo->view_proj = camera_.proj(aspect) * camera_.view();
+    ubo->view_proj = camera_.proj(aspect) * view;
     ubo->prev_view_proj = prev_view_proj_;
     ubo->jitter = glm::vec4(jitter_ndc, 0.0f, 0.0f);
     ubo->prev_jitter = glm::vec4(prev_jitter_, 0.0f, 0.0f);
-    ubo->light_vp = state_.light_vp;
+    ubo->light_vp = cascade_vps[0];
+    ubo->light_vp1 = cascade_vps[1];
+    ubo->light_vp2 = cascade_vps[2];
+    ubo->cascade_splits = glm::vec4(cascade_splits_arr[0], cascade_splits_arr[1], cascade_splits_arr[2], 0.0f);
     ubo->camera_pos = glm::vec4(eye, 1.0f);
     ubo->light_dir = glm::vec4(light_dir, 0.0f);
     ubo->light_color = glm::vec4(1.6f, 1.35f, 1.05f, 1.0f); // HDR intensity (warm sunlight)

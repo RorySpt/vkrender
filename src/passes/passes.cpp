@@ -145,7 +145,8 @@ void ShadowPass::destroy(Context& ctx) { pipeline_.destroy(ctx.device()); }
 void ShadowPass::declare(ResourceBuilder& b, RenderState& state)
 {
     ImageDesc desc{
-        state.depth_format, {kSize, kSize}, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
+        state.depth_format, {kSize, kSize}, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        VK_SAMPLE_COUNT_1_BIT, 1, 3}; // 3 cascade layers
     shadow_handle_ = b.add_external_image("shadowMap", state.shadow_image, state.shadow_view, desc,
                                           VK_IMAGE_LAYOUT_UNDEFINED, ResourceUsage::DepthWrite);
     state.shadow_handle = shadow_handle_;
@@ -175,24 +176,30 @@ void ShadowPass::record(RecordContext& ctx, RenderState& state)
 
     VkClearValue clear_depth;
     clear_depth.depthStencil = {1.0f, 0u};
-    VkRenderingAttachmentInfo depth_att =
-        rendering_attachment(ctx.image_view(shadow_handle_), ctx.layout(shadow_handle_), VK_ATTACHMENT_LOAD_OP_CLEAR,
-                            VK_ATTACHMENT_STORE_OP_STORE, clear_depth);
-    VkRenderingInfo rendering_info = rendering_ci(ctx.extent(shadow_handle()), nullptr, 0, &depth_att);
-    vkCmdBeginRendering(ctx.cmd(), &rendering_info);
-    set_viewport_and_scissor(ctx.cmd(), ctx.extent(shadow_handle()));
-
-    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.pipeline());
-    vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4), &state.light_vp);
+    VkExtent2D extent = ctx.extent(shadow_handle_);
     VkDescriptorSet shadow_set = frame.object_set;
-    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.layout(), 0, 1, &shadow_set, 0,
-                            nullptr);
     VkDeviceSize zero = 0;
-    vkCmdBindVertexBuffers(ctx.cmd(), 0, 1, &state.geometry_vertex_buffer, &zero);
-    vkCmdBindIndexBuffer(ctx.cmd(), state.geometry_index_buffer, 0, VK_INDEX_TYPE_UINT32);
-    vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.indirect_buffer, 0, frame.draw_count_buffer, 0, state.object_count,
-                                  sizeof(VkDrawIndexedIndirectCommand));
-    vkCmdEndRendering(ctx.cmd());
+
+    // Render one depth layer per cascade, each with its own light view-projection.
+    for (uint32_t c = 0; c < 3; ++c)
+    {
+        VkRenderingAttachmentInfo depth_att = rendering_attachment(
+            state.shadow_cascade_views[c], ctx.layout(shadow_handle_), VK_ATTACHMENT_LOAD_OP_CLEAR,
+            VK_ATTACHMENT_STORE_OP_STORE, clear_depth);
+        VkRenderingInfo rendering_info = rendering_ci(extent, nullptr, 0, &depth_att);
+        vkCmdBeginRendering(ctx.cmd(), &rendering_info);
+        set_viewport_and_scissor(ctx.cmd(), extent);
+        vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.pipeline());
+        vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4),
+                           &state.cascade_light_vps[c]);
+        vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.layout(), 0, 1, &shadow_set, 0,
+                                nullptr);
+        vkCmdBindVertexBuffers(ctx.cmd(), 0, 1, &state.geometry_vertex_buffer, &zero);
+        vkCmdBindIndexBuffer(ctx.cmd(), state.geometry_index_buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.indirect_buffer, 0, frame.draw_count_buffer, 0,
+                                      state.object_count, sizeof(VkDrawIndexedIndirectCommand));
+        vkCmdEndRendering(ctx.cmd());
+    }
 }
 
 // ---------------------------------------------------------------------------

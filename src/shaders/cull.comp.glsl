@@ -37,6 +37,9 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     vec4 light_dir;
     vec4 light_color;
     vec4 ambient;
+    mat4 light_vp1;
+    mat4 light_vp2;
+    vec4 cascade_splits;
     vec4 misc;  // x = object count, y = point light count
 } ubo;
 

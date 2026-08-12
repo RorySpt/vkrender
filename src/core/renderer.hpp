@@ -46,11 +46,14 @@ private:
         glm::mat4 prev_view_proj; // previous frame's jittered view-projection
         glm::vec4 jitter; // xy = current NDC jitter (TAA)
         glm::vec4 prev_jitter; // xy = previous frame's NDC jitter
-        glm::mat4 light_vp;
+        glm::mat4 light_vp; // cascade 0 light view-projection
         glm::vec4 camera_pos;
         glm::vec4 light_dir; // direction toward the directional light (normalized)
         glm::vec4 light_color;
         glm::vec4 ambient;
+        glm::mat4 light_vp1; // cascade 1 light view-projection
+        glm::mat4 light_vp2; // cascade 2 light view-projection
+        glm::vec4 cascade_splits; // xyz = cascade far-plane depths, w = unused
         glm::vec4 misc; // x = object count, y = point light count, zw = tile size px
     };
 
@@ -70,6 +73,7 @@ private:
 
     static constexpr uint32_t kBindlessTextureCount = 16;
     static constexpr uint32_t kShadowMapSize = 2048;
+    static constexpr uint32_t kShadowCascades = 3;
     static constexpr uint32_t kMaxPasses = 8; // cull, cluster, shadow, scene, ssao, taa, post, ui
     static constexpr uint32_t kCullWorkgroup = 64;
     static constexpr uint32_t kMaxPointLights = 64;
