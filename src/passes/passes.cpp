@@ -8,9 +8,95 @@
 #include <imgui_impl_vulkan.h>
 
 #include <algorithm>
+#include <array>
 
 namespace vkengine
 {
+
+namespace
+{
+
+    // Inserts a single color image layout transition. Used by passes that run
+    // several internal stages (SSAO blur, bloom chain); the render graph only
+    // synchronizes between passes.
+    void transition_color_image(VkCommandBuffer cmd, VkImage image, VkImageLayout old_layout,
+                                VkImageLayout new_layout, VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
+                                VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access)
+    {
+        VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        barrier.srcStageMask = src_stage;
+        barrier.srcAccessMask = src_access;
+        barrier.dstStageMask = dst_stage;
+        barrier.dstAccessMask = dst_access;
+        barrier.oldLayout = old_layout;
+        barrier.newLayout = new_layout;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = image;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.imageMemoryBarrierCount = 1;
+        dep.pImageMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(cmd, &dep);
+    }
+
+    // Skips the descriptor write when the bound image views/layouts are
+    // unchanged since the last frame (transient pool views are stable once the
+    // pool is warm). cached_views/cached_layouts must hold at least `count`
+    // entries.
+    void update_set_if_changed(VkDevice device, VkDescriptorSet set, const VkDescriptorImageInfo* infos,
+                               uint32_t count, VkImageView* cached_views, VkImageLayout* cached_layouts)
+    {
+        bool changed = false;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            if (cached_views[i] != infos[i].imageView || cached_layouts[i] != infos[i].imageLayout)
+            {
+                cached_views[i] = infos[i].imageView;
+                cached_layouts[i] = infos[i].imageLayout;
+                changed = true;
+            }
+        }
+        if (!changed)
+            return;
+        VkWriteDescriptorSet writes[3]{};
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[i].dstSet = set;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[i].pImageInfo = &infos[i];
+        }
+        vkUpdateDescriptorSets(device, count, writes, 0, nullptr);
+    }
+
+    // Records a fullscreen triangle pass drawing into one color attachment.
+    void draw_fullscreen(VkCommandBuffer cmd, const Pipeline& pipeline, VkDescriptorSet set,
+                         VkImageView target_view, VkImageLayout target_layout, VkExtent2D target_extent,
+                         const glm::vec4* push_constant)
+    {
+        VkClearValue clear_color;
+        clear_color.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+        VkRenderingAttachmentInfo color_att =
+            rendering_attachment(target_view, target_layout, VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                 VK_ATTACHMENT_STORE_OP_STORE, clear_color);
+        VkRenderingInfo rendering_info = rendering_ci(target_extent, &color_att, 1, nullptr);
+        vkCmdBeginRendering(cmd, &rendering_info);
+        set_viewport_and_scissor(cmd, target_extent);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.pipeline());
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout(), 0, 1, &set, 0, nullptr);
+        if (push_constant)
+        {
+            vkCmdPushConstants(cmd, pipeline.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::vec4),
+                               push_constant);
+        }
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRendering(cmd);
+    }
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // CullPass
@@ -29,7 +115,16 @@ void CullPass::create(Context& ctx, RenderState& state)
 
 void CullPass::destroy(Context& ctx) { pipeline_.destroy(ctx.device()); }
 
-void CullPass::declare(ResourceBuilder&, RenderState&) {}
+void CullPass::declare(ResourceBuilder& b, RenderState& state)
+{
+    Frame& frame = *state.frame;
+    // The draw count is reset with vkCmdFillBuffer before the dispatch; the
+    // transfer -> compute transition between the two is inserted by the pass
+    // itself, so only the final states are declared here.
+    b.write_buffer(frame.draw_count_buffer, BufferUsage::StorageWrite);
+    b.write_buffer(frame.indirect_buffer, BufferUsage::StorageWrite);
+    b.read_buffer(frame.object_buffer, BufferUsage::StorageRead);
+}
 
 void CullPass::record(RecordContext& ctx, RenderState& state)
 {
@@ -74,7 +169,14 @@ void ClusterPass::create(Context& ctx, RenderState& state)
 
 void ClusterPass::destroy(Context& ctx) { pipeline_.destroy(ctx.device()); }
 
-void ClusterPass::declare(ResourceBuilder&, RenderState&) {}
+void ClusterPass::declare(ResourceBuilder& b, RenderState& state)
+{
+    // Writes the per-tile light list + grid, read back by the scene fragment
+    // shader; the graph inserts the compute -> fragment barrier automatically.
+    b.read_buffer(state.lights_buffer, BufferUsage::StorageRead);
+    b.write_buffer(state.tile_list_buffer, BufferUsage::StorageWrite);
+    b.write_buffer(state.tile_grid_buffer, BufferUsage::StorageWrite);
+}
 
 void ClusterPass::record(RecordContext& ctx, RenderState& state)
 {
@@ -96,27 +198,9 @@ void ClusterPass::record(RecordContext& ctx, RenderState& state)
     VkDescriptorSet sets[2] = {frame.ubo_set, state.lights_set};
     vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.layout(), 0, 2, sets, 0, nullptr);
 
-    uint32_t tiles_x = std::max(1u, state.extent.width / tile_px);
-    uint32_t tiles_y = std::max(1u, state.extent.height / tile_px);
+    uint32_t tiles_x = std::max(1u, (state.extent.width + tile_px - 1) / tile_px);
+    uint32_t tiles_y = std::max(1u, (state.extent.height + tile_px - 1) / tile_px);
     vkCmdDispatch(ctx.cmd(), (tiles_x + kWorkgroup - 1) / kWorkgroup, (tiles_y + kWorkgroup - 1) / kWorkgroup, 1);
-
-    // Make the cluster SSBO writes visible to the scene fragment shader reads.
-    VkBufferMemoryBarrier2 barriers[2]{};
-    for (VkBufferMemoryBarrier2& b : barriers)
-    {
-        b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
-        b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        b.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-        b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        b.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-        b.size = VK_WHOLE_SIZE;
-    }
-    barriers[0].buffer = state.tile_list_buffer;
-    barriers[1].buffer = state.tile_grid_buffer;
-    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dep.bufferMemoryBarrierCount = 2;
-    dep.pBufferMemoryBarriers = barriers;
-    vkCmdPipelineBarrier2(ctx.cmd(), &dep);
 }
 
 // ---------------------------------------------------------------------------
@@ -144,36 +228,23 @@ void ShadowPass::destroy(Context& ctx) { pipeline_.destroy(ctx.device()); }
 
 void ShadowPass::declare(ResourceBuilder& b, RenderState& state)
 {
+    Frame& frame = *state.frame;
     ImageDesc desc{
         state.depth_format, {kSize, kSize}, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
         VK_SAMPLE_COUNT_1_BIT, 1, 3}; // 3 cascade layers
     shadow_handle_ = b.add_external_image("shadowMap", state.shadow_image, state.shadow_view, desc,
                                           VK_IMAGE_LAYOUT_UNDEFINED, ResourceUsage::DepthWrite);
     state.shadow_handle = shadow_handle_;
+    // The indirect command + count buffers written by the cull pass: the graph
+    // inserts the compute -> draw-indirect barrier here.
+    b.read_buffer(frame.indirect_buffer, BufferUsage::IndirectRead);
+    b.read_buffer(frame.draw_count_buffer, BufferUsage::IndirectRead);
+    b.read_buffer(frame.object_buffer, BufferUsage::StorageRead);
 }
 
 void ShadowPass::record(RecordContext& ctx, RenderState& state)
 {
     Frame& frame = *state.frame;
-    // Make the culling pass's buffer writes visible to the indirect draw.
-    VkBufferMemoryBarrier2 barriers[2]{};
-    for (VkBufferMemoryBarrier2& b : barriers)
-    {
-        b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
-        b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        b.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-        b.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
-        b.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-        b.offset = 0;
-        b.size = VK_WHOLE_SIZE;
-    }
-    barriers[0].buffer = frame.indirect_buffer;
-    barriers[1].buffer = frame.draw_count_buffer;
-    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dep.bufferMemoryBarrierCount = 2;
-    dep.pBufferMemoryBarriers = barriers;
-    vkCmdPipelineBarrier2(ctx.cmd(), &dep);
-
     VkClearValue clear_depth;
     clear_depth.depthStencil = {1.0f, 0u};
     VkExtent2D extent = ctx.extent(shadow_handle_);
@@ -261,6 +332,7 @@ void ScenePass::destroy(Context& ctx)
 
 void ScenePass::declare(ResourceBuilder& b, RenderState& state)
 {
+    Frame& frame = *state.frame;
     color_handle_ =
         b.add_image("sceneColor", {state.color_format, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, state.samples},
                    ResourceUsage::ColorWrite);
@@ -286,6 +358,14 @@ void ScenePass::declare(ResourceBuilder& b, RenderState& state)
          VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT},
         ResourceUsage::DepthWrite);
     b.read_image(state.shadow_handle, ResourceUsage::DepthRead);
+    // SSBO / indirect buffers consumed by the draws; all graph-barriered.
+    b.read_buffer(frame.indirect_buffer, BufferUsage::IndirectRead);
+    b.read_buffer(frame.draw_count_buffer, BufferUsage::IndirectRead);
+    b.read_buffer(frame.object_buffer, BufferUsage::StorageRead);
+    b.read_buffer(frame.transparent_indirect_buffer, BufferUsage::IndirectRead);
+    b.read_buffer(state.tile_list_buffer, BufferUsage::StorageRead);
+    b.read_buffer(state.tile_grid_buffer, BufferUsage::StorageRead);
+    b.read_buffer(state.lights_buffer, BufferUsage::StorageRead);
     state.scene_resolve_handle = resolve_handle_;
     state.scene_velocity_handle = velocity_handle_;
     state.scene_depth_resolve_handle = depth_resolve_handle_;
@@ -446,6 +526,8 @@ void TaaPass::create(Context& ctx, RenderState& state)
             vkCmdPipelineBarrier2(cmd, &dep);
         });
     history_index_ = 0;
+    cached_views_ = {};
+    cached_layouts_ = {};
 }
 
 void TaaPass::destroy(Context& ctx)
@@ -498,17 +580,8 @@ void TaaPass::record(RecordContext& ctx, RenderState& state)
                                         ctx.layout(state.scene_velocity_handle)};
     VkDescriptorImageInfo history_info{sampler_, ctx.image_view(history_read_), ctx.layout(history_read_)};
     VkDescriptorImageInfo image_infos[3] = {current_info, velocity_info, history_info};
-    VkWriteDescriptorSet writes[3]{};
-    for (int i = 0; i < 3; ++i)
-    {
-        writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        writes[i].dstSet = sets_[state.frame_index];
-        writes[i].dstBinding = i;
-        writes[i].descriptorCount = 1;
-        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[i].pImageInfo = &image_infos[i];
-    }
-    vkUpdateDescriptorSets(ctx_->device(), 3, writes, 0, nullptr);
+    update_set_if_changed(ctx_->device(), sets_[state.frame_index], image_infos, 3, cached_views_.data(),
+                          cached_layouts_.data());
 
     VkClearValue clear_color;
     clear_color.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
@@ -530,6 +603,184 @@ void TaaPass::record(RecordContext& ctx, RenderState& state)
 }
 
 // ---------------------------------------------------------------------------
+// BloomPass
+// ---------------------------------------------------------------------------
+
+void BloomPass::create(Context& ctx, RenderState& state)
+{
+    VkDevice device = ctx.device();
+    ctx_ = &ctx;
+
+    VkDescriptorSetLayoutBinding bindings[2] = {
+        desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+        desc_set_layout_binding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+    };
+    VkDescriptorSetLayoutCreateInfo layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    layout_ci.bindingCount = 2;
+    layout_ci.pBindings = bindings;
+    vkCreateDescriptorSetLayout(device, &layout_ci, nullptr, &set_layout_);
+    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxFramesInFlight * kStages * 2};
+    VkDescriptorPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pool_ci.maxSets = kMaxFramesInFlight * kStages;
+    pool_ci.poolSizeCount = 1;
+    pool_ci.pPoolSizes = &pool_size;
+    vkCreateDescriptorPool(device, &pool_ci, nullptr, &pool_);
+    VkDescriptorSetAllocateInfo alloc_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    alloc_info.descriptorPool = pool_;
+    alloc_info.descriptorSetCount = 1;
+    alloc_info.pSetLayouts = &set_layout_;
+    for (uint32_t i = 0; i < kMaxFramesInFlight * kStages; ++i)
+    {
+        vkAllocateDescriptorSets(device, &alloc_info, &stage_sets_[i]);
+    }
+
+    auto vs = compile_glsl(load_shader_file("post.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "post.vert.glsl");
+    auto down_fs = compile_glsl(load_shader_file("bloom_down.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT,
+                                "bloom_down.frag.glsl");
+    auto up_fs =
+        compile_glsl(load_shader_file("bloom_up.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT, "bloom_up.frag.glsl");
+    if (vs.empty() || down_fs.empty() || up_fs.empty())
+    {
+        spdlog::critical("Failed to compile bloom shaders");
+        std::abort();
+    }
+    VertexLayout empty_layout;
+    VkPushConstantRange push_constant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::vec4)};
+    down_pipeline_ = Pipeline::create(ctx, vs, down_fs, empty_layout, {set_layout_}, &push_constant, 1,
+                                      std::vector<VkFormat>{state.color_format}, VK_FORMAT_UNDEFINED,
+                                      VK_SAMPLE_COUNT_1_BIT);
+    up_pipeline_ = Pipeline::create(ctx, vs, up_fs, empty_layout, {set_layout_}, nullptr, 0,
+                                    std::vector<VkFormat>{state.color_format}, VK_FORMAT_UNDEFINED,
+                                    VK_SAMPLE_COUNT_1_BIT);
+
+    VkSamplerCreateInfo sampler_info = sampler_ci(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 1.0f);
+    vkCreateSampler(device, &sampler_info, nullptr, &sampler_);
+    // Fresh sets have undefined descriptors; the caches must not suppress the
+    // first writes (view handles can be recycled after a pool reset).
+    set_views_ = {};
+    set_layouts_ = {};
+}
+
+void BloomPass::destroy(Context& ctx)
+{
+    VkDevice device = ctx.device();
+    if (pool_)
+        vkDestroyDescriptorPool(device, pool_, nullptr);
+    if (set_layout_)
+        vkDestroyDescriptorSetLayout(device, set_layout_, nullptr);
+    if (sampler_)
+        vkDestroySampler(device, sampler_, nullptr);
+    down_pipeline_.destroy(device);
+    up_pipeline_.destroy(device);
+}
+
+void BloomPass::declare(ResourceBuilder& b, RenderState& state)
+{
+    b.read_image(state.taa_output_handle, ResourceUsage::ShaderRead);
+    VkExtent2D half{std::max(1u, state.extent.width / 2), std::max(1u, state.extent.height / 2)};
+    VkExtent2D quarter{std::max(1u, state.extent.width / 4), std::max(1u, state.extent.height / 4)};
+    VkExtent2D eighth{std::max(1u, state.extent.width / 8), std::max(1u, state.extent.height / 8)};
+    half_handle_ = b.add_image(
+        "bloomHalf", {state.color_format, half, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT},
+        ResourceUsage::ColorWrite);
+    quarter_handle_ = b.add_image(
+        "bloomQuarter", {state.color_format, quarter, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT},
+        ResourceUsage::ColorWrite);
+    eighth_handle_ = b.add_image(
+        "bloomEighth", {state.color_format, eighth, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT},
+        ResourceUsage::ColorWrite);
+    up_handle_ = b.add_image(
+        "bloomUp", {state.color_format, half, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT},
+        ResourceUsage::ColorWrite);
+    state.bloom_handle = up_handle_;
+}
+
+void BloomPass::record(RecordContext& ctx, RenderState& state)
+{
+    VkDevice device = ctx_->device();
+    VkImageLayout read_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const uint32_t base = state.frame_index * kStages;
+
+    // Each stage has its own set: updating a set that is already bound in the
+    // command buffer being recorded would invalidate it, and the stages run
+    // back-to-back. Unchanged bindings skip the update once the pool is warm.
+    auto update_stage = [&](uint32_t stage, VkImageView src_view, VkImageLayout src_layout, VkImageView add_view,
+                            VkImageLayout add_layout) -> VkDescriptorSet
+    {
+        VkDescriptorSet set = stage_sets_[base + stage];
+        auto& set_views = set_views_[base + stage];
+        auto& set_layouts = set_layouts_[base + stage];
+        VkDescriptorImageInfo infos[2] = {{sampler_, src_view, src_layout}, {sampler_, add_view, add_layout}};
+        bool changed = false;
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            if (set_views[i] != infos[i].imageView || set_layouts[i] != infos[i].imageLayout)
+            {
+                set_views[i] = infos[i].imageView;
+                set_layouts[i] = infos[i].imageLayout;
+                changed = true;
+            }
+        }
+        if (changed)
+        {
+            VkWriteDescriptorSet writes[2]{};
+            for (uint32_t i = 0; i < 2; ++i)
+            {
+                writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                writes[i].dstSet = set;
+                writes[i].dstBinding = i;
+                writes[i].descriptorCount = 1;
+                writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                writes[i].pImageInfo = &infos[i];
+            }
+            vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+        }
+        return set;
+    };
+
+    VkImageLayout taa_layout = ctx.layout(state.taa_output_handle);
+    VkImageView taa_view = ctx.image_view(state.taa_output_handle);
+
+    // Stage 1: full-res HDR -> half. Exposure is applied exactly once, here.
+    VkDescriptorSet set = update_stage(0, taa_view, taa_layout, taa_view, taa_layout);
+    {
+        glm::vec4 pc(state.exposure, 0.0f, 0.0f, 0.0f);
+        draw_fullscreen(ctx.cmd(), down_pipeline_, set, ctx.image_view(half_handle_), ctx.layout(half_handle_),
+                        ctx.extent(half_handle_), &pc);
+        transition_color_image(ctx.cmd(), ctx.image(half_handle_), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                               read_layout, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                               VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    }
+    // Stage 2: half -> quarter.
+    set = update_stage(1, ctx.image_view(half_handle_), read_layout, ctx.image_view(half_handle_), read_layout);
+    {
+        glm::vec4 pc(1.0f, 0.0f, 0.0f, 0.0f);
+        draw_fullscreen(ctx.cmd(), down_pipeline_, set, ctx.image_view(quarter_handle_), ctx.layout(quarter_handle_),
+                        ctx.extent(quarter_handle_), &pc);
+        transition_color_image(ctx.cmd(), ctx.image(quarter_handle_), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                               read_layout, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                               VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    }
+    // Stage 3: quarter -> eighth.
+    set = update_stage(2, ctx.image_view(quarter_handle_), read_layout, ctx.image_view(quarter_handle_), read_layout);
+    {
+        glm::vec4 pc(1.0f, 0.0f, 0.0f, 0.0f);
+        draw_fullscreen(ctx.cmd(), down_pipeline_, set, ctx.image_view(eighth_handle_), ctx.layout(eighth_handle_),
+                        ctx.extent(eighth_handle_), &pc);
+        transition_color_image(ctx.cmd(), ctx.image(eighth_handle_), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                               read_layout, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                               VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    }
+    // Stage 4: eighth (bilinear upsample) + quarter -> half-res composite.
+    set = update_stage(3, ctx.image_view(eighth_handle_), read_layout, ctx.image_view(quarter_handle_), read_layout);
+    draw_fullscreen(ctx.cmd(), up_pipeline_, set, ctx.image_view(up_handle_), ctx.layout(up_handle_),
+                    ctx.extent(up_handle_), nullptr);
+}
+
+// ---------------------------------------------------------------------------
 // SsaoPass
 // ---------------------------------------------------------------------------
 
@@ -538,6 +789,7 @@ void SsaoPass::create(Context& ctx, RenderState& state)
     VkDevice device = ctx.device();
     ctx_ = &ctx;
 
+    // Stage 1 (hemisphere sampling): single depth input.
     VkDescriptorSetLayoutBinding binding =
         desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
     VkDescriptorSetLayoutCreateInfo layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -559,9 +811,35 @@ void SsaoPass::create(Context& ctx, RenderState& state)
         vkAllocateDescriptorSets(device, &alloc_info, &sets_[i]);
     }
 
+    // Stage 2 (bilateral blur): raw AO + depth inputs.
+    VkDescriptorSetLayoutBinding blur_bindings[2] = {
+        desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+        desc_set_layout_binding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+    };
+    VkDescriptorSetLayoutCreateInfo blur_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    blur_layout_ci.bindingCount = 2;
+    blur_layout_ci.pBindings = blur_bindings;
+    vkCreateDescriptorSetLayout(device, &blur_layout_ci, nullptr, &blur_set_layout_);
+    VkDescriptorPoolSize blur_pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxFramesInFlight * 2};
+    VkDescriptorPoolCreateInfo blur_pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    blur_pool_ci.maxSets = kMaxFramesInFlight;
+    blur_pool_ci.poolSizeCount = 1;
+    blur_pool_ci.pPoolSizes = &blur_pool_size;
+    vkCreateDescriptorPool(device, &blur_pool_ci, nullptr, &blur_pool_);
+    VkDescriptorSetAllocateInfo blur_alloc_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    blur_alloc_info.descriptorPool = blur_pool_;
+    blur_alloc_info.descriptorSetCount = 1;
+    blur_alloc_info.pSetLayouts = &blur_set_layout_;
+    for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
+    {
+        vkAllocateDescriptorSets(device, &blur_alloc_info, &blur_sets_[i]);
+    }
+
     auto vs = compile_glsl(load_shader_file("post.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "post.vert.glsl");
     auto fs = compile_glsl(load_shader_file("ssao.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT, "ssao.frag.glsl");
-    if (vs.empty() || fs.empty())
+    auto blur_fs = compile_glsl(load_shader_file("ssao_blur.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT,
+                                "ssao_blur.frag.glsl");
+    if (vs.empty() || fs.empty() || blur_fs.empty())
     {
         spdlog::critical("Failed to compile ssao shaders");
         std::abort();
@@ -570,26 +848,42 @@ void SsaoPass::create(Context& ctx, RenderState& state)
     VkPushConstantRange push_constant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SsaoPC)};
     pipeline_ = Pipeline::create(ctx, vs, fs, empty_layout, {set_layout_}, &push_constant, 1,
                                  std::vector<VkFormat>{state.ao_format}, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT);
+    blur_pipeline_ = Pipeline::create(ctx, vs, blur_fs, empty_layout, {blur_set_layout_}, nullptr, 0,
+                                      std::vector<VkFormat>{state.ao_format}, VK_FORMAT_UNDEFINED,
+                                      VK_SAMPLE_COUNT_1_BIT);
 
     VkSamplerCreateInfo sampler_info = sampler_ci(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 1.0f);
     vkCreateSampler(device, &sampler_info, nullptr, &sampler_);
+    cached_views_ = {};
+    cached_layouts_ = {};
+    blur_cached_views_ = {};
+    blur_cached_layouts_ = {};
 }
 
 void SsaoPass::destroy(Context& ctx)
 {
     VkDevice device = ctx.device();
+    if (blur_pool_)
+        vkDestroyDescriptorPool(device, blur_pool_, nullptr);
+    if (blur_set_layout_)
+        vkDestroyDescriptorSetLayout(device, blur_set_layout_, nullptr);
     if (pool_)
         vkDestroyDescriptorPool(device, pool_, nullptr);
     if (set_layout_)
         vkDestroyDescriptorSetLayout(device, set_layout_, nullptr);
     if (sampler_)
         vkDestroySampler(device, sampler_, nullptr);
+    blur_pipeline_.destroy(device);
     pipeline_.destroy(device);
 }
 
 void SsaoPass::declare(ResourceBuilder& b, RenderState& state)
 {
     b.read_image(state.scene_depth_resolve_handle, ResourceUsage::DepthRead);
+    ao_raw_handle_ = b.add_image("ssaoRaw",
+                                 {state.ao_format, state.extent,
+                                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT},
+                                 ResourceUsage::ColorWrite);
     ao_handle_ = b.add_image("ssaoAO",
                              {state.ao_format, state.extent,
                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT},
@@ -599,36 +893,62 @@ void SsaoPass::declare(ResourceBuilder& b, RenderState& state)
 
 void SsaoPass::record(RecordContext& ctx, RenderState& state)
 {
-    VkDescriptorImageInfo image_info{sampler_, ctx.image_view(state.scene_depth_resolve_handle),
-                                     ctx.layout(state.scene_depth_resolve_handle)};
-    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = sets_[state.frame_index];
-    write.dstBinding = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo = &image_info;
-    vkUpdateDescriptorSets(ctx_->device(), 1, &write, 0, nullptr);
+    // Stage 1: hemisphere sampling into the raw AO buffer.
+    {
+        VkDescriptorImageInfo image_info{sampler_, ctx.image_view(state.scene_depth_resolve_handle),
+                                         ctx.layout(state.scene_depth_resolve_handle)};
+        update_set_if_changed(ctx_->device(), sets_[state.frame_index], &image_info, 1, cached_views_.data(),
+                              cached_layouts_.data());
+        VkClearValue clear_color;
+        clear_color.color = {{1.0f, 1.0f, 1.0f, 1.0f}};
+        VkRenderingAttachmentInfo color_att =
+            rendering_attachment(ctx.image_view(ao_raw_handle_), ctx.layout(ao_raw_handle_), VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                VK_ATTACHMENT_STORE_OP_STORE, clear_color);
+        VkRenderingInfo rendering_info = rendering_ci(ctx.extent(ao_raw_handle_), &color_att, 1, nullptr);
+        vkCmdBeginRendering(ctx.cmd(), &rendering_info);
+        set_viewport_and_scissor(ctx.cmd(), ctx.extent(ao_raw_handle_));
+        vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.pipeline());
+        vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.layout(), 0, 1,
+                                &sets_[state.frame_index], 0, nullptr);
+        float aspect = static_cast<float>(state.extent.width) / static_cast<float>(std::max(1u, state.extent.height));
+        SsaoPC pc{
+            glm::vec4(static_cast<float>(state.extent.width), static_cast<float>(state.extent.height),
+                      1.0f / static_cast<float>(state.extent.width), 1.0f / static_cast<float>(state.extent.height)),
+            glm::vec4(std::tan(glm::radians(30.0f)), std::tan(glm::radians(30.0f)) * aspect, 0.1f, 100.0f),
+            glm::vec4(0.3f, 1.0f, 0.02f, 0.0f)};
+        vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+        vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
+        vkCmdEndRendering(ctx.cmd());
+    }
 
-    VkClearValue clear_color;
-    clear_color.color = {{1.0f, 1.0f, 1.0f, 1.0f}};
-    VkRenderingAttachmentInfo color_att =
-        rendering_attachment(ctx.image_view(ao_handle_), ctx.layout(ao_handle_), VK_ATTACHMENT_LOAD_OP_CLEAR,
-                            VK_ATTACHMENT_STORE_OP_STORE, clear_color);
-    VkRenderingInfo rendering_info = rendering_ci(ctx.extent(ao_handle_), &color_att, 1, nullptr);
-    vkCmdBeginRendering(ctx.cmd(), &rendering_info);
-    set_viewport_and_scissor(ctx.cmd(), ctx.extent(ao_handle_));
-    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.pipeline());
-    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.layout(), 0, 1,
-                            &sets_[state.frame_index], 0, nullptr);
-    float aspect = static_cast<float>(state.extent.width) / static_cast<float>(std::max(1u, state.extent.height));
-    SsaoPC pc{
-        glm::vec4(static_cast<float>(state.extent.width), static_cast<float>(state.extent.height),
-                  1.0f / static_cast<float>(state.extent.width), 1.0f / static_cast<float>(state.extent.height)),
-        glm::vec4(std::tan(glm::radians(30.0f)), std::tan(glm::radians(30.0f)) * aspect, 0.1f, 100.0f),
-        glm::vec4(0.3f, 1.0f, 0.02f, 0.0f)};
-    vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
-    vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
-    vkCmdEndRendering(ctx.cmd());
+    // Make the raw AO readable by the blur stage.
+    transition_color_image(ctx.cmd(), ctx.image(ao_raw_handle_), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                           VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                           VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
+    // Stage 2: depth-aware bilateral blur into the final AO buffer.
+    {
+        VkDescriptorImageInfo image_infos[2] = {
+            {sampler_, ctx.image_view(ao_raw_handle_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {sampler_, ctx.image_view(state.scene_depth_resolve_handle), ctx.layout(state.scene_depth_resolve_handle)}};
+        update_set_if_changed(ctx_->device(), blur_sets_[state.frame_index], image_infos, 2,
+                              blur_cached_views_.data(), blur_cached_layouts_.data());
+
+        VkClearValue clear_color;
+        clear_color.color = {{1.0f, 1.0f, 1.0f, 1.0f}};
+        VkRenderingAttachmentInfo color_att =
+            rendering_attachment(ctx.image_view(ao_handle_), ctx.layout(ao_handle_), VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                VK_ATTACHMENT_STORE_OP_STORE, clear_color);
+        VkRenderingInfo rendering_info = rendering_ci(ctx.extent(ao_handle_), &color_att, 1, nullptr);
+        vkCmdBeginRendering(ctx.cmd(), &rendering_info);
+        set_viewport_and_scissor(ctx.cmd(), ctx.extent(ao_handle_));
+        vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, blur_pipeline_.pipeline());
+        vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, blur_pipeline_.layout(), 0, 1,
+                                &blur_sets_[state.frame_index], 0, nullptr);
+        vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
+        vkCmdEndRendering(ctx.cmd());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -640,15 +960,16 @@ void PostPass::create(Context& ctx, RenderState& state)
     VkDevice device = ctx.device();
     ctx_ = &ctx;
 
-    VkDescriptorSetLayoutBinding bindings[2] = {
+    VkDescriptorSetLayoutBinding bindings[3] = {
         desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
         desc_set_layout_binding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+        desc_set_layout_binding(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
     };
     VkDescriptorSetLayoutCreateInfo layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layout_ci.bindingCount = 2;
+    layout_ci.bindingCount = 3;
     layout_ci.pBindings = bindings;
     vkCreateDescriptorSetLayout(device, &layout_ci, nullptr, &set_layout_);
-    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxFramesInFlight * 2};
+    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxFramesInFlight * 3};
     VkDescriptorPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool_ci.maxSets = kMaxFramesInFlight;
     pool_ci.poolSizeCount = 1;
@@ -673,8 +994,8 @@ void PostPass::create(Context& ctx, RenderState& state)
     VertexLayout empty_layout;
     struct PostParams
     {
-        glm::vec4 params;  // exposure, bloom intensity, bloom threshold, unused
-        glm::vec4 grade;   // contrast, saturation, bloom radius px, unused
+        glm::vec4 params;  // exposure, bloom intensity, unused, ao strength
+        glm::vec4 grade;   // contrast, saturation, unused, unused
         glm::vec4 sharpen; // sharpen amount, 0,0,0
     };
     static_assert(sizeof(PostParams) == 48);
@@ -684,6 +1005,8 @@ void PostPass::create(Context& ctx, RenderState& state)
 
     VkSamplerCreateInfo sampler_info = sampler_ci(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 1.0f);
     vkCreateSampler(device, &sampler_info, nullptr, &sampler_);
+    cached_views_ = {};
+    cached_layouts_ = {};
 }
 
 void PostPass::destroy(Context& ctx)
@@ -702,6 +1025,7 @@ void PostPass::declare(ResourceBuilder& b, RenderState& state)
 {
     b.read_image(state.taa_output_handle, ResourceUsage::ShaderRead);
     b.read_image(state.ao_handle, ResourceUsage::ShaderRead);
+    b.read_image(state.bloom_handle, ResourceUsage::ShaderRead);
     ImageDesc swap_desc{state.swap_format, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
     present_handle_ = b.add_external_image("swapchain", swap_image_, swap_view_, swap_desc, VK_IMAGE_LAYOUT_UNDEFINED,
                                          ResourceUsage::ColorWrite);
@@ -710,16 +1034,13 @@ void PostPass::declare(ResourceBuilder& b, RenderState& state)
 
 void PostPass::record(RecordContext& ctx, RenderState& state)
 {
-    VkDescriptorImageInfo image_info{sampler_, ctx.image_view(state.taa_output_handle),
-                                     ctx.layout(state.taa_output_handle)};
-    VkDescriptorImageInfo ao_info{sampler_, ctx.image_view(state.ao_handle), ctx.layout(state.ao_handle)};
-    VkWriteDescriptorSet writes[2] = {
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets_[state.frame_index], 0, 0, 1,
-         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &image_info, nullptr, nullptr},
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets_[state.frame_index], 1, 0, 1,
-         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ao_info, nullptr, nullptr},
+    VkDescriptorImageInfo image_infos[3] = {
+        {sampler_, ctx.image_view(state.taa_output_handle), ctx.layout(state.taa_output_handle)},
+        {sampler_, ctx.image_view(state.ao_handle), ctx.layout(state.ao_handle)},
+        {sampler_, ctx.image_view(state.bloom_handle), ctx.layout(state.bloom_handle)},
     };
-    vkUpdateDescriptorSets(ctx_->device(), 2, writes, 0, nullptr);
+    update_set_if_changed(ctx_->device(), sets_[state.frame_index], image_infos, 3, cached_views_.data(),
+                          cached_layouts_.data());
 
     VkClearValue clear_color;
     clear_color.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
@@ -739,8 +1060,8 @@ void PostPass::record(RecordContext& ctx, RenderState& state)
         glm::vec4 sharpen;
     };
     PostParams params{};
-    params.params = glm::vec4(state.exposure, 0.45f, 0.9f, 0.40f); // exposure, bloom int, bloom thresh, ao strength
-    params.grade = glm::vec4(1.02f, 1.08f, 2.0f, 0.0f); // contrast, saturation, bloom radius px
+    params.params = glm::vec4(state.exposure, 0.45f, 0.0f, 0.40f); // exposure, bloom intensity, unused, ao strength
+    params.grade = glm::vec4(1.02f, 1.08f, 0.0f, 0.0f); // contrast, saturation
     params.sharpen = glm::vec4(0.25f, 0.0f, 0.0f, 0.0f); // sharpen amount
     vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
     vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);

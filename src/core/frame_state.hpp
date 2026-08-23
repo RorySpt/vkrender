@@ -85,8 +85,9 @@ struct RenderState
     ResourceHandle scene_resolve_handle = kInvalidHandle;
     ResourceHandle scene_velocity_handle = kInvalidHandle;
     ResourceHandle scene_depth_resolve_handle = kInvalidHandle; // single-sample depth
-    ResourceHandle ao_handle = kInvalidHandle; // SSAO factor (R8)
+    ResourceHandle ao_handle = kInvalidHandle; // blurred SSAO factor (R8)
     ResourceHandle taa_output_handle = kInvalidHandle;
+    ResourceHandle bloom_handle = kInvalidHandle; // half-res bloom result (RGBA16F)
     ResourceHandle present_handle = kInvalidHandle;
 };
 

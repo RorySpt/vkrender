@@ -49,7 +49,7 @@ void main() {
     vec3 t = normalize(random - normal * dot(random, normal));
     vec3 bt = cross(normal, t); bt = normalize(bt);
 
-    const int kSamples = 16;
+    const int kSamples = 24;
     float ao = 0.0;
     for (int i = 0; i < kSamples; ++i) {
         // Golden-angle spiral hemisphere directions (into the surface).

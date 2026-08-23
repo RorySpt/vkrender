@@ -30,7 +30,7 @@ layout(set = 1, binding = 0) uniform SceneUBO {
     vec4 ambient;
     mat4 light_vp1;
     mat4 light_vp2;
-    vec4 cascade_splits;
+    vec4 cascade_splits; // xyz = cascade far-plane depths, w = 1/shadowMapSize
     vec4 misc;       // x = object count, y = light count, z = tile size px, w = tiles_x
 } ubo;
 
@@ -75,27 +75,42 @@ float geometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
            geometrySchlickGGX(max(dot(N, L), 0.0), roughness);
 }
 
-// Cascade shadow sampling: pick the cascade from the view-space depth (from the
-// camera), then sample that cascade's layer of the depth array with the matching
-// light view-projection.
-float computeShadow(vec3 worldPos) {
-    // Cascade selection uses the camera-space depth (forward distance). Under a
-    // perspective projection clip.w == -viewZ, which matches the cascade split
-    // distances (near..far). Do NOT use Euclidean length(): it diverges toward
-    // the screen edges and mis-selects the cascade at the split seams.
-    float viewDepth = (ubo.view_proj * vec4(worldPos, 1.0)).w;
-    int cascade = 0;
-    if (viewDepth > ubo.cascade_splits.x) cascade = 1;
-    if (viewDepth > ubo.cascade_splits.y) cascade = 2;
-    mat4 lvp = cascade == 0 ? ubo.light_vp : (cascade == 1 ? ubo.light_vp1 : ubo.light_vp2);
-
+// One cascade's shadow lookup: 4-tap PCF over the depth-array layer.
+float sampleCascade(vec3 worldPos, mat4 lvp, int layer) {
     vec4 lightPos = lvp * vec4(worldPos, 1.0);
     vec3 ndc = lightPos.xyz / lightPos.w;
     vec3 uvz = vec3(ndc.xy * 0.5 + 0.5, ndc.z);
     if (uvz.x < 0.0 || uvz.x > 1.0 || uvz.y < 0.0 || uvz.y > 1.0 || uvz.z < 0.0 || uvz.z > 1.0) {
         return 1.0; // outside the cascade shadow volume -> fully lit
     }
-    return texture(uShadowMap, vec4(uvz.xy, float(cascade), uvz.z));
+    float texel = ubo.cascade_splits.w; // 1 / shadow map size
+    const vec2 kOffsets[4] = vec2[4](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
+    float sum = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        sum += texture(uShadowMap, vec4(uvz.xy + kOffsets[i] * texel * 0.5, float(layer), uvz.z));
+    }
+    return sum * 0.25;
+}
+
+// Cascade shadow sampling: pick the cascade from the view-space depth (from the
+// camera), then sample that cascade's layer of the depth array with the matching
+// light view-projection. The last ~15% of each cascade blends into the next so
+// the split seams are invisible.
+float computeShadow(vec3 worldPos) {
+    // Cascade selection uses the camera-space depth (forward distance). Under a
+    // perspective projection clip.w == -viewZ, which matches the cascade split
+    // distances (near..far). Do NOT use Euclidean length(): it diverges toward
+    // the screen edges and mis-selects the cascade at the split seams.
+    float viewDepth = (ubo.view_proj * vec4(worldPos, 1.0)).w;
+    if (viewDepth < ubo.cascade_splits.x) {
+        float blend = smoothstep(ubo.cascade_splits.x * 0.85, ubo.cascade_splits.x, viewDepth);
+        return mix(sampleCascade(worldPos, ubo.light_vp, 0), sampleCascade(worldPos, ubo.light_vp1, 1), blend);
+    }
+    if (viewDepth < ubo.cascade_splits.y) {
+        float blend = smoothstep(ubo.cascade_splits.y * 0.85, ubo.cascade_splits.y, viewDepth);
+        return mix(sampleCascade(worldPos, ubo.light_vp1, 1), sampleCascade(worldPos, ubo.light_vp2, 2), blend);
+    }
+    return sampleCascade(worldPos, ubo.light_vp2, 2);
 }
 
 void main() {

@@ -6,17 +6,22 @@ automatically. Runs on Vulkan 1.3+ (dynamic rendering, no `VkRenderPass`/subpass
 
 ## Features
 
-- **Render graph**: declarative passes, automatic layout transitions + barriers,
-  transient attachment pool with cross-frame reuse, per-pass GPU timestamps.
+- **Render graph**: declarative passes, automatic layout transitions + barriers
+  for images **and buffers**, transient attachment pool with cross-frame reuse
+  and **in-frame memory aliasing** (liveness-based packing into per-frame alias
+  heaps), per-pass GPU timestamps.
 - **Rendering**
-  - Cook-Torrance PBR with a directional light (PCF shadow map) plus **5 point
+  - Cook-Torrance PBR with a directional light (**3 cascades, 4-tap PCF with
+    cascade blending and texel-snapped stabilized splits**) plus **5 point
     lights** (SSBO lighting loop with physically-based falloff).
   - **Real IBL** (procedural sky → equirect → cubemap → irradiance / prefiltered
     specular / BRDF LUT) with an analytic sky backdrop.
   - **TAA** (Halton-sampled jitter, motion vectors from `prevModel`/`prevViewProj`,
     history-resampling with 3×3 neighborhood clamp, dual ping-pong buffers).
+  - **SSAO** with a depth-aware bilateral blur (no silhouette halos).
   - 4× MSAA with dynamic-rendering resolve and an HDR intermediate (16-bit),
-    **ACES filmic** tonemapping + exposure.
+    **ACES filmic** tonemapping + exposure + a **down/up-sample bloom chain**
+    (half / quarter / eighth resolution, composited in the post pass).
   - Bindless texture array over `VK_EXT_descriptor_indexing`.
 - **GPU-driven scene**: object data in an SSBO, **compute frustum culling**, and
   `vkCmdDrawIndexedIndirectCount`. Vertices are 16-byte compressed (half positions,

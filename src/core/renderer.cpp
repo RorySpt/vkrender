@@ -14,12 +14,13 @@
 #include <cstring>
 #include <filesystem>
 
-constexpr const char* kPassNames[] = {"cull", "cluster", "shadow", "scene", "ssao", "taa", "post", "ui"};
+constexpr const char* kPassNames[] = {"cull", "cluster", "shadow", "scene", "ssao", "taa", "bloom", "post", "ui"};
 
 constexpr const char* kShaderFiles[] = {"scene.vert.glsl", "scene.frag.glsl", "shadow.vert.glsl", "shadow.frag.glsl",
                                         "post.vert.glsl",  "post.frag.glsl",  "cull.comp.glsl",   "cluster.comp.glsl",
                                         "sky.vert.glsl",   "sky.frag.glsl",   "taa.vert.glsl",    "taa.frag.glsl",
-                                        "ssao.frag.glsl"};
+                                        "ssao.frag.glsl",  "ssao_blur.frag.glsl", "bloom_down.frag.glsl",
+                                        "bloom_up.frag.glsl"};
 
 namespace vkengine
 {
@@ -52,6 +53,7 @@ bool Renderer::init(App& app)
     ibl_.init(ctx_);
     create_shadow_map();
     create_descriptors();
+    create_cluster_buffers();
     create_dynamic_buffers();
     scene_.build_demo_scene(model_, ground_mesh_id_);
     stream_async_meshes();
@@ -75,6 +77,7 @@ void Renderer::destroy()
     destroy_geometry();
     destroy_object_buffers();
     destroy_dynamic_buffers();
+    destroy_cluster_buffers();
     destroy_descriptors();
     ibl_.destroy(ctx_);
     model_.destroy(ctx_);
@@ -176,9 +179,11 @@ void Renderer::recreate_swapchain()
     }
     pool_.reset(); // old-size transient attachments no longer needed
     destroy_passes(); // rebuild pipelines + swapchain-sized TAA history
+    destroy_cluster_buffers(); // tile grid is sized from the old extent
     destroy_present_semaphores();
     swap_.destroy(ctx_);
     create_swapchain(); // updates state_.extent/swap_format
+    create_cluster_buffers();
     create_passes();
     create_present_semaphores();
     spdlog::info("Swapchain recreated: {}x{}", swap_.extent().width, swap_.extent().height);
@@ -549,18 +554,6 @@ void Renderer::destroy_dynamic_buffers()
         vmaFreeMemory(ctx_.allocator(), lights_alloc_);
         lights_buffer_ = VK_NULL_HANDLE;
     }
-    if (tile_list_buffer_)
-    {
-        vkDestroyBuffer(ctx_.device(), tile_list_buffer_, nullptr);
-        vmaFreeMemory(ctx_.allocator(), tile_list_alloc_);
-        tile_list_buffer_ = VK_NULL_HANDLE;
-    }
-    if (tile_grid_buffer_)
-    {
-        vkDestroyBuffer(ctx_.device(), tile_grid_buffer_, nullptr);
-        vmaFreeMemory(ctx_.allocator(), tile_grid_alloc_);
-        tile_grid_buffer_ = VK_NULL_HANDLE;
-    }
 }
 
 void Renderer::create_descriptors()
@@ -577,21 +570,9 @@ void Renderer::create_descriptors()
     create_host_buffer(ctx_.allocator(), kMaxPointLights * sizeof(PointLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                      lights_buffer_, lights_alloc_, lights_mapped_);
     // Tiled-light cluster SSBOs (GPU-written): per-tile light list + grid header.
-    VkBufferCreateInfo list_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    list_ci.size = static_cast<VkDeviceSize>(kMaxTiles) * kMaxLightsPerTile * sizeof(uint32_t);
-    list_ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    VmaAllocationCreateInfo list_alloc_info{};
-    list_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    vmaCreateBuffer(ctx_.allocator(), &list_ci, &list_alloc_info, &tile_list_buffer_, &tile_list_alloc_, nullptr);
-    VkBufferCreateInfo grid_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    grid_ci.size = static_cast<VkDeviceSize>(kMaxTiles) * 2 * sizeof(uint32_t);
-    grid_ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    VmaAllocationCreateInfo grid_alloc_info{};
-    grid_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    vmaCreateBuffer(ctx_.allocator(), &grid_ci, &grid_alloc_info, &tile_grid_buffer_, &tile_grid_alloc_, nullptr);
+    // These are sized from the current extent in create_cluster_buffers() so the
+    // tiled light grid survives any window size.
     state_.lights_buffer = lights_buffer_;
-    state_.tile_list_buffer = tile_list_buffer_;
-    state_.tile_grid_buffer = tile_grid_buffer_;
 
     // scene pass: per-frame camera/light UBO (set 1), also read by the cull compute
     VkDescriptorSetLayoutBinding ubo_binding =
@@ -774,18 +755,65 @@ void Renderer::create_descriptors()
     light_alloc_info.pSetLayouts = &state_.lights_layout;
     vkAllocateDescriptorSets(device, &light_alloc_info, &state_.lights_set);
 
+    // Binding 0 points at the point-light SSBO; bindings 1/2 (tile list + grid)
+    // are written by create_cluster_buffers() once the extent-sized buffers exist.
     VkDescriptorBufferInfo lights_info{lights_buffer_, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet light_write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 0, 0, 1,
+                                        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &lights_info, nullptr};
+    vkUpdateDescriptorSets(device, 1, &light_write, 0, nullptr);
+}
+
+void Renderer::create_cluster_buffers()
+{
+    VkDevice device = ctx_.device();
+    const uint32_t tiles_x = std::max(1u, (state_.extent.width + kClusterTileSize - 1) / kClusterTileSize);
+    const uint32_t tiles_y = std::max(1u, (state_.extent.height + kClusterTileSize - 1) / kClusterTileSize);
+    const uint32_t tiles = tiles_x * tiles_y;
+
+    VkBufferCreateInfo list_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    list_ci.size = static_cast<VkDeviceSize>(tiles) * kMaxLightsPerTile * sizeof(uint32_t);
+    list_ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    VmaAllocationCreateInfo list_alloc_info{};
+    list_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    vmaCreateBuffer(ctx_.allocator(), &list_ci, &list_alloc_info, &tile_list_buffer_, &tile_list_alloc_, nullptr);
+
+    VkBufferCreateInfo grid_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    grid_ci.size = static_cast<VkDeviceSize>(tiles) * 2 * sizeof(uint32_t);
+    grid_ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    VmaAllocationCreateInfo grid_alloc_info{};
+    grid_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    vmaCreateBuffer(ctx_.allocator(), &grid_ci, &grid_alloc_info, &tile_grid_buffer_, &tile_grid_alloc_, nullptr);
+    state_.tile_list_buffer = tile_list_buffer_;
+    state_.tile_grid_buffer = tile_grid_buffer_;
+
+    // Re-point set 3 bindings 1/2 at the fresh buffers.
     VkDescriptorBufferInfo tiles_info{tile_list_buffer_, 0, VK_WHOLE_SIZE};
     VkDescriptorBufferInfo grid_info{tile_grid_buffer_, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet light_writes[3] = {
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 0, 0, 1,
-         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &lights_info, nullptr},
+    VkWriteDescriptorSet writes[2] = {
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 1, 0, 1,
          VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &tiles_info, nullptr},
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 2, 0, 1,
          VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &grid_info, nullptr},
     };
-    vkUpdateDescriptorSets(device, 3, light_writes, 0, nullptr);
+    vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+    spdlog::info("Tiled cluster buffers created ({}x{} tiles)", tiles_x, tiles_y);
+}
+
+void Renderer::destroy_cluster_buffers()
+{
+    VkDevice device = ctx_.device();
+    if (tile_grid_buffer_)
+    {
+        vkDestroyBuffer(device, tile_grid_buffer_, nullptr);
+        vmaFreeMemory(ctx_.allocator(), tile_grid_alloc_);
+        tile_grid_buffer_ = VK_NULL_HANDLE;
+    }
+    if (tile_list_buffer_)
+    {
+        vkDestroyBuffer(device, tile_list_buffer_, nullptr);
+        vmaFreeMemory(ctx_.allocator(), tile_list_alloc_);
+        tile_list_buffer_ = VK_NULL_HANDLE;
+    }
 }
 
 void Renderer::destroy_descriptors()
@@ -875,6 +903,7 @@ void Renderer::create_passes()
     scene_pass_.create(ctx_, state_);
     ssao_pass_.create(ctx_, state_);
     taa_pass_.create(ctx_, state_);
+    bloom_pass_.create(ctx_, state_);
     post_pass_.create(ctx_, state_);
     ui_pass_.create(ctx_, state_);
 }
@@ -883,6 +912,7 @@ void Renderer::destroy_passes()
 {
     ui_pass_.destroy(ctx_);
     post_pass_.destroy(ctx_);
+    bloom_pass_.destroy(ctx_);
     taa_pass_.destroy(ctx_);
     ssao_pass_.destroy(ctx_);
     scene_pass_.destroy(ctx_);
@@ -991,14 +1021,16 @@ void Renderer::fill_objects(Frame& frame, float time)
     *count = frame.transparent_count;
 }
 
-void Renderer::stream_async_meshes()
+uint32_t Renderer::stream_async_meshes()
 {
     std::vector<std::pair<uint32_t, AsyncMesh>> completed;
     if (asset_loader_.poll_ready(completed) == 0)
-        return;
+        return 0;
 
     for (auto& [id, mesh] : completed)
     {
+        const uint64_t vert_count = mesh.vertices.size();
+        const uint64_t index_count = mesh.indices.size();
         uint32_t mesh_id = scene_.add_mesh(std::move(mesh.vertices), std::move(mesh.indices));
         // Spawn a small ring of streamed objects around the scene.
         constexpr int k_streamed = 8;
@@ -1016,8 +1048,9 @@ void Renderer::stream_async_meshes()
             o.group = 1;
             scene_.add_object(o);
         }
-        spdlog::info("Streamed async mesh {} ({} verts, {} indices)", id, mesh.vertices.size(), mesh.indices.size());
+        spdlog::info("Streamed async mesh {} ({} verts, {} indices)", id, vert_count, index_count);
     }
+    return static_cast<uint32_t>(completed.size());
 }
 
 void Renderer::build_geometry()
@@ -1154,8 +1187,20 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
         // farthest = -minZ. Keep a floor so the near plane isn't paper-thin.
         float near_d = std::max(-aabb_max.z, 0.1f);
         float far_d = std::max(-aabb_min.z, near_d + 10.0f); // not paper-thin
+        // Snap the ortho box center to the shadow texel grid so the shadow map
+        // does not shimmer while the camera translates (stabilized cascades).
+        const float half_w = (aabb_max.x - aabb_min.x) * 0.5f;
+        const float half_h = (aabb_max.y - aabb_min.y) * 0.5f;
+        const float texel_w = (2.0f * half_w) / static_cast<float>(kShadowMapSize);
+        const float texel_h = (2.0f * half_h) / static_cast<float>(kShadowMapSize);
+        float center_x = (aabb_min.x + aabb_max.x) * 0.5f;
+        float center_y = (aabb_min.y + aabb_max.y) * 0.5f;
+        if (texel_w > 0.0f)
+            center_x = std::round(center_x / texel_w) * texel_w;
+        if (texel_h > 0.0f)
+            center_y = std::round(center_y / texel_h) * texel_h;
         glm::mat4 light_proj =
-            glm::orthoRH_ZO(aabb_min.x, aabb_max.x, aabb_min.y, aabb_max.y, near_d, far_d);
+            glm::orthoRH_ZO(center_x - half_w, center_x + half_w, center_y - half_h, center_y + half_h, near_d, far_d);
         light_proj[1][1] *= -1.0f;
         cascade_vps[c] = light_proj * light_view;
     }
@@ -1176,7 +1221,8 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     ubo->light_vp = cascade_vps[0];
     ubo->light_vp1 = cascade_vps[1];
     ubo->light_vp2 = cascade_vps[2];
-    ubo->cascade_splits = glm::vec4(cascade_splits_arr[0], cascade_splits_arr[1], cascade_splits_arr[2], 0.0f);
+    ubo->cascade_splits = glm::vec4(cascade_splits_arr[0], cascade_splits_arr[1], cascade_splits_arr[2],
+                                     1.0f / static_cast<float>(kShadowMapSize)); // w = PCF texel size
     ubo->camera_pos = glm::vec4(eye, 1.0f);
     ubo->light_dir = glm::vec4(light_dir, 0.0f);
     ubo->light_color = glm::vec4(1.6f, 1.35f, 1.05f, 1.0f); // HDR intensity (warm sunlight)
@@ -1194,6 +1240,18 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
 void Renderer::draw_frame()
 {
     check_shader_hot_reload();
+    // The async loader is polled every frame; when a decoded mesh lands the
+    // concatenated geometry, mesh SSBO and per-frame object buffers are rebuilt
+    // (the device is idled first, a one-time cost per injection).
+    if (stream_async_meshes() > 0)
+    {
+        vkDeviceWaitIdle(ctx_.device());
+        destroy_geometry();
+        destroy_object_buffers();
+        build_geometry();
+        build_mesh_data();
+        create_object_buffers();
+    }
     // Minimized or zero-size surface: there is nothing to render to. Wait for a
     // window event (restore/resize) instead of spinning or rebuilding the
     // swapchain with an invalid 0x0 extent.
@@ -1318,6 +1376,7 @@ ResourceHandle Renderer::build_graph(VkImage swapImage, VkImageView swapView)
     add(scene_pass_);
     add(ssao_pass_);
     add(taa_pass_);
+    add(bloom_pass_);
     add(post_pass_);
     add(ui_pass_);
 

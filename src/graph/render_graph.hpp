@@ -18,8 +18,13 @@ class RenderGraph;
 using ResourceHandle = uint32_t;
 inline constexpr ResourceHandle kInvalidHandle = UINT32_MAX;
 
+using BufferHandle = uint32_t;
+inline constexpr BufferHandle kInvalidBufferHandle = UINT32_MAX;
+
 // Given to a pass's declare lambda. add_image creates a transient resource owned
 // by the graph; read_image/write_image reference a resource created earlier.
+// add_buffer registers an externally-owned buffer with the graph so its
+// pass-to-pass synchronization is derived and barriered automatically.
 class ResourceBuilder
 {
 public:
@@ -28,6 +33,10 @@ public:
                                       VkImageLayout initialLayout, ResourceUsage usage);
     void read_image(ResourceHandle handle, ResourceUsage usage);
     void write_image(ResourceHandle handle, ResourceUsage usage);
+
+    BufferHandle add_buffer(std::string_view name, VkBuffer buffer, BufferUsage usage);
+    void read_buffer(VkBuffer buffer, BufferUsage usage);
+    void write_buffer(VkBuffer buffer, BufferUsage usage);
 
 private:
     friend class RenderGraph;
@@ -42,6 +51,7 @@ class RecordContext
 {
 public:
     VkCommandBuffer cmd() const { return cmd_; }
+    VkImage image(ResourceHandle handle) const;
     VkImageView image_view(ResourceHandle handle) const;
     VkImageLayout layout(ResourceHandle handle) const;
     VkExtent2D extent(ResourceHandle handle) const;
@@ -57,7 +67,9 @@ private:
 
 // A render graph: passes declare which graph resources they touch, the graph
 // derives dependencies, topologically orders the passes and inserts the
-// synchronization (VK_KHR_synchronization2 image barriers) between them.
+// synchronization (VK_KHR_synchronization2 image + buffer barriers) between
+// them. Transient images are placed into per-frame alias heaps so images whose
+// lifetimes do not overlap share physical memory.
 //
 // Usage per frame:
 //   graph.clear();
@@ -86,6 +98,8 @@ public:
 
     // Runs the declare lambdas (creates resources and records per-pass usages).
     // Call after add_pass and before execute; resource handles are then valid.
+    // Also computes per-resource lifetimes, packs transient images into the
+    // alias heaps and binds their memory.
     void build();
 
     // Debug accessors.
@@ -111,6 +125,26 @@ private:
         VkImageLayout cur_layout = VK_IMAGE_LAYOUT_UNDEFINED;
         VkPipelineStageFlags2 last_stage = 0;
         VkAccessFlags2 last_access = 0;
+        bool last_was_write = false;
+        // transient pool slot (set in build(); UINT32_MAX for external images)
+        uint32_t pool_slot = UINT32_MAX;
+    };
+
+    struct BufferRecord
+    {
+        std::string name;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        std::vector<std::pair<uint32_t, UsageSpec>> used_by;
+        VkPipelineStageFlags2 last_stage = 0;
+        VkAccessFlags2 last_access = 0;
+        bool last_was_write = false;
+    };
+
+    struct Use
+    {
+        bool is_buffer = false;
+        uint32_t index = 0;
+        UsageSpec spec;
     };
 
     struct PassRecord
@@ -118,12 +152,15 @@ private:
         std::string name;
         DeclareFn declare;
         RecordFn record;
-        std::vector<std::pair<ResourceHandle, UsageSpec>> uses;
+        std::vector<Use> uses;
     };
 
     ResourceHandle create_image(std::string_view name, const ImageDesc& desc, bool external, VkImage image,
                                 VkImageView view, VkImageLayout initialLayout);
-    void record_use(uint32_t passIndex, ResourceHandle handle, UsageSpec spec);
+    BufferHandle find_or_create_buffer(std::string_view name, VkBuffer buffer);
+    void record_image_use(uint32_t passIndex, ResourceHandle handle, UsageSpec spec);
+    void record_buffer_use(uint32_t passIndex, BufferHandle handle, UsageSpec spec);
+    void compute_alias_placement();
     void build_edges();
     void topological_sort();
     void insert_barriers(const PassRecord& pass, VkCommandBuffer cmd);
@@ -132,6 +169,7 @@ private:
     Context& ctx_;
     ResourcePool& pool_;
     std::vector<ResourceRecord> resources_;
+    std::vector<BufferRecord> buffers_;
     std::vector<PassRecord> passes_;
     std::vector<std::vector<uint32_t>> adj_;
     std::vector<uint32_t> indegree_;

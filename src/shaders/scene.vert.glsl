@@ -66,11 +66,15 @@ void main() {
 
     // Motion vector in UV space with the subpixel jitter cancelled, so static
     // geometry has zero velocity and the TAA history accumulates cleanly.
-    // proj[2][0/1] += jitter shifts NDC by -jitter, so subtract the jitter delta.
+    // The TAA pass samples history at (uv - velocity), so velocity must point
+    // from the current position back to the previous frame's position:
+    // velocity = currentUV - previousUV.
+    // Camera::proj applies proj[2][0/1] += jitter, so NDC = base + jitter and
+    // the jitter-free motion is (curNd - jitter) - (prevNd - prevJitter).
     vec4 prevClip = ubo.prev_view_proj * prevWorld;
     vec2 curNd = curClip.xy / curClip.w;
     vec2 prevNd = prevClip.xy / prevClip.w;
-    outVelocity = (prevNd - curNd + (ubo.prev_jitter.xy - ubo.jitter.xy)) * 0.5;
+    outVelocity = (curNd - prevNd + (ubo.prev_jitter.xy - ubo.jitter.xy)) * 0.5;
 
     outWorldPos = world.xyz;
     outWorldNormal = mat3(obj.model) * decodeOctahedral(inOctNormal);

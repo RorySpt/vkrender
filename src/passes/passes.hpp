@@ -123,9 +123,49 @@ private:
     ResourceHandle history_read_ = kInvalidHandle;
     ResourceHandle history_write_ = kInvalidHandle;
     ResourceHandle output_handle_ = kInvalidHandle;
+    // Descriptor-write cache: skip vkUpdateDescriptorSets when the bound views
+    // and layouts did not change since the last frame.
+    std::array<VkImageView, 3> cached_views_{};
+    std::array<VkImageLayout, 3> cached_layouts_{};
 };
 
-// Tonemap (ACES) the TAA output to the swapchain.
+// Multi-stage bloom: the HDR input is downsampled through half / quarter /
+// eighth resolution with a wide tent filter, then upsampled and accumulated
+// back to half resolution. The post pass bilinearly samples that result.
+// All stages run inside one graph pass; the intermediate layout transitions
+// are inserted by the pass itself.
+class BloomPass : public Pass
+{
+public:
+    void create(Context& ctx, RenderState& state) override;
+    void destroy(Context& ctx) override;
+    void declare(ResourceBuilder& b, RenderState& state) override;
+    void record(RecordContext& ctx, RenderState& state) override;
+    const char* name() const override { return "bloom"; }
+
+private:
+    Pipeline down_pipeline_; // single sampler, wide tent at 2x2 source texels
+    Pipeline up_pipeline_;   // two samplers: fine level + coarser level
+    VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    // One set per stage per frame: updating a set that is already bound in the
+    // command buffer being recorded is illegal, and the stages run back-to-back.
+    static constexpr uint32_t kStages = 4;
+    std::array<VkDescriptorSet, kMaxFramesInFlight * kStages> stage_sets_{};
+    VkSampler sampler_ = VK_NULL_HANDLE;
+    Context* ctx_ = nullptr;
+    ResourceHandle half_handle_ = kInvalidHandle;
+    ResourceHandle quarter_handle_ = kInvalidHandle;
+    ResourceHandle eighth_handle_ = kInvalidHandle;
+    ResourceHandle up_handle_ = kInvalidHandle;
+    // Tracks what each stage's set currently points at so unchanged bindings
+    // skip vkUpdateDescriptorSets once the pool is warm.
+    std::array<std::array<VkImageView, 2>, kMaxFramesInFlight * kStages> set_views_{};
+    std::array<std::array<VkImageLayout, 2>, kMaxFramesInFlight * kStages> set_layouts_{};
+};
+
+// Tonemap (ACES) the TAA output to the swapchain, compositing the half-res
+// bloom result, SSAO, contrast/saturation and sharpen.
 class PostPass : public Pass
 {
 public:
@@ -152,10 +192,13 @@ private:
     VkImageView swap_view_ = VK_NULL_HANDLE;
     Context* ctx_ = nullptr;
     ResourceHandle present_handle_ = kInvalidHandle;
+    std::array<VkImageView, 3> cached_views_{};
+    std::array<VkImageLayout, 3> cached_layouts_{};
 };
 
 // Screen-space ambient occlusion: sample the resolved depth in a hemisphere,
-// emitting an AO factor used by the post pass to darken occluded areas.
+// emitting a raw AO factor that is then bilaterally blurred (depth-aware 5x5)
+// before the post pass consumes it.
 class SsaoPass : public Pass
 {
 public:
@@ -174,13 +217,22 @@ public:
     static_assert(sizeof(SsaoPC) == 48);
 
 private:
-    Pipeline pipeline_;
+    Pipeline pipeline_;      // hemisphere sampling -> raw AO
+    Pipeline blur_pipeline_; // depth-aware bilateral blur -> final AO
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout blur_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    VkDescriptorPool blur_pool_ = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, kMaxFramesInFlight> sets_{};
+    std::array<VkDescriptorSet, kMaxFramesInFlight> blur_sets_{};
     VkSampler sampler_ = VK_NULL_HANDLE;
     Context* ctx_ = nullptr;
+    ResourceHandle ao_raw_handle_ = kInvalidHandle;
     ResourceHandle ao_handle_ = kInvalidHandle;
+    std::array<VkImageView, 2> cached_views_{};
+    std::array<VkImageLayout, 2> cached_layouts_{};
+    std::array<VkImageView, 2> blur_cached_views_{};
+    std::array<VkImageLayout, 2> blur_cached_layouts_{};
 };
 
 // ImGui debug overlay composited over the post output.

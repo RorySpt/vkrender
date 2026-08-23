@@ -74,14 +74,11 @@ private:
     static constexpr uint32_t kBindlessTextureCount = 16;
     static constexpr uint32_t kShadowMapSize = 2048;
     static constexpr uint32_t kShadowCascades = 3;
-    static constexpr uint32_t kMaxPasses = 8; // cull, cluster, shadow, scene, ssao, taa, post, ui
+    static constexpr uint32_t kMaxPasses = 9; // cull, cluster, shadow, scene, ssao, taa, bloom, post, ui
     static constexpr uint32_t kCullWorkgroup = 64;
     static constexpr uint32_t kMaxPointLights = 64;
-    static constexpr uint32_t kClusterTileSize = 16;          // px per tile (x and y)
-    static constexpr uint32_t kMaxLightsPerTile = 32;        // cap per-tile light count
-    static constexpr uint32_t kMaxTilesX = 128;              // max grid columns (1280/16)
-    static constexpr uint32_t kMaxTilesY = 96;               // max grid rows (720/16)
-    static constexpr uint32_t kMaxTiles = kMaxTilesX * kMaxTilesY;
+    static constexpr uint32_t kClusterTileSize = 16;    // px per tile (x and y)
+    static constexpr uint32_t kMaxLightsPerTile = 32;  // cap per-tile light count
 
     uint32_t object_count() const { return static_cast<uint32_t>(scene_.objects().size()); }
 
@@ -105,7 +102,8 @@ private:
     void destroy_shadow_map();
     void update_camera(const App::Input& input);
     void fill_objects(Frame& frame, float time);
-    void stream_async_meshes();
+    // Polls the async loader; returns the number of meshes injected this call.
+    uint32_t stream_async_meshes();
     void build_geometry();
     void build_mesh_data();
     void destroy_geometry();
@@ -177,6 +175,7 @@ private:
     ScenePass scene_pass_;
     SsaoPass ssao_pass_;
     TaaPass taa_pass_;
+    BloomPass bloom_pass_;
     PostPass post_pass_;
     UiPass ui_pass_;
 

@@ -16,6 +16,16 @@ enum class ResourceUsage
     TransferWrite // vkCmdCopy* destination (write)
 };
 
+// How a pass touches a graph-tracked buffer. Buffers have no layout; only the
+// pipeline stage + access mask matter for the barrier.
+enum class BufferUsage
+{
+    StorageRead,   // SSBO read in a shader
+    StorageWrite,  // SSBO written by a shader
+    IndirectRead,  // read by an indirect draw (command and/or count buffer)
+    TransferWrite  // vkCmdFillBuffer / vkCmdCopy* destination
+};
+
 // Layout / stage / access triplet for a single resource use.
 struct UsageSpec
 {
@@ -59,6 +69,41 @@ inline UsageSpec usage_spec(ResourceUsage usage)
             break;
         case ResourceUsage::TransferWrite:
             s.layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            s.stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            s.access = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            s.is_write = true;
+            break;
+        default:
+            break;
+    }
+    return s;
+}
+
+// Stage / access mapping for buffer uses. StorageRead is kept intentionally
+// wide (all graphics + compute) so that a chain of shader reads across passes
+// (compute cull -> vertex shadow/scene -> fragment lighting) needs no barrier
+// between pure readers; only a preceding write forces one.
+inline UsageSpec usage_spec_buffer(BufferUsage usage)
+{
+    UsageSpec s;
+    switch (usage)
+    {
+        case BufferUsage::StorageRead:
+            s.stage = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            s.access = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+            s.is_write = false;
+            break;
+        case BufferUsage::StorageWrite:
+            s.stage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            s.access = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            s.is_write = true;
+            break;
+        case BufferUsage::IndirectRead:
+            s.stage = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+            s.access = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+            s.is_write = false;
+            break;
+        case BufferUsage::TransferWrite:
             s.stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
             s.access = VK_ACCESS_2_TRANSFER_WRITE_BIT;
             s.is_write = true;
