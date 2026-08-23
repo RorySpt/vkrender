@@ -35,7 +35,7 @@ layout(set = 1, binding = 2) writeonly buffer TileGridBuffer {
 
 layout(push_constant) uniform PushConstants {
     vec4 screen; // xy = render target size, zw = tile size px
-    vec4 proj;   // unused (kept to match the C++ ClusterPC push constant)
+    vec4 proj;   // x = tan(vertical fov/2), y = tan(horizontal fov/2)
 } pc;
 
 const uint kMaxLightsPerTile = 32;
@@ -61,14 +61,30 @@ void main() {
         float radius = max(pl.pos.w, 0.001);
 
         vec4 c = ubo.view_proj * vec4(lp, 1.0);
-        if (c.w <= 0.001) continue;
+        ivec2 min_tile;
+        ivec2 max_tile;
+        if (c.w <= radius) {
+            // A sphere intersecting the eye/near plane can cover any part of
+            // the viewport; keep the test conservative instead of dividing by
+            // a tiny or negative projection W.
+            if (c.w <= -radius) continue;
+            min_tile = ivec2(0);
+            max_tile = ivec2(gx, gy);
+        } else {
+            vec2 centerUv = (c.xy / c.w) * 0.5 + 0.5;
 
-        vec2 ndc = c.xy / c.w;
-        vec2 c01 = clamp(ndc * 0.5 + 0.5, -1.0, 2.0);
+            // Project the sphere independently on X/Y. Use its nearest depth
+            // and add one tile of guard space so the fragment shader reaches
+            // zero attenuation before a light ever leaves a tile list.
+            float nearDepth = max(c.w - radius, 0.001);
+            vec2 radiusUv = vec2(radius / (2.0 * nearDepth * pc.proj.y),
+                                 radius / (2.0 * nearDepth * pc.proj.x));
+            radiusUv += vec2(pc.screen.z / pc.screen.x, pc.screen.w / pc.screen.y);
 
-        float rUv = radius / length(lp - ubo.camera_pos.xyz) * 0.5f;
-        ivec2 min_tile = ivec2(floor((c01 - vec2(rUv)) * vec2(gx, gy)));
-        ivec2 max_tile = ivec2(ceil((c01 + vec2(rUv)) * vec2(gx, gy)));
+            vec2 tileDims = vec2(gx, gy);
+            min_tile = clamp(ivec2(floor((centerUv - radiusUv) * tileDims)), ivec2(0), ivec2(gx, gy));
+            max_tile = clamp(ivec2(ceil((centerUv + radiusUv) * tileDims)), ivec2(0), ivec2(gx, gy));
+        }
 
         if (int(tx) >= min_tile.x && int(tx) < max_tile.x && int(ty) >= min_tile.y && int(ty) < max_tile.y) {
             if (count < kMaxLightsPerTile) {

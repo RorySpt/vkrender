@@ -8,6 +8,7 @@ layout(location = 3) in vec4 inColor;
 layout(location = 4) in flat uint inTexIndex;
 layout(location = 5) in vec3 inMaterial; // metallic, roughness, emissive
 layout(location = 6) in vec2 inVelocity; // screen-space motion (UV units)
+layout(location = 7) in flat float inNormalStrength;
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec2 outVelocity;
 
@@ -118,14 +119,16 @@ void main() {
     // Normal mapping: build a TBN from screen-space derivatives of the world
     // position + UV, then perturb N with the tangential normal map (texture 5).
     // Lightweight (no tangent buffer); works for the flat test geometry.
-    {
+    if (inNormalStrength > 0.0) {
         vec3 dp1 = dFdx(inWorldPos);
         vec3 dp2 = dFdy(inWorldPos);
         vec2 duv1 = dFdx(inUv);
         vec2 duv2 = dFdy(inUv);
         vec3 T = normalize(dp1 * duv2.y - dp2 * duv1.y);
         vec3 B = normalize(cross(N, T));
-        vec3 tn = normalize(texture(uTextures[5], inUv).xyz * 2.0 - 1.0);
+        vec3 tn = texture(uTextures[5], inUv).xyz * 2.0 - 1.0;
+        tn.xy *= inNormalStrength;
+        tn = normalize(tn);
         N = normalize(T * tn.x + B * tn.y + N * tn.z);
     }
     vec3 V = normalize(ubo.camera_pos.xyz - inWorldPos);
@@ -136,9 +139,11 @@ void main() {
     float metallic = clamp(inMaterial.x, 0.0, 1.0);
     float roughness = clamp(inMaterial.y, 0.04, 1.0);
 
-    // Emissive light markers: output the raw color with no lighting/shadow.
-    if (inMaterial.z > 0.5) {
-        outColor = vec4(inColor.rgb, inColor.a);
+    // Emissive materials carry an HDR radiance multiplier. Light markers derive
+    // it from their corresponding point-light intensity; translucent accent
+    // volumes use 1.0 to remain unlit without producing a strong glow.
+    if (inMaterial.z > 0.0) {
+        outColor = vec4(inColor.rgb * inMaterial.z, inColor.a);
         outVelocity = inVelocity;
         return;
     }
@@ -171,10 +176,17 @@ void main() {
         PointLight pl = lightsBuf.lights[i];
         vec3 Lp = pl.pos.xyz - inWorldPos;
         float dist = length(Lp);
+        float radius = max(pl.pos.w, 1e-4);
+        float normalizedDist = dist / radius;
+        if (normalizedDist >= 1.0) continue;
         Lp = Lp / max(dist, 1e-4);
         float ndl = max(dot(N, Lp), 0.0);
         if (ndl <= 0.0) continue;
-        float atten = 1.0 / (1.0 + (dist / pl.pos.w) * (dist / pl.pos.w));
+        // The cluster uses radius as a finite influence boundary. Fade to zero
+        // before that boundary so entering/leaving a screen tile can never
+        // expose the rectangular light-list footprint.
+        float rangeFade = 1.0 - smoothstep(0.75, 1.0, normalizedDist);
+        float atten = rangeFade / (1.0 + normalizedDist * normalizedDist);
         vec3 Hp = normalize(V + Lp);
         vec3 Fp = fresnelSchlick(max(dot(Hp, V), 0.0), F0);
         float NDFp = distributionGGX(N, Hp, roughness);

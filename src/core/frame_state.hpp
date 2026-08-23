@@ -73,9 +73,17 @@ struct RenderState
     // per-frame
     Frame* frame = nullptr;
     const Camera* camera = nullptr;
+    glm::mat4 prev_view_proj = glm::mat4(1.0f); // previous jittered camera matrix (sky reprojection)
+    glm::vec2 jitter{0.0f}; // current projection jitter in NDC units
+    glm::vec2 jitter_velocity{0.0f}; // current-minus-previous sample motion in UV units
     glm::mat4 light_vp = glm::mat4(1.0f);
     glm::mat4 cascade_light_vps[kVkShadowCascades] = {glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)};
     float exposure = 1.0f;
+    float bloom_intensity = 0.45f;
+    float ao_strength = 0.40f;
+    float contrast = 1.02f;
+    float saturation = 1.08f;
+    float sharpen = 0.25f;
     uint32_t object_count = 0;
     uint32_t frame_index = 0;
 

@@ -62,7 +62,7 @@ bool Ibl::init(Context& ctx)
     VkDescriptorSetLayoutCreateInfo ao_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     ao_ci.bindingCount = 1;
     ao_ci.pBindings = &storage_binding;
-    vkCreateDescriptorSetLayout(ctx.device(), &ao_ci, nullptr, &layout_ao_);
+    VK_CHECK(vkCreateDescriptorSetLayout(ctx.device(), &ao_ci, nullptr, &layout_ao_));
 
     VkDescriptorSetLayoutBinding ab_bindings[2] = {
         desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT),
@@ -70,7 +70,7 @@ bool Ibl::init(Context& ctx)
     VkDescriptorSetLayoutCreateInfo ab_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     ab_ci.bindingCount = 2;
     ab_ci.pBindings = ab_bindings;
-    vkCreateDescriptorSetLayout(ctx.device(), &ab_ci, nullptr, &layout_ab_);
+    VK_CHECK(vkCreateDescriptorSetLayout(ctx.device(), &ab_ci, nullptr, &layout_ab_));
 
     VkDescriptorPoolSize pool_sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6},
                                           {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4}};
@@ -78,7 +78,7 @@ bool Ibl::init(Context& ctx)
     pool_ci.maxSets = 5;
     pool_ci.poolSizeCount = 2;
     pool_ci.pPoolSizes = pool_sizes;
-    vkCreateDescriptorPool(ctx.device(), &pool_ci, nullptr, &pool_);
+    VK_CHECK(vkCreateDescriptorPool(ctx.device(), &pool_ci, nullptr, &pool_));
 
     // Compute pipelines.
     make_pipeline(ctx, "sky.comp.glsl", {layout_ao_}, nullptr, sky_pipeline_);
@@ -94,7 +94,7 @@ bool Ibl::init(Context& ctx)
 
     // sky set (AO): storage image.
     alloc_info.pSetLayouts = &layout_ao_;
-    vkAllocateDescriptorSets(ctx.device(), &alloc_info, &sky_set_);
+    VK_CHECK(vkAllocateDescriptorSets(ctx.device(), &alloc_info, &sky_set_));
     VkDescriptorImageInfo sky_info{VK_NULL_HANDLE, sky_.view, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet sky_write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     sky_write.dstSet = sky_set_;
@@ -106,7 +106,7 @@ bool Ibl::init(Context& ctx)
 
     // cube set (AB): env storage + sky sampler.
     alloc_info.pSetLayouts = &layout_ab_;
-    vkAllocateDescriptorSets(ctx.device(), &alloc_info, &cube_set_);
+    VK_CHECK(vkAllocateDescriptorSets(ctx.device(), &alloc_info, &cube_set_));
     VkDescriptorImageInfo env_storage{VK_NULL_HANDLE, env_.view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo sky_sampled{sky_.sampler, sky_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet cube_writes[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cube_set_, 0, 0, 1,
@@ -116,7 +116,7 @@ bool Ibl::init(Context& ctx)
     vkUpdateDescriptorSets(ctx.device(), 2, cube_writes, 0, nullptr);
 
     // irradiance set (AB): irr storage + env sampler.
-    vkAllocateDescriptorSets(ctx.device(), &alloc_info, &irr_set_);
+    VK_CHECK(vkAllocateDescriptorSets(ctx.device(), &alloc_info, &irr_set_));
     VkDescriptorImageInfo irr_storage{VK_NULL_HANDLE, irr_.view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo env_sampled{env_.sampler, env_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet irr_writes[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, irr_set_, 0, 0, 1,
@@ -126,7 +126,7 @@ bool Ibl::init(Context& ctx)
     vkUpdateDescriptorSets(ctx.device(), 2, irr_writes, 0, nullptr);
 
     // prefilter set (AB): storage view updated per mip + env sampler.
-    vkAllocateDescriptorSets(ctx.device(), &alloc_info, &prefilter_set_);
+    VK_CHECK(vkAllocateDescriptorSets(ctx.device(), &alloc_info, &prefilter_set_));
     VkWriteDescriptorSet pre_storage{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     pre_storage.dstSet = prefilter_set_;
     pre_storage.dstBinding = 0;
@@ -144,7 +144,7 @@ bool Ibl::init(Context& ctx)
 
     // brdf set (AO): storage image.
     alloc_info.pSetLayouts = &layout_ao_;
-    vkAllocateDescriptorSets(ctx.device(), &alloc_info, &brdf_set_);
+    VK_CHECK(vkAllocateDescriptorSets(ctx.device(), &alloc_info, &brdf_set_));
     VkDescriptorImageInfo brdf_info{VK_NULL_HANDLE, brdf_.view, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet brdf_write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     brdf_write.dstSet = brdf_set_;
@@ -180,15 +180,15 @@ bool Ibl::create_image(Context& ctx, VkFormat format, VkExtent2D extent, uint32_
         ci.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     VmaAllocationCreateInfo alloc_info{};
     alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    vmaCreateImage(ctx.allocator(), &ci, &alloc_info, &out.image, &out.alloc, nullptr);
+    VK_CHECK(vmaCreateImage(ctx.allocator(), &ci, &alloc_info, &out.image, &out.alloc, nullptr));
 
     VkImageViewType type = (layers == 6) ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
     VkImageViewCreateInfo view_info = image_view_ci(out.image, format, VK_IMAGE_ASPECT_COLOR_BIT, type, mips, layers);
-    vkCreateImageView(ctx.device(), &view_info, nullptr, &out.view);
+    VK_CHECK(vkCreateImageView(ctx.device(), &view_info, nullptr, &out.view));
 
     VkSamplerCreateInfo sampler_info =
         sampler_ci(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, static_cast<float>(mips));
-    vkCreateSampler(ctx.device(), &sampler_info, nullptr, &out.sampler);
+    VK_CHECK(vkCreateSampler(ctx.device(), &sampler_info, nullptr, &out.sampler));
     return true;
 }
 
@@ -314,7 +314,7 @@ void Ibl::generate_prefilter(Context& ctx)
                                                       VK_IMAGE_VIEW_TYPE_CUBE, 1, 6);
         view_info.subresourceRange.baseMipLevel = mip;
         VkImageView mip_view = VK_NULL_HANDLE;
-        vkCreateImageView(ctx.device(), &view_info, nullptr, &mip_view);
+        VK_CHECK(vkCreateImageView(ctx.device(), &view_info, nullptr, &mip_view));
         prefilter_mip_views_.push_back(mip_view);
 
         VkDescriptorImageInfo storage_info{VK_NULL_HANDLE, mip_view, VK_IMAGE_LAYOUT_GENERAL};

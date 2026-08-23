@@ -4,11 +4,10 @@ layout(location = 0) in vec2 inUv;
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 0) uniform sampler2D uSceneColor;
-layout(set = 0, binding = 1) uniform sampler2D uAo;
-layout(set = 0, binding = 2) uniform sampler2D uBloom; // half-res bloom result (bilinear)
+layout(set = 0, binding = 1) uniform sampler2D uBloom; // half-res bloom result (bilinear)
 
 layout(push_constant) uniform PushConstants {
-    vec4 params; // x = exposure, y = bloom intensity, w = ao strength
+    vec4 params; // x = exposure, y = bloom intensity
     vec4 grade;  // x = contrast, y = saturation
     vec4 sharpen; // x = sharpen amount
 } pc;
@@ -34,11 +33,6 @@ void main() {
 
     vec3 mapped = acesFilmic(withBloom);
 
-    // Ambient occlusion: darken the image by the SSAO factor. The AO buffer
-    // holds 1.0 = fully lit, 0.0 = fully occluded; strength lerps toward no-op.
-    float ao = texture(uAo, inUv).r;
-    mapped *= mix(1.0, ao, pc.params.w);
-
     // Color grading: contrast + saturation on the tonemapped result.
     vec3 c = mapped;
     c = (c - 0.5) * pc.grade.x + 0.5; // contrast
@@ -51,8 +45,7 @@ void main() {
         vec3 sum = vec3(0.0);
         for (int dy = -1; dy <= 1; ++dy)
             for (int dx = -1; dx <= 1; ++dx)
-                sum += acesFilmic(texture(uSceneColor, inUv + vec2(dx, dy) * texel).rgb * pc.params.x) *
-                       mix(1.0, texture(uAo, inUv + vec2(dx, dy) * texel).r, pc.params.w);
+                sum += acesFilmic(texture(uSceneColor, inUv + vec2(dx, dy) * texel).rgb * pc.params.x);
         vec3 blurred = sum / 9.0;
         c += (mapped - blurred) * pc.sharpen.x;
     }

@@ -15,6 +15,7 @@ imgui.ini
 
 # Vulkan pipeline cache (runtime generated)
 vkengine_pipelines.cache
+render_graph.dot
 
 # Claude worktrees (session scratch dirs, not source)
 /.claude/worktrees/

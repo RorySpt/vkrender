@@ -7,6 +7,7 @@ struct ObjectData {
     mat4 prev_model;
     vec4 color;
     vec4 params;
+    vec4 material;
     vec4 bounds;  // xyz = world center, w = world radius
     uint mesh_id;
     uint pad0;
@@ -15,7 +16,7 @@ struct ObjectData {
 };
 
 struct MeshData {
-    uvec4 counts;  // x = indexCount, y = firstIndex, z = baseVertex
+    uvec4 counts;  // xyz = draw range, w = optional LOD mesh id
     vec4 bounds;
 };
 
@@ -86,6 +87,10 @@ void main() {
     if (obj.color.a >= 1.0 && sphereVisible(obj.bounds.xyz, obj.bounds.w)) {
         uint slot = atomicAdd(drawCount, 1);
         MeshData mesh = meshes[obj.mesh_id];
+        float angularRadius = obj.bounds.w / max(length(ubo.camera_pos.xyz - obj.bounds.xyz), 0.001);
+        if (mesh.counts.w != 0xffffffffu && angularRadius < 0.045) {
+            mesh = meshes[mesh.counts.w];
+        }
         DrawCommand cmd;
         cmd.indexCount = mesh.counts.x;
         cmd.instanceCount = 1;

@@ -65,11 +65,12 @@ namespace
         buffer_info.size = size;
         buffer_info.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ctx.configure_upload_destination(buffer_info);
 
         VmaAllocationCreateInfo device_alloc_info{};
         device_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         VkBuffer buffer = VK_NULL_HANDLE;
-        vmaCreateBuffer(ctx.allocator(), &buffer_info, &device_alloc_info, &buffer, &outAllocation, nullptr);
+        VK_CHECK(vmaCreateBuffer(ctx.allocator(), &buffer_info, &device_alloc_info, &buffer, &outAllocation, nullptr));
 
         VkBufferCreateInfo staging_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         staging_info.size = size;
@@ -80,21 +81,22 @@ namespace
         VmaAllocationCreateInfo staging_alloc_info{};
         staging_alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
         staging_alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
-        vmaCreateBuffer(ctx.allocator(), &staging_info, &staging_alloc_info, &staging, &staging_alloc, nullptr);
+        VK_CHECK(
+            vmaCreateBuffer(ctx.allocator(), &staging_info, &staging_alloc_info, &staging, &staging_alloc, nullptr));
 
         void* mapped = nullptr;
-        vmaMapMemory(ctx.allocator(), staging_alloc, &mapped);
+        VK_CHECK(vmaMapMemory(ctx.allocator(), staging_alloc, &mapped));
         std::memcpy(mapped, data, size);
         vmaUnmapMemory(ctx.allocator(), staging_alloc);
 
-        ctx.immediate_submit(
+        VmaAllocator allocator = ctx.allocator();
+        ctx.submit_upload(
             [&](VkCommandBuffer cmd)
             {
                 VkBufferCopy copy{0, 0, size};
                 vkCmdCopyBuffer(cmd, staging, buffer, 1, &copy);
-            });
-
-        vmaDestroyBuffer(ctx.allocator(), staging, staging_alloc);
+            },
+            [allocator, staging, staging_alloc] { vmaDestroyBuffer(allocator, staging, staging_alloc); });
         return buffer;
     }
 
@@ -210,8 +212,8 @@ namespace
                     if (x % 32 == 0 || y % 32 == 0)
                         c = glm::mix(c, glm::vec3(0.30f), 0.5f);
                 }
-                else
-                { // kind 5: tangent-space normal map (brick bump). RGB encodes
+                else if (kind == 5)
+                { // tangent-space normal map (brick bump). RGB encodes
                     // N*0.5+0.5; seam edges tilt slightly to read as bevels.
                     bool brick_row = (y / 16) % 2 == 0;
                     bool seam = (brick_row ? (x % 64 == 0) : (x % 64 == 32));
@@ -223,6 +225,10 @@ namespace
                         nv.x = -0.4f; // bevel tilt along the seam
                     c = nv * 0.5f + 0.5f;
                     c.z = glm::clamp(0.5f + 0.5f * depth, 0.0f, 1.0f);
+                }
+                else
+                { // clean neutral albedo for smooth material studies
+                    c = glm::vec3(0.94f, 0.92f, 0.88f);
                 }
                 size_t i = (size_t(y) * dim + x) * 4;
                 pixels[i + 0] = static_cast<uint8_t>(glm::clamp(c.r, 0.0f, 1.0f) * 255.0f);
@@ -254,128 +260,151 @@ void Scene::destroy(Context& ctx)
     destroy_buffers(ctx);
 }
 
-void Scene::build_demo_scene(const Model& model, uint32_t groundMeshId)
+void Scene::build_demo_scene(const Model& model)
 {
     objects_.clear();
     lights_.clear();
 
-    // Cube grid (mesh 0, group 0) - spins as a group around Y.
-    constexpr int k_grid = 10;
-    const float spacing = 2.6f;
-    for (int i = 0; i < k_grid; ++i)
-    {
-        for (int j = 0; j < k_grid; ++j)
-        {
-            SceneObject o;
-            o.pos = glm::vec3((i - (k_grid - 1) * 0.5f) * spacing, 0.0f, (j - (k_grid - 1) * 0.5f) * spacing);
-            float h = 0.4f + 0.9f * (0.5f + 0.5f * std::sin(i * 1.3f + j * 0.7f));
-            o.scale = glm::vec3(0.7f, h, 0.7f);
-            float a = std::atan2(static_cast<float>(i), static_cast<float>(j));
-            // Muted warm-tinted instance colors: low saturation, no neon/magenta.
-            glm::vec3 c = 0.6f + 0.25f * glm::vec3(std::cos(a), std::cos(a + 2.1f), std::cos(a + 4.2f));
-            o.color = glm::vec4(glm::mix(c, glm::vec3(0.62f, 0.57f, 0.50f), 0.4f), 1.0f);
-            o.tex_index = (i * 7 + j * 3) % 4;
-            o.metallic = static_cast<float>((i + j) % 3) * 0.35f;
-            o.roughness = 0.2f + 0.7f * (0.5f + 0.5f * std::sin(i * 2.1f + j * 1.7f));
-            o.mesh_id = 0;
-            o.group = 0;
-            objects_.push_back(o);
-        }
-    }
-
-    // Loaded glTF sphere grid (mesh 1, group 1) - spins as a group around Y.
-    constexpr int k_sphere_grid = 5;
-    const float sphere_spacing = 3.2f;
     const Material& material = model.materials().empty() ? Material{} : model.materials()[0];
-    float sphere_tex =
-        (material.base_color_tex >= 0.0f) ? static_cast<float>(texture_count()) + material.base_color_tex : 0.0f;
-    for (int i = 0; i < k_sphere_grid; ++i)
-    {
-        for (int j = 0; j < k_sphere_grid; ++j)
-        {
-            SceneObject o;
-            o.pos = glm::vec3((i - (k_sphere_grid - 1) * 0.5f) * sphere_spacing, 1.6f,
-                              (j - (k_sphere_grid - 1) * 0.5f) * sphere_spacing);
-            o.scale = glm::vec3(0.9f);
-            o.color = material.color;
-            o.tex_index = static_cast<int32_t>(sphere_tex);
-            o.metallic = material.metallic;
-            o.roughness = material.roughness;
-            o.mesh_id = 1;
-            o.group = 1;
-            objects_.push_back(o);
-        }
-    }
+    const int32_t sphere_tex = material.base_color_tex >= 0.0f
+        ? static_cast<int32_t>(texture_count() + static_cast<size_t>(material.base_color_tex))
+        : 0;
 
-    // Translucent blobs hovering above the scene (color.a < 1). These use the
-    // alpha-blended transparent pass, drawn back-to-front sorted.
-    constexpr int k_transparent = 6;
-    constexpr float trans_radius = 6.5f;
-    for (int i = 0; i < k_transparent; ++i)
+    auto add_object = [&](uint32_t mesh_id, const glm::vec3& pos, const glm::vec3& scale, const glm::vec4& color,
+                          int32_t texture, float metallic, float roughness) -> SceneObject&
     {
-        float a = 2.0f * 3.14159265f * static_cast<float>(i) / static_cast<float>(k_transparent);
-        SceneObject o;
-        o.pos = glm::vec3(std::cos(a) * trans_radius, 4.2f, std::sin(a) * trans_radius);
-        o.scale = glm::vec3(2.0f);
-        glm::vec3 c = 0.5f + 0.5f * glm::vec3(std::cos(a * 1.5f), std::cos(a * 1.5f + 2.1f), std::cos(a * 1.5f + 4.2f));
-        o.color = glm::vec4(c, 0.25f); // translucent tinted marker
-        o.tex_index = 0;
-        o.metallic = 0.0f;
-        o.roughness = 0.3f;
-        o.mesh_id = 1; // sphere
-        o.group = 1;
-        o.emissive = 1.0f; // output the flat tint with its alpha (blends over scene)
-        objects_.push_back(o);
-    }
-
-    // Ground plane (group 2, static): receives contact shadows from the objects.
-    SceneObject ground;
-    ground.color = glm::vec4(1.0f);
-    ground.tex_index = 4;
-    ground.roughness = 0.85f;
-    ground.mesh_id = groundMeshId;
-    ground.group = 2;
-    objects_.push_back(ground);
-
-    // Point lights (warm/cool contrast), low to the ground with tight falloff.
-    // Each gets a small emissive marker sphere so its position is visible.
-    auto add_light = [&](glm::vec3 p, float radius, glm::vec3 c, float intensity)
-    {
-        lights_.push_back({glm::vec4(p, radius), glm::vec4(c, intensity)});
-        SceneObject marker;
-        marker.pos = p;
-        marker.scale = glm::vec3(0.2f);
-        marker.color = glm::vec4(c, 1.0f);
-        marker.emissive = 1.0f;
-        marker.tex_index = 0;
-        marker.roughness = 0.5f;
-        marker.mesh_id = 1; // the glTF sphere mesh
-        marker.group = 2; // static
-        objects_.push_back(marker);
+        SceneObject object;
+        object.pos = pos;
+        object.scale = scale;
+        object.color = color;
+        object.tex_index = texture;
+        object.metallic = metallic;
+        object.roughness = roughness;
+        object.normal_strength = mesh_id <= kGroundPlaneMeshId ? 1.0f : 0.0f;
+        object.mesh_id = mesh_id;
+        objects_.push_back(object);
+        return objects_.back();
     };
-    add_light({6.0f, 1.2f, 6.0f}, 5.0f, {1.0f, 0.62f, 0.28f}, 2.0f); // warm orange
-    add_light({-6.0f, 1.2f, -6.0f}, 5.0f, {0.35f, 0.55f, 1.0f}, 1.6f); // cool blue
-    add_light({0.0f, 2.0f, -8.0f}, 4.0f, {0.25f, 0.85f, 0.7f}, 1.1f); // teal
-    add_light({-7.0f, 1.0f, 5.0f}, 4.0f, {1.0f, 0.9f, 0.7f}, 1.2f); // warm white
-    add_light({7.0f, 1.5f, -4.0f}, 4.0f, {0.9f, 0.45f, 0.35f}, 1.2f); // warm pink-red
 
-    // Ring of point lights around the scene to stress-test tiled lighting.
-    constexpr int ring_lights = 24;
-    constexpr float ring_radius = 12.0f;
-    for (int i = 0; i < ring_lights; ++i)
+    // A real floor mesh anchors the scene and makes contact shadows / SSAO easy
+    // to read. Its mesh slot is stable even after asynchronous geometry arrives.
+    add_object(kGroundPlaneMeshId, glm::vec3(0.0f), glm::vec3(1.0f), glm::vec4(0.78f, 0.75f, 0.70f, 1.0f), 4,
+               0.0f, 0.92f);
+
+    // Layered central plinth. Broad, low-frequency forms give the hero object a
+    // silhouette and provide clean surfaces for AO, contact shadows and bloom.
+    add_object(kCubeMeshId, {0.0f, 0.25f, 0.0f}, {7.2f, 0.50f, 5.8f}, {0.30f, 0.32f, 0.35f, 1.0f}, 3, 0.45f,
+               0.38f);
+    add_object(kCubeMeshId, {0.0f, 0.62f, 0.0f}, {5.1f, 0.24f, 4.0f}, {0.50f, 0.46f, 0.40f, 1.0f}, 2, 0.12f,
+               0.48f);
+    add_object(kCubeMeshId, {0.0f, 1.25f, 0.0f}, {1.55f, 1.02f, 1.55f}, {0.22f, 0.24f, 0.27f, 1.0f}, 3, 0.82f,
+               0.20f);
+
+    // Hero sphere: textured, highly metallic and slowly spinning in place so
+    // the environment reflection and temporal stability remain visible.
+    SceneObject& hero = add_object(kModelMeshBaseId, {0.0f, 3.45f, 0.0f}, {1.75f, 1.75f, 1.75f},
+                                   {1.0f, 0.76f, 0.32f, 1.0f}, 6, 0.72f, 0.22f);
+    hero.group = 0;
+
+    // A restrained orbiting crown provides controlled motion for TAA/motion
+    // vectors without making the whole environment rotate.
+    constexpr float pi = 3.14159265f;
+    constexpr int crown_count = 10;
+    for (int i = 0; i < crown_count; ++i)
     {
-        float a = 2.0f * 3.14159265f * static_cast<float>(i) / static_cast<float>(ring_lights) + 0.05f;
-        glm::vec3 p{std::cos(a) * ring_radius, 1.2f + 0.3f * std::sin(a * 3.0f), std::sin(a) * ring_radius};
-        // Cycle hues around the ring, kept dim so the accumulated lighting reads
-        // as accent color rather than flooding the scene.
-        glm::vec3 c{
-            0.5f + 0.5f * std::sin(a * 2.0f),
-            0.5f + 0.5f * std::sin(a * 2.0f + 2.094f),
-            0.5f + 0.5f * std::sin(a * 2.0f + 4.189f)};
-        add_light(p, 1.5f, c, 0.10f);
+        const float a = 2.0f * pi * static_cast<float>(i) / static_cast<float>(crown_count);
+        SceneObject& bead = add_object(kModelMeshBaseId,
+                                       {std::cos(a) * 3.15f, 3.45f + std::sin(a * 2.0f) * 0.42f,
+                                        std::sin(a) * 3.15f},
+                                       glm::vec3(0.22f), {0.92f, 0.61f, 0.24f, 1.0f}, 0, 0.88f, 0.16f);
+        bead.group = 1;
     }
 
-    spdlog::info("Scene built: {} objects, {} point lights", objects_.size(), lights_.size());
+    // Six foreground material studies: the left half is dielectric, the right
+    // half metallic, while roughness increases toward the outer edges.
+    const std::array<glm::vec3, 6> swatch_colors = {
+        glm::vec3(0.75f, 0.27f, 0.18f), glm::vec3(0.84f, 0.58f, 0.24f), glm::vec3(0.70f, 0.72f, 0.64f),
+        glm::vec3(0.72f, 0.76f, 0.82f), glm::vec3(0.32f, 0.56f, 0.68f), glm::vec3(0.18f, 0.32f, 0.48f)};
+    for (int i = 0; i < 6; ++i)
+    {
+        const float x = (static_cast<float>(i) - 2.5f) * 2.75f;
+        add_object(kCubeMeshId, {x, 0.28f, 5.15f}, {1.55f, 0.55f, 1.55f}, {0.24f, 0.25f, 0.27f, 1.0f}, 3,
+                   0.15f, 0.52f);
+        const float roughness = 0.10f + 0.16f * static_cast<float>(i % 3);
+        const int32_t swatch_texture = i == 2 ? sphere_tex : i % 3;
+        add_object(kModelMeshBaseId, {x, 1.40f, 5.15f}, glm::vec3(0.82f), glm::vec4(swatch_colors[i], 1.0f),
+                   swatch_texture, i >= 3 ? 0.95f : 0.02f, roughness);
+    }
+
+    // Architectural backdrop: an asymmetric height rhythm frames the hero,
+    // catches the cascaded shadows and separates the warm/cool accent lighting.
+    const std::array<float, 7> fin_heights = {3.2f, 4.5f, 5.7f, 6.4f, 5.7f, 4.5f, 3.2f};
+    for (int i = 0; i < 7; ++i)
+    {
+        const float height = fin_heights[i];
+        const float x = (static_cast<float>(i) - 3.0f) * 2.75f;
+        add_object(kCubeMeshId, {x, height * 0.5f, -7.4f}, {0.34f, height, 1.05f},
+                   {0.31f + i * 0.018f, 0.34f + i * 0.012f, 0.38f + i * 0.010f, 1.0f}, 3, 0.22f, 0.56f);
+    }
+    add_object(kCubeMeshId, {0.0f, 6.55f, -7.4f}, {9.1f, 0.26f, 1.05f}, {0.28f, 0.30f, 0.34f, 1.0f}, 3,
+               0.35f, 0.40f);
+    add_object(kCubeMeshId, {-9.2f, 2.35f, -1.8f}, {0.85f, 4.7f, 6.2f}, {0.36f, 0.33f, 0.30f, 1.0f}, 2,
+               0.08f, 0.68f);
+    add_object(kCubeMeshId, {9.2f, 2.35f, -1.8f}, {0.85f, 4.7f, 6.2f}, {0.27f, 0.32f, 0.38f, 1.0f}, 1,
+               0.35f, 0.42f);
+
+    // Three translucent accent volumes exercise sorted alpha blending while
+    // staying away from the hero silhouette.
+    const std::array<glm::vec3, 3> glass_positions = {
+        glm::vec3(-5.2f, 3.6f, 0.6f), glm::vec3(5.0f, 4.2f, -0.8f), glm::vec3(-3.8f, 4.9f, -4.5f)};
+    const std::array<glm::vec3, 3> glass_colors = {
+        glm::vec3(0.22f, 0.70f, 0.92f), glm::vec3(1.0f, 0.42f, 0.20f), glm::vec3(0.38f, 0.92f, 0.68f)};
+    for (int i = 0; i < 3; ++i)
+    {
+        SceneObject& glass = add_object(kModelMeshBaseId, glass_positions[i], glm::vec3(0.72f + i * 0.12f),
+                                        glm::vec4(glass_colors[i], 0.22f), 0, 0.0f, 0.24f);
+        glass.emissive = 1.0f;
+    }
+
+    // Four visible key/fill/rim fixtures plus concealed architectural accents.
+    // The latter retain enough overlap to make tiled-light culling meaningful.
+    auto add_light = [&](const glm::vec3& position, float radius, const glm::vec3& color, float intensity,
+                         bool visible)
+    {
+        lights_.push_back({glm::vec4(position, radius), glm::vec4(color, intensity)});
+        if (visible)
+        {
+            SceneObject& marker = add_object(kModelMeshBaseId, position, glm::vec3(0.16f), glm::vec4(color, 1.0f), 0,
+                                             0.0f, 0.35f);
+            // Point-light intensity controls illumination in arbitrary scene
+            // units. Convert it to an HDR surface radiance high enough to cross
+            // the bloom threshold after exposure, while preserving relative
+            // brightness between visible fixtures.
+            constexpr float kMarkerRadianceScale = 2.5f;
+            marker.emissive = std::max(2.0f, intensity * kMarkerRadianceScale);
+        }
+    };
+    add_light({-4.8f, 5.4f, 4.0f}, 9.0f, {1.0f, 0.58f, 0.24f}, 2.5f, true); // warm key
+    add_light({5.6f, 3.5f, 2.4f}, 8.0f, {0.28f, 0.52f, 1.0f}, 2.1f, true); // cool fill
+    add_light({0.0f, 5.3f, -5.8f}, 8.0f, {0.20f, 0.88f, 0.72f}, 2.0f, true); // teal rim
+    add_light({0.0f, 1.0f, 7.5f}, 6.0f, {1.0f, 0.78f, 0.48f}, 0.9f, true); // foreground kick
+
+    for (int i = 0; i < 5; ++i)
+    {
+        const float x = (static_cast<float>(i) - 2.0f) * 3.5f;
+        const glm::vec3 color = (i % 2 == 0) ? glm::vec3(0.22f, 0.58f, 1.0f) : glm::vec3(1.0f, 0.38f, 0.16f);
+        add_light({x, 0.8f, -6.6f}, 3.8f, color, 0.50f, false);
+    }
+
+    constexpr int perimeter_lights = 12;
+    for (int i = 0; i < perimeter_lights; ++i)
+    {
+        const float a = 2.0f * pi * static_cast<float>(i) / static_cast<float>(perimeter_lights) + 0.12f;
+        const glm::vec3 color = i % 2 == 0 ? glm::vec3(0.92f, 0.42f, 0.18f) : glm::vec3(0.18f, 0.46f, 0.92f);
+        add_light({std::cos(a) * 12.0f, 0.34f, std::sin(a) * 12.0f}, 2.8f, color, 0.10f, false);
+    }
+
+    spdlog::info("Showcase scene built: {} objects, {} point lights", objects_.size(), lights_.size());
 }
 
 bool Scene::create_geometry(Context& ctx)
@@ -440,11 +469,11 @@ uint32_t Scene::add_mesh(std::vector<Vertex> vertices, std::vector<uint32_t> ind
     StreamedMesh sm{};
     sm.index_count = static_cast<uint32_t>(indices.size());
     sm.first_index = first_index;
-    sm.base_vertex = base_vertex;
+    // Indices were made absolute above, so Vulkan's vertexOffset must be zero.
+    sm.base_vertex = 0;
     sm.bounds = glm::vec4(center, radius);
     streamed_meshes_.push_back(sm);
-    // Mesh indices: 0 = cube, 1 = model, then streamed meshes follow.
-    return 2 + static_cast<uint32_t>(streamed_meshes_.size()) - 1;
+    return static_cast<uint32_t>(streamed_meshes_.size()) - 1;
 }
 
 void Scene::destroy_buffers(Context& ctx)
@@ -466,7 +495,7 @@ void Scene::destroy_buffers(Context& ctx)
 bool Scene::create_textures(Context& ctx)
 {
     constexpr uint32_t dim = 256;
-    textures_.resize(6); // 0-4 albedo, 5 = normal map
+    textures_.resize(7); // 0-4 patterned albedo, 5 = normal map, 6 = neutral albedo
     for (size_t i = 0; i < textures_.size(); ++i)
     {
         std::vector<uint8_t> pixels = make_texture(dim, static_cast<int>(i));

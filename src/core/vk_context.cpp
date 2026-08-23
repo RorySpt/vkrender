@@ -22,24 +22,45 @@ namespace
     const char* k_validation_layer = "VK_LAYER_KHRONOS_validation";
 
     VKAPI_ATTR VkBool32 VKAPI_CALL debug_callback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
-                                                  VkDebugUtilsMessageTypeFlagsEXT,
-                                                  const VkDebugUtilsMessengerCallbackDataEXT* data, void*)
+                                                  VkDebugUtilsMessageTypeFlagsEXT message_types,
+                                                  const VkDebugUtilsMessengerCallbackDataEXT* data, void* user_data)
     {
+        auto* context = static_cast<Context*>(user_data);
         spdlog::level::level_enum level = spdlog::level::debug;
         if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
+        {
             level = spdlog::level::err;
+            if (context && (message_types & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT))
+                context->record_validation_message(severity);
+        }
         else if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
+        {
             level = spdlog::level::warn;
+            if (context && (message_types & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT))
+                context->record_validation_message(severity);
+        }
         spdlog::log(level, "[vulkan] {}", data->pMessage ? data->pMessage : "");
         return VK_FALSE;
+    }
+
+    VkDebugUtilsMessengerCreateInfoEXT debug_messenger_ci(Context* context)
+    {
+        VkDebugUtilsMessengerCreateInfoEXT create_info{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+        create_info.messageSeverity =
+            VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        create_info.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+            VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+        create_info.pfnUserCallback = debug_callback;
+        create_info.pUserData = context;
+        return create_info;
     }
 
     bool has_layer(const char* name)
     {
         uint32_t count = 0;
-        vkEnumerateInstanceLayerProperties(&count, nullptr);
+        VK_CHECK(vkEnumerateInstanceLayerProperties(&count, nullptr));
         std::vector<VkLayerProperties> layers(count);
-        vkEnumerateInstanceLayerProperties(&count, layers.data());
+        VK_CHECK(vkEnumerateInstanceLayerProperties(&count, layers.data()));
         for (const auto& l : layers)
         {
             if (std::strcmp(l.layerName, name) == 0)
@@ -52,6 +73,8 @@ namespace
 
 void Context::create(const char* appName, bool enableValidation)
 {
+    validation_warnings_.store(0);
+    validation_errors_.store(0);
     enable_validation_ = enableValidation && has_layer(k_validation_layer);
     if (enableValidation && !enable_validation_)
     {
@@ -59,6 +82,14 @@ void Context::create(const char* appName, bool enableValidation)
     }
     create_instance(appName);
     setup_debug_messenger();
+}
+
+void Context::record_validation_message(VkDebugUtilsMessageSeverityFlagBitsEXT severity)
+{
+    if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
+        validation_errors_.fetch_add(1);
+    else if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
+        validation_warnings_.fetch_add(1);
 }
 
 void Context::create_instance(const char* appName)
@@ -83,10 +114,14 @@ void Context::create_instance(const char* appName)
     create_info.pApplicationInfo = &app_info;
     create_info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
     create_info.ppEnabledExtensionNames = extensions.data();
+    VkDebugUtilsMessengerCreateInfoEXT debug_create_info{};
     if (enable_validation_)
     {
         create_info.enabledLayerCount = 1;
         create_info.ppEnabledLayerNames = &k_validation_layer;
+        // Capture validation messages emitted during vkCreateInstance too.
+        debug_create_info = debug_messenger_ci(this);
+        create_info.pNext = &debug_create_info;
     }
 
     VkResult result = vkCreateInstance(&create_info, nullptr, &instance_);
@@ -107,13 +142,7 @@ void Context::setup_debug_messenger()
     if (!create_fn)
         return;
 
-    VkDebugUtilsMessengerCreateInfoEXT create_info{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
-    create_info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT |
-        VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
-        VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
-    create_info.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
-        VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
-    create_info.pfnUserCallback = debug_callback;
+    VkDebugUtilsMessengerCreateInfoEXT create_info = debug_messenger_ci(this);
     if (create_fn(instance_, &create_info, nullptr, &debug_messenger_) != VK_SUCCESS)
     {
         spdlog::warn("Failed to create debug messenger");
@@ -127,6 +156,7 @@ void Context::init_device()
     pick_physical_device();
     create_device();
     create_allocator();
+    create_upload_context();
     create_pipeline_cache();
     set_object_name_ = reinterpret_cast<PFN_vkSetDebugUtilsObjectNameEXT>(
         vkGetDeviceProcAddr(device_, "vkSetDebugUtilsObjectNameEXT"));
@@ -135,14 +165,14 @@ void Context::init_device()
 void Context::pick_physical_device()
 {
     uint32_t count = 0;
-    vkEnumeratePhysicalDevices(instance_, &count, nullptr);
+    VK_CHECK(vkEnumeratePhysicalDevices(instance_, &count, nullptr));
     if (count == 0)
     {
         spdlog::critical("No Vulkan physical devices found");
         std::abort();
     }
     std::vector<VkPhysicalDevice> devices(count);
-    vkEnumeratePhysicalDevices(instance_, &count, devices.data());
+    VK_CHECK(vkEnumeratePhysicalDevices(instance_, &count, devices.data()));
 
     int best_score = -1;
     for (VkPhysicalDevice device : devices)
@@ -162,7 +192,7 @@ void Context::pick_physical_device()
             if (!(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
                 continue;
             VkBool32 present = VK_FALSE;
-            vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface_, &present);
+            VK_CHECK(vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface_, &present));
             if (present)
             {
                 usable = true;
@@ -180,7 +210,7 @@ void Context::pick_physical_device()
         v13.pNext = &v12;
         features2.pNext = &v13;
         vkGetPhysicalDeviceFeatures2(device, &features2);
-        if (!v13.dynamicRendering || !v13.synchronization2 || !v12.drawIndirectCount ||
+        if (!v13.dynamicRendering || !v13.synchronization2 || !v12.timelineSemaphore || !v12.drawIndirectCount ||
             !v12.shaderSampledImageArrayNonUniformIndexing || !features2.features.samplerAnisotropy)
         {
             continue;
@@ -221,7 +251,7 @@ void Context::create_device()
         if (!(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
             continue;
         VkBool32 present = VK_FALSE;
-        vkGetPhysicalDeviceSurfaceSupportKHR(physical_device_, i, surface_, &present);
+        VK_CHECK(vkGetPhysicalDeviceSurfaceSupportKHR(physical_device_, i, surface_, &present));
         if (present)
         {
             queue_family_ = i;
@@ -235,13 +265,36 @@ void Context::create_device()
         std::abort();
     }
 
+    transfer_queue_family_ = queue_family_;
+    for (uint32_t i = 0; i < family_count; ++i)
+    {
+        if ((families[i].queueFlags & VK_QUEUE_TRANSFER_BIT) != 0 &&
+            (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0)
+        {
+            transfer_queue_family_ = i;
+            break;
+        }
+    }
+    upload_queue_families_ = {queue_family_, transfer_queue_family_};
+
     float priority = 1.0f;
-    VkDeviceQueueCreateInfo queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-    queue_info.queueFamilyIndex = queue_family_;
-    queue_info.queueCount = 1;
-    queue_info.pQueuePriorities = &priority;
+    std::vector<VkDeviceQueueCreateInfo> queue_infos;
+    VkDeviceQueueCreateInfo graphics_queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    graphics_queue_info.queueFamilyIndex = queue_family_;
+    graphics_queue_info.queueCount = 1;
+    graphics_queue_info.pQueuePriorities = &priority;
+    queue_infos.push_back(graphics_queue_info);
+    if (transfer_queue_family_ != queue_family_)
+    {
+        VkDeviceQueueCreateInfo transfer_queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+        transfer_queue_info.queueFamilyIndex = transfer_queue_family_;
+        transfer_queue_info.queueCount = 1;
+        transfer_queue_info.pQueuePriorities = &priority;
+        queue_infos.push_back(transfer_queue_info);
+    }
 
     VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    v12.timelineSemaphore = VK_TRUE;
     v12.drawIndirectCount = VK_TRUE;
     v12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
     v12.runtimeDescriptorArray = VK_TRUE;
@@ -259,8 +312,8 @@ void Context::create_device()
     const char* device_extension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     VkDeviceCreateInfo create_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     create_info.pNext = &features2;
-    create_info.queueCreateInfoCount = 1;
-    create_info.pQueueCreateInfos = &queue_info;
+    create_info.queueCreateInfoCount = static_cast<uint32_t>(queue_infos.size());
+    create_info.pQueueCreateInfos = queue_infos.data();
     create_info.enabledExtensionCount = 1;
     create_info.ppEnabledExtensionNames = &device_extension;
 
@@ -271,7 +324,9 @@ void Context::create_device()
         std::abort();
     }
     vkGetDeviceQueue(device_, queue_family_, 0, &graphics_queue_);
-    spdlog::info("Logical device created (queue family {})", queue_family_);
+    vkGetDeviceQueue(device_, transfer_queue_family_, 0, &transfer_queue_);
+    spdlog::info("Logical device created (graphics/present family {}, transfer family {}{})", queue_family_,
+                 transfer_queue_family_, transfer_queue_family_ == queue_family_ ? ", shared" : ", dedicated");
 }
 
 void Context::create_allocator()
@@ -288,6 +343,20 @@ void Context::create_allocator()
         spdlog::critical("vkCreateAllocator failed: {}", static_cast<int>(result));
         std::abort();
     }
+}
+
+void Context::create_upload_context()
+{
+    VkCommandPoolCreateInfo pool_info =
+        cmd_pool_ci(transfer_queue_family_, VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT);
+    VK_CHECK(vkCreateCommandPool(device_, &pool_info, nullptr, &upload_command_pool_));
+
+    VkSemaphoreTypeCreateInfo type_info{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+    type_info.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    type_info.initialValue = 0;
+    VkSemaphoreCreateInfo semaphore_info{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    semaphore_info.pNext = &type_info;
+    VK_CHECK(vkCreateSemaphore(device_, &semaphore_info, nullptr, &upload_timeline_));
 }
 
 void Context::create_pipeline_cache()
@@ -307,7 +376,7 @@ void Context::create_pipeline_cache()
         }
     }
     VkPipelineCacheCreateInfo create_info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    vkCreatePipelineCache(device(), &create_info, nullptr, &pipeline_cache_);
+    VK_CHECK(vkCreatePipelineCache(device(), &create_info, nullptr, &pipeline_cache_));
 }
 
 void Context::save_pipeline_cache()
@@ -315,11 +384,11 @@ void Context::save_pipeline_cache()
     if (!pipeline_cache())
         return;
     size_t size = 0;
-    vkGetPipelineCacheData(device(), pipeline_cache(), &size, nullptr);
+    VK_CHECK(vkGetPipelineCacheData(device(), pipeline_cache(), &size, nullptr));
     std::vector<char> data(size);
     if (size > 0)
     {
-        vkGetPipelineCacheData(device(), pipeline_cache(), &size, data.data());
+        VK_CHECK(vkGetPipelineCacheData(device(), pipeline_cache(), &size, data.data()));
     }
     std::ofstream file("vkengine_pipelines.cache", std::ios::binary);
     file.write(data.data(), data.size());
@@ -328,6 +397,17 @@ void Context::save_pipeline_cache()
 
 void Context::destroy()
 {
+    if (device_)
+        VK_CHECK(vkDeviceWaitIdle(device_));
+    if (upload_command_pool_)
+    {
+        std::lock_guard<std::mutex> lock(upload_mutex_);
+        collect_uploads_locked(UINT64_MAX);
+        vkDestroySemaphore(device_, upload_timeline_, nullptr);
+        vkDestroyCommandPool(device_, upload_command_pool_, nullptr);
+        upload_timeline_ = VK_NULL_HANDLE;
+        upload_command_pool_ = VK_NULL_HANDLE;
+    }
     if (allocator_)
     {
         vmaDestroyAllocator(allocator_);
@@ -364,31 +444,98 @@ void Context::destroy()
     }
 }
 
+uint64_t Context::submit_upload(const std::function<void(VkCommandBuffer)>& fn, std::function<void()> completion)
+{
+    std::lock_guard<std::mutex> lock(upload_mutex_);
+
+    uint64_t completed = 0;
+    VK_CHECK(vkGetSemaphoreCounterValue(device_, upload_timeline_, &completed));
+    collect_uploads_locked(completed);
+
+    VkCommandBufferAllocateInfo allocation_info = cmd_buffer_aci(upload_command_pool_);
+    VkCommandBuffer command_buffer = VK_NULL_HANDLE;
+    VK_CHECK(vkAllocateCommandBuffers(device_, &allocation_info, &command_buffer));
+    VkCommandBufferBeginInfo begin_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    VK_CHECK(vkBeginCommandBuffer(command_buffer, &begin_info));
+    fn(command_buffer);
+    VK_CHECK(vkEndCommandBuffer(command_buffer));
+
+    const uint64_t signal_value = next_upload_value_++;
+    VkCommandBufferSubmitInfo command_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    command_info.commandBuffer = command_buffer;
+    VkSemaphoreSubmitInfo signal_info{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    signal_info.semaphore = upload_timeline_;
+    signal_info.value = signal_value;
+    signal_info.stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    VkSubmitInfo2 submit_info{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    submit_info.commandBufferInfoCount = 1;
+    submit_info.pCommandBufferInfos = &command_info;
+    submit_info.signalSemaphoreInfoCount = 1;
+    submit_info.pSignalSemaphoreInfos = &signal_info;
+    VK_CHECK(vkQueueSubmit2(transfer_queue_, 1, &submit_info, VK_NULL_HANDLE));
+
+    pending_uploads_.push_back({signal_value, command_buffer, std::move(completion)});
+    latest_upload_value_.store(signal_value);
+    return signal_value;
+}
+
+void Context::collect_uploads_locked(uint64_t completed_value)
+{
+    while (!pending_uploads_.empty() && pending_uploads_.front().value <= completed_value)
+    {
+        PendingUpload upload = std::move(pending_uploads_.front());
+        pending_uploads_.pop_front();
+        if (upload.completion)
+            upload.completion();
+        vkFreeCommandBuffers(device_, upload_command_pool_, 1, &upload.command_buffer);
+    }
+}
+
+void Context::collect_uploads()
+{
+    if (!upload_timeline_)
+        return;
+    std::lock_guard<std::mutex> lock(upload_mutex_);
+    uint64_t completed = 0;
+    VK_CHECK(vkGetSemaphoreCounterValue(device_, upload_timeline_, &completed));
+    collect_uploads_locked(completed);
+}
+
+void Context::configure_upload_destination(VkBufferCreateInfo& info) const
+{
+    if (transfer_queue_family_ == queue_family_)
+        return;
+    info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+    info.queueFamilyIndexCount = static_cast<uint32_t>(upload_queue_families_.size());
+    info.pQueueFamilyIndices = upload_queue_families_.data();
+}
+
 void Context::immediate_submit(const std::function<void(VkCommandBuffer)>& fn)
 {
     VkCommandPoolCreateInfo pool_ci = cmd_pool_ci(queue_family(), VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
     VkCommandPool pool = VK_NULL_HANDLE;
-    vkCreateCommandPool(device(), &pool_ci, nullptr, &pool);
+    VK_CHECK(vkCreateCommandPool(device(), &pool_ci, nullptr, &pool));
 
     VkCommandBufferAllocateInfo alloc_info = cmd_buffer_aci(pool);
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    vkAllocateCommandBuffers(device(), &alloc_info, &cmd);
+    VK_CHECK(vkAllocateCommandBuffers(device(), &alloc_info, &cmd));
 
     VkCommandBufferBeginInfo begin_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &begin_info);
+    VK_CHECK(vkBeginCommandBuffer(cmd, &begin_info));
     fn(cmd);
-    vkEndCommandBuffer(cmd);
+    VK_CHECK(vkEndCommandBuffer(cmd));
 
     VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VkFence fence = VK_NULL_HANDLE;
-    vkCreateFence(device(), &fence_info, nullptr, &fence);
+    VK_CHECK(vkCreateFence(device(), &fence_info, nullptr, &fence));
 
     VkSubmitInfo submit_info{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit_info.commandBufferCount = 1;
     submit_info.pCommandBuffers = &cmd;
-    vkQueueSubmit(graphics_queue(), 1, &submit_info, fence);
-    vkWaitForFences(device(), 1, &fence, VK_TRUE, UINT64_MAX);
+    VK_CHECK(vkQueueSubmit(graphics_queue(), 1, &submit_info, fence));
+    VK_CHECK(vkWaitForFences(device(), 1, &fence, VK_TRUE, UINT64_MAX));
 
     vkDestroyFence(device(), fence, nullptr);
     vkDestroyCommandPool(device(), pool, nullptr);
@@ -402,15 +549,15 @@ void Context::set_object_name(uint64_t handle, VkObjectType type, const char* na
     info.objectType = type;
     info.objectHandle = handle;
     info.pObjectName = name;
-    set_object_name_(device(), &info);
+    VK_CHECK(set_object_name_(device(), &info));
 }
 
 VkSurfaceFormatKHR Context::choose_surface_format() const
 {
     uint32_t count = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, surface_, &count, nullptr);
+    VK_CHECK(vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, surface_, &count, nullptr));
     std::vector<VkSurfaceFormatKHR> formats(count);
-    vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, surface_, &count, formats.data());
+    VK_CHECK(vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, surface_, &count, formats.data()));
     if (formats.empty())
     {
         return {VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
@@ -427,22 +574,17 @@ VkSurfaceFormatKHR Context::choose_surface_format() const
 
 VkPresentModeKHR Context::choose_present_mode() const
 {
-    uint32_t count = 0;
-    vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device_, surface_, &count, nullptr);
-    std::vector<VkPresentModeKHR> modes(count);
-    vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device_, surface_, &count, modes.data());
-    for (VkPresentModeKHR mode : modes)
-    {
-        if (mode == VK_PRESENT_MODE_MAILBOX_KHR)
-            return mode;
-    }
+    // FIFO is guaranteed by Vulkan and keeps the showcase animation locked to
+    // display cadence. MAILBOX lets the CPU/GPU run uncapped and may repeatedly
+    // replace queued images, which makes slow motion look uneven even when the
+    // rendered pixels and motion vectors are correct.
     return VK_PRESENT_MODE_FIFO_KHR;
 }
 
 VkExtent2D Context::choose_extent(uint32_t width, uint32_t height) const
 {
     VkSurfaceCapabilitiesKHR caps{};
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device_, surface_, &caps);
+    VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device_, surface_, &caps));
     if (caps.currentExtent.width != UINT32_MAX)
         return caps.currentExtent;
     VkExtent2D extent{width, height};

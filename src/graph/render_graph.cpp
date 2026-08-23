@@ -3,11 +3,12 @@
 #include "core/log.hpp"
 #include "core/vk_context.hpp"
 #include "core/vk_helpers.hpp"
+#include "graph/aliasing.hpp"
+#include "graph/graph_compiler.hpp"
 
 #include <algorithm>
-#include <cassert>
-#include <functional>
-#include <queue>
+#include <cstdlib>
+#include <sstream>
 #include <string_view>
 
 namespace vkengine
@@ -36,14 +37,14 @@ ResourceHandle ResourceBuilder::add_external_image(std::string_view name, VkImag
     return handle;
 }
 
-void ResourceBuilder::read_image(ResourceHandle handle, ResourceUsage usage)
+void ResourceBuilder::read_image(ResourceHandle handle, ResourceUsage usage, ImageSubresourceRange range)
 {
-    graph_.record_image_use(pass_index_, handle, usage_spec(usage));
+    graph_.record_image_use(pass_index_, handle, usage_spec(usage), range);
 }
 
-void ResourceBuilder::write_image(ResourceHandle handle, ResourceUsage usage)
+void ResourceBuilder::write_image(ResourceHandle handle, ResourceUsage usage, ImageSubresourceRange range)
 {
-    graph_.record_image_use(pass_index_, handle, usage_spec(usage));
+    graph_.record_image_use(pass_index_, handle, usage_spec(usage), range);
 }
 
 BufferHandle ResourceBuilder::add_buffer(std::string_view name, VkBuffer buffer, BufferUsage usage)
@@ -76,7 +77,27 @@ VkImage RecordContext::image(ResourceHandle handle) const { return graph_.resour
 
 VkImageView RecordContext::image_view(ResourceHandle handle) const { return graph_.resources_[handle].view; }
 
-VkImageLayout RecordContext::layout(ResourceHandle handle) const { return graph_.resources_[handle].cur_layout; }
+VkImageLayout RecordContext::layout(ResourceHandle handle) const
+{
+    for (const RenderGraph::Use& use : graph_.passes_[pass_index_].uses)
+    {
+        if (!use.is_buffer && use.index == handle)
+            return layout(handle, use.range.base_mip, use.range.base_layer);
+    }
+    return layout(handle, 0, 0);
+}
+
+VkImageLayout RecordContext::layout(ResourceHandle handle, uint32_t mip, uint32_t layer) const
+{
+    const RenderGraph::ResourceRecord& resource = graph_.resources_[handle];
+    if (mip >= resource.desc.mips || layer >= resource.desc.layers)
+    {
+        spdlog::critical("Subresource layout query is out of bounds for '{}' (mip {}, layer {})", resource.name,
+                         mip, layer);
+        std::abort();
+    }
+    return resource.states[layer * resource.desc.mips + mip].layout;
+}
 
 VkExtent2D RecordContext::extent(ResourceHandle handle) const { return graph_.resources_[handle].desc.extent; }
 
@@ -118,7 +139,9 @@ ResourceHandle RenderGraph::create_image(std::string_view name, const ImageDesc&
     r.external = external;
     r.image = image;
     r.view = view;
-    r.cur_layout = initialLayout;
+    r.states.resize(static_cast<size_t>(desc.mips) * desc.layers);
+    for (ResourceRecord::SubresourceState& state : r.states)
+        state.layout = initialLayout;
     resources_.push_back(std::move(r));
     return static_cast<ResourceHandle>(resources_.size() - 1);
 }
@@ -137,9 +160,23 @@ BufferHandle RenderGraph::find_or_create_buffer(std::string_view name, VkBuffer 
     return static_cast<BufferHandle>(buffers_.size() - 1);
 }
 
-void RenderGraph::record_image_use(uint32_t passIndex, ResourceHandle handle, UsageSpec spec)
+void RenderGraph::record_image_use(uint32_t passIndex, ResourceHandle handle, UsageSpec spec,
+                                   ImageSubresourceRange range)
 {
-    passes_[passIndex].uses.push_back(Use{false, handle, spec});
+    if (handle >= resources_.size())
+    {
+        spdlog::critical("Render graph pass {} references invalid image handle {}", passIndex, handle);
+        std::abort();
+    }
+    const ResourceRecord& resource = resources_[handle];
+    ImageSubresourceRange normalized;
+    if (!normalize_subresource_range(range, resource.desc.mips, resource.desc.layers, normalized))
+    {
+        spdlog::critical("Render graph pass {} uses an invalid subresource range for '{}'", passIndex,
+                         resource.name);
+        std::abort();
+    }
+    passes_[passIndex].uses.push_back(Use{false, handle, spec, normalized});
     resources_[handle].used_by.emplace_back(passIndex, spec);
 }
 
@@ -196,11 +233,13 @@ void RenderGraph::compute_alias_placement()
 
     // Exact per-slot requirements (the image objects exist by now).
     std::vector<VkMemoryRequirements> reqs(transients.size());
+    std::vector<bool> aliasable(transients.size(), true);
     std::vector<std::pair<uint32_t, uint32_t>> intervals(transients.size());
     for (size_t k = 0; k < transients.size(); ++k)
     {
         uint32_t i = transients[k];
         reqs[k] = pool_.slot_requirements(resources_[i].pool_slot);
+        aliasable[k] = !pool_.slot_requires_dedicated(resources_[i].pool_slot);
         uint32_t first = UINT32_MAX;
         uint32_t last = 0;
         for (const auto& [pass, spec] : resources_[i].used_by)
@@ -213,9 +252,13 @@ void RenderGraph::compute_alias_placement()
 
     // Greedy packing: largest images first, first offset that fits without
     // overlapping (in pass-index time) any already placed range.
-    std::vector<uint32_t> order(transients.size());
-    for (size_t k = 0; k < order.size(); ++k)
-        order[k] = static_cast<uint32_t>(k);
+    std::vector<uint32_t> order;
+    order.reserve(transients.size());
+    for (size_t k = 0; k < transients.size(); ++k)
+    {
+        if (aliasable[k])
+            order.push_back(static_cast<uint32_t>(k));
+    }
     std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b)
               { return reqs[a].size > reqs[b].size || (reqs[a].size == reqs[b].size && a < b); });
 
@@ -239,12 +282,12 @@ void RenderGraph::compute_alias_placement()
         for (VkDeviceSize c : candidates)
         {
             VkDeviceSize start = align_up(c, reqs[k].alignment);
-            VkDeviceSize end = start + size;
             bool ok = true;
             for (const PlacedRange& p : placed)
             {
-                bool time_overlap = !(intervals[k].second < p.first || p.last < intervals[k].first);
-                bool mem_overlap = start < p.offset + p.size && p.offset < end;
+                bool time_overlap =
+                    lifetimes_overlap(intervals[k].first, intervals[k].second, p.first, p.last);
+                bool mem_overlap = memory_ranges_overlap(start, size, p.offset, p.size);
                 if (time_overlap && mem_overlap)
                 {
                     ok = false;
@@ -270,7 +313,62 @@ void RenderGraph::compute_alias_placement()
         placed.push_back(PlacedRange{intervals[k].first, intervals[k].second, chosen, size});
     }
 
-    pool_.prepare_blocks(block_end);
+    VkMemoryRequirements block_requirements{};
+    block_requirements.size = block_end;
+    block_requirements.alignment = 1;
+    block_requirements.memoryTypeBits = UINT32_MAX;
+    for (size_t k = 0; k < reqs.size(); ++k)
+    {
+        if (!aliasable[k])
+            continue;
+        const VkMemoryRequirements& req = reqs[k];
+        block_requirements.alignment = std::max(block_requirements.alignment, req.alignment);
+        block_requirements.memoryTypeBits &= req.memoryTypeBits;
+    }
+    if (block_requirements.memoryTypeBits == 0)
+    {
+        spdlog::critical("Transient images have no common Vulkan memory type and cannot share one alias heap");
+        std::abort();
+    }
+
+    // Record temporal hand-offs for every pair that actually shares bytes.
+    // These become both graph edges and first-use memory barriers below.
+    for (size_t current = 0; current < transients.size(); ++current)
+    {
+        ResourceRecord& resource = resources_[transients[current]];
+        for (size_t previous = 0; previous < transients.size(); ++previous)
+        {
+            if (previous == current)
+                continue;
+            if (!aliasable[previous] || !aliasable[current])
+                continue;
+            if (requires_alias_handoff(intervals[previous].first, intervals[previous].second, offsets[previous],
+                                       reqs[previous].size, intervals[current].first, intervals[current].second,
+                                       offsets[current], reqs[current].size))
+            {
+                resource.alias_predecessors.push_back(intervals[previous].second);
+            }
+        }
+        std::sort(resource.alias_predecessors.begin(), resource.alias_predecessors.end());
+        resource.alias_predecessors.erase(
+            std::unique(resource.alias_predecessors.begin(), resource.alias_predecessors.end()),
+            resource.alias_predecessors.end());
+    }
+
+    bool schedule_changed = false;
+    for (size_t k = 0; k < transients.size(); ++k)
+    {
+        const uint32_t slot = resources_[transients[k]].pool_slot;
+        if (aliasable[k] && pool_.slot_bound(slot) && pool_.slot_offset(slot) != offsets[k])
+        {
+            schedule_changed = true;
+            break;
+        }
+    }
+    if (schedule_changed)
+        pool_.reset_frame(frame_index_);
+
+    pool_.prepare_block(frame_index_, block_requirements);
 
     for (size_t k = 0; k < transients.size(); ++k)
     {
@@ -278,12 +376,6 @@ void RenderGraph::compute_alias_placement()
         if (!pool_.slot_bound(r.pool_slot))
         {
             pool_.bind_slot(r.pool_slot, offsets[k]);
-        }
-        else if (pool_.slot_offset(r.pool_slot) != offsets[k])
-        {
-            spdlog::critical("Transient alias schedule changed mid-run ({} at {} vs {}); rebuild the pool",
-                             r.name, pool_.slot_offset(r.pool_slot), offsets[k]);
-            std::abort();
         }
     }
 
@@ -295,60 +387,100 @@ void RenderGraph::compute_alias_placement()
     }
 }
 
-void RenderGraph::build_edges()
+void RenderGraph::compile_dependencies()
 {
-    adj_.assign(passes_.size(), {});
-    indegree_.assign(passes_.size(), 0);
-
-    // For every resource impose the declaration order of its users as a total
-    // order (reader-before-writer, writer-before-reader, writer-before-writer).
-    // This is always safe: each use depends on the state left by the previous use.
-    auto link = [this](const auto& used_by)
+    std::vector<std::vector<GraphResourceUse>> pass_uses(passes_.size());
+    for (uint32_t pass = 0; pass < passes_.size(); ++pass)
     {
-        for (size_t i = 0; i < used_by.size(); ++i)
+        pass_uses[pass].reserve(passes_[pass].uses.size());
+        for (const Use& use : passes_[pass].uses)
         {
-            for (size_t j = i + 1; j < used_by.size(); ++j)
+            if (use.is_buffer)
             {
-                uint32_t a = used_by[i].first;
-                uint32_t b = used_by[j].first;
-                if (a == b)
-                    continue; // in-place use handled by the pass itself
-                adj_[a].push_back(b);
-                ++indegree_[b];
+                pass_uses[pass].push_back({graph_buffer_resource_id(use.index), use.spec.is_write});
+                continue;
+            }
+
+            for (uint32_t layer = use.range.base_layer; layer < use.range.base_layer + use.range.layer_count;
+                 ++layer)
+            {
+                for (uint32_t mip = use.range.base_mip; mip < use.range.base_mip + use.range.mip_count; ++mip)
+                {
+                    pass_uses[pass].push_back(
+                        {graph_image_subresource_id(use.index, mip, layer), use.spec.is_write});
+                }
             }
         }
-    };
-    for (const ResourceRecord& r : resources_)
-        link(r.used_by);
-    for (const BufferRecord& r : buffers_)
-        link(r.used_by);
-}
+    }
 
-void RenderGraph::topological_sort()
-{
-    std::priority_queue<uint32_t, std::vector<uint32_t>, std::greater<uint32_t>> ready;
-    for (uint32_t i = 0; i < passes_.size(); ++i)
+    // Distinct resources that share bytes still form a dependency even though
+    // they never appear in each other's used_by list.
+    std::vector<GraphEdge> alias_edges;
+    for (const ResourceRecord& r : resources_)
     {
-        if (indegree_[i] == 0)
-            ready.push(i);
+        if (r.alias_predecessors.empty() || r.used_by.empty())
+            continue;
+        const uint32_t first_use = r.used_by.front().first;
+        for (uint32_t predecessor : r.alias_predecessors)
+            alias_edges.push_back({predecessor, first_use});
     }
-    order_.clear();
-    while (!ready.empty())
-    {
-        uint32_t u = ready.top();
-        ready.pop();
-        order_.push_back(u);
-        for (uint32_t v : adj_[u])
-        {
-            if (--indegree_[v] == 0)
-                ready.push(v);
-        }
-    }
-    if (order_.size() != passes_.size())
+
+    GraphCompileResult compiled = compile_graph(pass_uses, alias_edges);
+    adj_ = std::move(compiled.adjacency);
+    indegree_ = std::move(compiled.indegree);
+    order_ = std::move(compiled.order);
+    if (compiled.has_cycle)
     {
         spdlog::error("Render graph contains a cycle ({} of {} passes ordered)", order_.size(), passes_.size());
-        assert(false);
+        std::abort();
     }
+}
+
+std::string RenderGraph::to_dot() const
+{
+    auto escape = [](std::string_view value)
+    {
+        std::string result;
+        result.reserve(value.size());
+        for (char c : value)
+        {
+            if (c == '"' || c == '\\')
+                result.push_back('\\');
+            result.push_back(c);
+        }
+        return result;
+    };
+
+    std::ostringstream dot;
+    dot << "digraph RenderGraph {\n  rankdir=LR;\n  node [fontname=\"sans-serif\"];\n";
+    for (uint32_t pass = 0; pass < passes_.size(); ++pass)
+        dot << "  p" << pass << " [shape=box,label=\"" << pass << ": " << escape(passes_[pass].name) << "\"];\n";
+    for (uint32_t image = 0; image < resources_.size(); ++image)
+        dot << "  i" << image << " [shape=ellipse,label=\"image: " << escape(resources_[image].name) << "\"];\n";
+    for (uint32_t buffer = 0; buffer < buffers_.size(); ++buffer)
+    {
+        const std::string label = buffers_[buffer].name.empty() ? "#" + std::to_string(buffer) : buffers_[buffer].name;
+        dot << "  b" << buffer << " [shape=ellipse,label=\"buffer: " << escape(label) << "\"];\n";
+    }
+
+    for (uint32_t pass = 0; pass < passes_.size(); ++pass)
+    {
+        for (const Use& use : passes_[pass].uses)
+        {
+            const char prefix = use.is_buffer ? 'b' : 'i';
+            if (use.spec.is_write)
+                dot << "  p" << pass << " -> " << prefix << use.index << " [color=\"#d95f02\"];\n";
+            else
+                dot << "  " << prefix << use.index << " -> p" << pass << " [color=\"#1b9e77\"];\n";
+        }
+    }
+    for (uint32_t pass = 0; pass < adj_.size(); ++pass)
+    {
+        for (uint32_t successor : adj_[pass])
+            dot << "  p" << pass << " -> p" << successor << " [style=dashed,color=\"#7570b3\"];\n";
+    }
+    dot << "}\n";
+    return dot.str();
 }
 
 void RenderGraph::insert_barriers(const PassRecord& pass, VkCommandBuffer cmd)
@@ -401,49 +533,65 @@ void RenderGraph::insert_barriers(const PassRecord& pass, VkCommandBuffer cmd)
         else
         {
             ResourceRecord& r = resources_[use.index];
-
-            VkPipelineStageFlags2 src_stage = r.last_stage;
-            VkAccessFlags2 src_access = r.last_access;
-            VkImageLayout old_layout = r.cur_layout;
-            bool needs_barrier = false;
-
-            if (r.cur_layout == VK_IMAGE_LAYOUT_UNDEFINED)
+            for (uint32_t layer = use.range.base_layer; layer < use.range.base_layer + use.range.layer_count;
+                 ++layer)
             {
-                // First touch: contents are discarded, only the layout transition matters.
-                src_stage = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
-                src_access = 0;
-                old_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-                needs_barrier = true;
-            }
-            else if (r.cur_layout != use.spec.layout || r.last_access != use.spec.access || r.last_was_write ||
-                     use.spec.is_write)
-            {
-                // Barrier on any layout/access change and on every write so that
-                // write->write (same layout, e.g. post then UI into the
-                // swapchain) and read->write hazards are always synchronized.
-                needs_barrier = true;
-            }
+                for (uint32_t mip = use.range.base_mip; mip < use.range.base_mip + use.range.mip_count; ++mip)
+                {
+                    ResourceRecord::SubresourceState& state = r.states[layer * r.desc.mips + mip];
+                    VkPipelineStageFlags2 src_stage = state.last_stage;
+                    VkAccessFlags2 src_access = state.last_access;
+                    VkImageLayout old_layout = state.layout;
+                    bool needs_barrier = false;
 
-            if (needs_barrier)
-            {
-                VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-                barrier.srcStageMask = src_stage;
-                barrier.srcAccessMask = src_access;
-                barrier.dstStageMask = use.spec.stage;
-                barrier.dstAccessMask = use.spec.access;
-                barrier.oldLayout = old_layout;
-                barrier.newLayout = use.spec.layout;
-                barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                barrier.image = r.image;
-                barrier.subresourceRange = {image_aspect(r.desc.format), 0, r.desc.mips, 0, r.desc.layers};
-                image_barriers.push_back(barrier);
-            }
+                    if (state.layout == VK_IMAGE_LAYOUT_UNDEFINED)
+                    {
+                        // A first touch normally only needs a layout transition. If
+                        // this range was occupied by an earlier transient, Vulkan also
+                        // requires a memory dependency between the alias lifetimes.
+                        if (!r.alias_predecessors.empty())
+                        {
+                            src_stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                            src_access = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+                        }
+                        else
+                        {
+                            src_stage = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+                            src_access = 0;
+                        }
+                        old_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+                        needs_barrier = true;
+                    }
+                    else if (state.layout != use.spec.layout || state.last_access != use.spec.access ||
+                             state.last_was_write || use.spec.is_write)
+                    {
+                        // Barrier on any layout/access change and on every write so that
+                        // write->write and read->write hazards are synchronized.
+                        needs_barrier = true;
+                    }
 
-            r.cur_layout = use.spec.layout;
-            r.last_stage = use.spec.stage;
-            r.last_access = use.spec.access;
-            r.last_was_write = use.spec.is_write;
+                    if (needs_barrier)
+                    {
+                        VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+                        barrier.srcStageMask = src_stage;
+                        barrier.srcAccessMask = src_access;
+                        barrier.dstStageMask = use.spec.stage;
+                        barrier.dstAccessMask = use.spec.access;
+                        barrier.oldLayout = old_layout;
+                        barrier.newLayout = use.spec.layout;
+                        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                        barrier.image = r.image;
+                        barrier.subresourceRange = {image_aspect(r.desc.format), mip, 1, layer, 1};
+                        image_barriers.push_back(barrier);
+                    }
+
+                    state.layout = use.spec.layout;
+                    state.last_stage = use.spec.stage;
+                    state.last_access = use.spec.access;
+                    state.last_was_write = use.spec.is_write;
+                }
+            }
         }
     }
 
@@ -461,13 +609,14 @@ void RenderGraph::insert_barriers(const PassRecord& pass, VkCommandBuffer cmd)
 void RenderGraph::insert_present_barrier(VkCommandBuffer cmd, ResourceHandle handle)
 {
     ResourceRecord& r = resources_[handle];
+    ResourceRecord::SubresourceState& state = r.states[0];
 
     VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    barrier.srcStageMask = r.last_stage;
-    barrier.srcAccessMask = r.last_access;
+    barrier.srcStageMask = state.last_stage;
+    barrier.srcAccessMask = state.last_access;
     barrier.dstStageMask = VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT;
     barrier.dstAccessMask = 0;
-    barrier.oldLayout = r.cur_layout;
+    barrier.oldLayout = state.layout;
     barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -479,7 +628,7 @@ void RenderGraph::insert_present_barrier(VkCommandBuffer cmd, ResourceHandle han
     dependency_info.pImageMemoryBarriers = &barrier;
     vkCmdPipelineBarrier2(cmd, &dependency_info);
 
-    r.cur_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    state.layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 }
 
 void RenderGraph::build()
@@ -501,8 +650,7 @@ void RenderGraph::set_timestamp_pool(VkQueryPool pool, uint32_t baseOffset)
 void RenderGraph::execute(VkCommandBuffer cmd, ResourceHandle presentResource)
 {
     // 1. Derive the dependency DAG and sort it.
-    build_edges();
-    topological_sort();
+    compile_dependencies();
 
     // 2. Record passes in topological order, inserting barriers first.
     if (timestamp_pool_)

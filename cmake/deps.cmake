@@ -14,19 +14,24 @@ set(VKENGINE_DEPS_CACHE "${CMAKE_SOURCE_DIR}/third_party/downloads"
 # Declares a FetchContent dependency from the local tarball cache when present
 # (this machine), otherwise falls back to the canonical GitHub archive URL
 # (normal machines / CI). This keeps the dependency set reproducible in both cases.
-macro(vkengine_declare_tarball fetch_name file_name repo tag)
+macro(vkengine_declare_tarball fetch_name file_name repo tag sha256)
   set(_url "file://${VKENGINE_DEPS_CACHE}/${file_name}.tar.gz")
   if(NOT EXISTS "${VKENGINE_DEPS_CACHE}/${file_name}.tar.gz")
     set(_url "https://github.com/${repo}/archive/refs/tags/${tag}.tar.gz")
   endif()
-  FetchContent_Declare(${fetch_name} URL "${_url}" DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  FetchContent_Declare(${fetch_name} URL "${_url}" URL_HASH "SHA256=${sha256}" DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 endmacro()
 
-vkengine_declare_tarball(vulkan-headers vulkan-headers KhronosGroup/Vulkan-Headers vulkan-sdk-1.4.328.1)
-vkengine_declare_tarball(glfw glfw glfw/glfw 3.4)
-vkengine_declare_tarball(VulkanMemoryAllocator VMA GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator v3.2.1)
-vkengine_declare_tarball(glm glm g-truc/glm 1.0.1)
-vkengine_declare_tarball(spdlog spdlog gabime/spdlog v1.17.0)
+vkengine_declare_tarball(vulkan-headers vulkan-headers KhronosGroup/Vulkan-Headers vulkan-sdk-1.4.328.1
+  774a559ffe0032b452bd7ecd5f7bd8da74ff0f344d8591d12538f7da7662f601)
+vkengine_declare_tarball(glfw glfw glfw/glfw 3.4
+  18342418645b8707745b3dae3074691aece6e38d1078b579fb202bc4ec8ba4e8)
+vkengine_declare_tarball(VulkanMemoryAllocator VMA GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator v3.2.1
+  27cfe4617d92f14cdb3c1b93165844af24c7bea29a95dbae44ce0e43846bf27c)
+vkengine_declare_tarball(glm glm g-truc/glm 1.0.1
+  c790ec09be74ee7336f4abea958e7cddad4308338fcd97c8de322f9d581cdd78)
+vkengine_declare_tarball(spdlog spdlog gabime/spdlog v1.17.0
+  2d6e0db3730a2cd847bf3f08f4b8c16d8bf8c95ab65fb34576b96d767dce5fdc)
 
 FetchContent_MakeAvailable(vulkan-headers)
 
@@ -63,6 +68,11 @@ if(WIN32)
   if(NOT VK_SDK_ROOT)
     message(FATAL_ERROR "VULKAN_SDK is not set. Install the LunarG Vulkan SDK or set the VULKAN_SDK environment variable.")
   endif()
+  foreach(_required_file Include/vulkan/vulkan.h Lib/vulkan-1.lib Lib/shaderc_combined.lib)
+    if(NOT EXISTS "${VK_SDK_ROOT}/${_required_file}")
+      message(FATAL_ERROR "Vulkan SDK is incomplete: ${VK_SDK_ROOT}/${_required_file} was not found")
+    endif()
+  endforeach()
 
   add_library(VulkanLoader UNKNOWN IMPORTED)
   set_target_properties(VulkanLoader PROPERTIES
@@ -76,20 +86,19 @@ if(WIN32)
   target_include_directories(ShaderCompiler INTERFACE "${VK_SDK_ROOT}/Include")
   target_compile_definitions(ShaderCompiler INTERFACE SHADERC_STATIC)
 else()
-  # Linux: system loader (libvulkan.so) + shaderc built from source.
+  # Linux: distro-provided loader and shaderc. Keeping shaderc out of
+  # FetchContent avoids an unpinned second layer of glslang/SPIRV dependencies.
   find_library(VULKAN_LOADER_LIBRARY vulkan REQUIRED)
   add_library(VulkanLoader UNKNOWN IMPORTED)
   set_target_properties(VulkanLoader PROPERTIES
     IMPORTED_LOCATION "${VULKAN_LOADER_LIBRARY}")
 
-  set(SHADERC_SKIP_TESTS ON CACHE BOOL "" FORCE)
-  set(SHADERC_SKIP_EXAMPLES ON CACHE BOOL "" FORCE)
-  FetchContent_Declare(shaderc
-    GIT_REPOSITORY https://github.com/google/shaderc
-    GIT_TAG v2026.3
-    GIT_SHALLOW TRUE
-  )
-  FetchContent_MakeAvailable(shaderc)
+  find_path(SHADERC_INCLUDE_DIR shaderc/shaderc.hpp REQUIRED)
+  find_library(SHADERC_LIBRARY NAMES shaderc_shared shaderc shaderc_combined REQUIRED)
+  add_library(ShaderCompiler UNKNOWN IMPORTED)
+  set_target_properties(ShaderCompiler PROPERTIES
+    IMPORTED_LOCATION "${SHADERC_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}")
 endif()
 
 # Treat third-party headers as system headers so their own warnings (VMA is the

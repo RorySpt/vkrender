@@ -1,21 +1,121 @@
 #include "core/app.hpp"
 #include "core/log.hpp"
+#include "core/paths.hpp"
 #include "core/renderer.hpp"
 #include "core/vk_context.hpp"
 
 #include <spdlog/spdlog.h>
 
-int main()
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+namespace
+{
+
+struct Options
+{
+    uint32_t max_frames = 0;
+    bool visible = true;
+    bool validation = true;
+    bool require_validation = false;
+    std::string graph_output;
+};
+
+void print_usage()
+{
+    std::puts("Usage: vkengine [--smoke-test] [--frames N] [--hidden] [--no-validation] "
+              "[--require-validation] [--dump-render-graph FILE]");
+}
+
+bool parse_frame_count(const char* text, uint32_t& value)
+{
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long parsed = std::strtoul(text, &end, 10);
+    if (errno != 0 || end == text || *end != '\0' || parsed == 0 || parsed > UINT32_MAX)
+        return false;
+    value = static_cast<uint32_t>(parsed);
+    return true;
+}
+
+bool parse_options(int argc, char** argv, Options& options)
+{
+    bool smoke_test = false;
+    for (int i = 1; i < argc; ++i)
+    {
+        if (std::strcmp(argv[i], "--smoke-test") == 0)
+        {
+            smoke_test = true;
+            options.visible = false;
+            options.require_validation = true;
+        }
+        else if (std::strcmp(argv[i], "--frames") == 0)
+        {
+            if (++i >= argc || !parse_frame_count(argv[i], options.max_frames))
+                return false;
+        }
+        else if (std::strcmp(argv[i], "--hidden") == 0)
+        {
+            options.visible = false;
+        }
+        else if (std::strcmp(argv[i], "--no-validation") == 0)
+        {
+            options.validation = false;
+        }
+        else if (std::strcmp(argv[i], "--require-validation") == 0)
+        {
+            options.require_validation = true;
+        }
+        else if (std::strcmp(argv[i], "--dump-render-graph") == 0)
+        {
+            if (++i >= argc)
+                return false;
+            options.graph_output = argv[i];
+        }
+        else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)
+        {
+            print_usage();
+            std::exit(0);
+        }
+        else
+        {
+            return false;
+        }
+    }
+    if (smoke_test && options.max_frames == 0)
+        options.max_frames = 3;
+    return !options.require_validation || options.validation;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
 {
     using namespace vkengine;
     init_log();
+    initialize_runtime_paths(argv[0]);
+
+    Options options;
+    if (!parse_options(argc, argv, options))
+    {
+        print_usage();
+        return 2;
+    }
 
     constexpr uint32_t k_width = 1280;
     constexpr uint32_t k_height = 720;
-    App app(k_width, k_height, "vkengine");
+    App app(k_width, k_height, "vkengine", options.visible);
 
     Context ctx;
-    ctx.create("vkengine", /*enableValidation=*/true);
+    ctx.create("vkengine", options.validation);
+    if (options.require_validation && !ctx.enable_validation())
+    {
+        spdlog::critical("Validation Layer is required for this run but is unavailable");
+        return 3;
+    }
 
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     if (glfwCreateWindowSurface(ctx.instance(), app.window(), nullptr, &surface) != VK_SUCCESS)
@@ -33,13 +133,29 @@ int main()
         return 1;
     }
 
-    while (!app.should_close())
+    uint32_t rendered_frames = 0;
+    while (!app.should_close() && (options.max_frames == 0 || rendered_frames < options.max_frames))
     {
         app.poll_events();
         renderer.draw_frame();
+        ++rendered_frames;
     }
 
+    const bool graph_written = options.graph_output.empty() || renderer.write_render_graph(options.graph_output);
+    if (!graph_written)
+        spdlog::error("Failed to write Render Graph to '{}'", options.graph_output);
     renderer.destroy(); // waits idle internally, then tears down all Vulkan objects
     ctx.destroy();
-    return 0;
+    if (options.require_validation)
+    {
+        const uint32_t errors = ctx.validation_error_count();
+        const uint32_t warnings = ctx.validation_warning_count();
+        if (errors != 0)
+        {
+            spdlog::critical("Validation smoke test failed: {} error(s), {} warning(s)", errors, warnings);
+            return 4;
+        }
+        spdlog::info("Validation smoke test passed: {} frame(s), {} warning(s), no errors", rendered_frames, warnings);
+    }
+    return graph_written ? 0 : 5;
 }

@@ -9,6 +9,7 @@ struct ObjectData {
     mat4 prev_model;
     vec4 color;
     vec4 params;  // x = texture index, y = metallic, z = roughness
+    vec4 material; // x = normal-map strength
     vec4 bounds;
     uint mesh_id;
     uint pad0;
@@ -43,6 +44,7 @@ layout(location = 3) out vec4 outColor;
 layout(location = 4) out flat uint outTexIndex;
 layout(location = 5) out vec3 outMaterial; // metallic, roughness, emissive
 layout(location = 6) out vec2 outVelocity; // screen-space motion (UV units)
+layout(location = 7) out flat float outNormalStrength;
 
 // Decode an octahedral-encoded unit normal back to a 3D vector.
 vec3 decodeOctahedral(vec2 o) {
@@ -64,17 +66,13 @@ void main() {
     vec4 curClip = ubo.view_proj * world;
     gl_Position = curClip;
 
-    // Motion vector in UV space with the subpixel jitter cancelled, so static
-    // geometry has zero velocity and the TAA history accumulates cleanly.
-    // The TAA pass samples history at (uv - velocity), so velocity must point
-    // from the current position back to the previous frame's position:
-    // velocity = currentUV - previousUV.
-    // Camera::proj applies proj[2][0/1] += jitter, so NDC = base + jitter and
-    // the jitter-free motion is (curNd - jitter) - (prevNd - prevJitter).
+    // Keep the projection-jitter delta in the motion vector. TAA samples the
+    // previous history at currentUv - velocity, so a static surface must still
+    // move by the difference between the current and previous subpixel samples.
     vec4 prevClip = ubo.prev_view_proj * prevWorld;
     vec2 curNd = curClip.xy / curClip.w;
     vec2 prevNd = prevClip.xy / prevClip.w;
-    outVelocity = (curNd - prevNd + (ubo.prev_jitter.xy - ubo.jitter.xy)) * 0.5;
+    outVelocity = (curNd - prevNd) * 0.5;
 
     outWorldPos = world.xyz;
     outWorldNormal = mat3(obj.model) * decodeOctahedral(inOctNormal);
@@ -82,4 +80,5 @@ void main() {
     outColor = obj.color;
     outTexIndex = uint(obj.params.x);
     outMaterial = obj.params.yzw;
+    outNormalStrength = obj.material.x;
 }

@@ -12,22 +12,23 @@ automatically. Runs on Vulkan 1.3+ (dynamic rendering, no `VkRenderPass`/subpass
   heaps), per-pass GPU timestamps.
 - **Rendering**
   - Cook-Torrance PBR with a directional light (**3 cascades, 4-tap PCF with
-    cascade blending and texel-snapped stabilized splits**) plus **5 point
-    lights** (SSBO lighting loop with physically-based falloff).
+    cascade blending and texel-snapped stabilized splits**) plus **tiled point
+    lights** (21 in the showcase, with physically-based falloff).
   - **Real IBL** (procedural sky → equirect → cubemap → irradiance / prefiltered
     specular / BRDF LUT) with an analytic sky backdrop.
   - **TAA** (Halton-sampled jitter, motion vectors from `prevModel`/`prevViewProj`,
     history-resampling with 3×3 neighborhood clamp, dual ping-pong buffers).
   - **SSAO** with a depth-aware bilateral blur (no silhouette halos).
   - 4× MSAA with dynamic-rendering resolve and an HDR intermediate (16-bit),
-    **ACES filmic** tonemapping + exposure + a **down/up-sample bloom chain**
+    **ACES filmic** tonemapping + exposure + a **soft-knee, down/up-sample bloom chain**
     (half / quarter / eighth resolution, composited in the post pass).
   - Bindless texture array over `VK_EXT_descriptor_indexing`.
 - **GPU-driven scene**: object data in an SSBO, **compute frustum culling**, and
   `vkCmdDrawIndexedIndirectCount`. Vertices are 16-byte compressed (half positions,
   octahedral half normals, half UVs).
-- **Scene**: grid of instanced cubes + a grid of loaded glTF spheres on a ground
-  plane (receives contact shadows), 5 procedural textures, orbit camera.
+- **Scene**: curated material gallery with a reflective hero sculpture, animated
+  orbital accents, translucent volumes, an architectural backdrop and a real
+  ground plane; 7 procedural textures and an orbit camera.
 - **Debug**: Dear ImGui overlay with FPS, per-pass GPU timings, pool hit rate;
   runtime shader hot-reload (edit `src/shaders/*.glsl` and save).
 
@@ -39,7 +40,7 @@ Requirements: CMake >= 3.28, Ninja, a Vulkan 1.3+ driver/loader.
 ```bash
 cmake --preset windows-clang-cl
 cmake --build --preset windows-clang-cl
-./build/windows-clang-cl/vkengine.exe
+./build/windows-clang-cl-multi/Debug/vkengine.exe
 ```
 The loader (`vulkan-1.lib`) and shaderc (`shaderc_combined.lib`) are taken from the
 LunarG Vulkan SDK; set `VULKAN_SDK` accordingly.
@@ -48,9 +49,10 @@ LunarG Vulkan SDK; set `VULKAN_SDK` accordingly.
 ```bash
 cmake --preset linux-clang
 cmake --build --preset linux-clang
-./build/linux-clang/vkengine
+./build/linux-clang-multi/Debug/vkengine
 ```
-Requires `libvulkan-dev`; shaderc is built from source via FetchContent.
+Requires `libvulkan-dev`, `libshaderc-dev`, and the GLFW Wayland/X11 development
+packages. The CI workflow documents the Ubuntu package set.
 
 ### Dependencies
 
@@ -61,8 +63,56 @@ via `file://` URLs; when the cache is absent the canonical GitHub archive URL is
 used instead, so the project builds on any machine with network access.
 
 - vulkan-headers, GLFW, VMA, glm, spdlog — FetchContent
-- shaderc — Vulkan SDK (Windows) / source (Linux)
+- shaderc — Vulkan SDK (Windows) / system package (Linux)
 - stb_image (vendored), Dear ImGui (vendored, pinned commit)
+
+Downloaded archives are SHA-256 verified during configure. Debug and Release
+presets are provided for both platforms.
+
+## Testing
+
+CPU tests do not require a Vulkan device or display:
+
+```bash
+ctest --preset windows-clang-cl
+# or: ctest --preset linux-clang
+```
+
+For a local Vulkan/Validation Layer smoke run:
+
+```bash
+./build/windows-clang-cl-multi/Debug/vkengine.exe --smoke-test --frames 8
+# Linux: ./build/linux-clang-multi/Debug/vkengine --smoke-test --frames 8
+```
+
+Pass `-DVKENGINE_ENABLE_GPU_TESTS=ON` at configure time to register the smoke
+run with CTest. CI builds and runs the platform-neutral suite on Windows and
+Ubuntu; GPU validation remains opt-in because hosted runners do not provide a
+representative hardware driver.
+
+The smoke command can also emit the compiled graph for regression/debugging:
+
+```bash
+vkengine --smoke-test --frames 8 --dump-render-graph render_graph.dot
+```
+
+## Installing and packaging
+
+```bash
+cmake --preset windows-clang-cl
+cmake --build --preset windows-clang-cl-release
+cmake --install build/windows-clang-cl-multi --config Release --prefix dist/vkengine
+cpack --config build/windows-clang-cl-multi/CPackConfig.cmake -C Release
+```
+
+On Linux, use the `linux-clang-release` build preset and the
+`build/linux-clang-multi` directory. Each platform uses one multi-config build
+tree; build and test presets select Debug or Release. Installed executables
+discover shaders and assets under `share/vkengine`, while source-tree builds
+retain shader hot reload from `src/shaders`.
+
+See [docs/architecture.md](docs/architecture.md) for queue synchronization,
+Render Graph compilation, transient memory and verification details.
 
 ## Controls
 
@@ -70,6 +120,7 @@ used instead, so the project builds on any machine with network access.
 |-------|--------|
 | Left-drag | Orbit camera |
 | Scroll   | Dolly in / out |
+| F1       | Toggle debug overlay |
 | Close    | Exit (clean teardown) |
 
 ## Layout
@@ -80,11 +131,11 @@ src/core/     Vulkan context, swapchain, renderer, frame loop
 src/graph/    render graph (DAG, barriers, timestamps)
 src/rhi/      transient resource pool, texture
 src/backend/  pipelines, scene, model, IBL, shaderc compilation
-src/passes/   the six self-contained passes (cull/shadow/scene/taa/post/ui)
+src/passes/   nine passes (cull/cluster/shadow/scene/ssao/taa/bloom/post/ui)
 src/shaders/  GLSL sources (hot-reloadable)
 third_party/  vendored + cached dependencies
 ```
 
-> The render core is a thin wiring layer: the six render passes live under
+> The render core is a thin wiring layer: the render passes live under
 > `src/passes/`, each owning its pipelines/descriptors/resources and sharing state
 > through a `RenderState` struct routed via the graph.

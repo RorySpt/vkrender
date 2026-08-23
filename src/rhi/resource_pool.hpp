@@ -10,6 +10,16 @@ namespace vkengine
 
 class Context;
 
+struct ResourcePoolStats
+{
+    size_t slots = 0;
+    size_t dedicated_slots = 0;
+    VkDeviceSize logical_image_bytes = 0;
+    VkDeviceSize physical_bytes = 0;
+    uint64_t hits = 0;
+    uint64_t misses = 0;
+};
+
 // Descriptor of a transient 2D image. Two descriptors are equal when the image
 // can be reused (same format / size / usage / samples / mips / layers).
 struct ImageDesc
@@ -43,9 +53,15 @@ public:
     void destroy();
     void reset(); // wait idle and free every slot and alias heap
 
-    // Makes sure both per-frame alias heaps are at least the given size. Heaps
-    // only grow; shrinking requires reset() (happens on swapchain resize).
-    void prepare_blocks(VkDeviceSize size);
+    // Makes sure the current frame-parity heap satisfies the aggregate memory
+    // requirements. The caller has already waited for this parity's frame
+    // fence, so an incompatible heap may be rebuilt safely.
+    void prepare_block(uint32_t frame_index, const VkMemoryRequirements& requirements);
+
+    // Recreates images and the alias heap for the current frame parity while
+    // retaining cache slots/descriptors. Used when an updated graph changes
+    // alias offsets; only call after waiting for that parity's frame fence.
+    void reset_frame(uint32_t frame_index);
 
     // Returns a slot index for an image matching desc. frame_index must be
     // monotonically increasing. On a miss the slot's VkImage is created without
@@ -54,6 +70,7 @@ public:
 
     // Exact memory requirements of a slot's image (queried once, cached).
     VkMemoryRequirements slot_requirements(uint32_t slot);
+    bool slot_requires_dedicated(uint32_t slot);
 
     // Binds a slot's image into its frame-parity alias heap at the given offset.
     // Only valid for slots that have not been bound yet.
@@ -68,6 +85,7 @@ public:
 
     uint64_t hits() const { return hits_; }
     uint64_t misses() const { return misses_; }
+    ResourcePoolStats stats() const;
 
 private:
     struct Slot
@@ -80,6 +98,8 @@ private:
         uint32_t parity = 0;
         VkMemoryRequirements requirements{};
         bool requirements_known = false;
+        bool requires_dedicated = false;
+        bool prefers_dedicated = false;
         bool bound = false; // memory bound into the alias heap
         VkDeviceSize offset = 0;
         bool aliased = false;
@@ -89,10 +109,15 @@ private:
     {
         VmaAllocation allocation = VK_NULL_HANDLE;
         VkDeviceSize size = 0;
+        VkDeviceSize allocation_offset = 0;
+        uint32_t memory_type_index = UINT32_MAX;
     };
 
     Slot create_slot(const ImageDesc& desc, uint32_t frame_index);
-    void ensure_block(uint32_t parity, VkDeviceSize size);
+    void create_image(Slot& slot);
+    void destroy_slot_objects(Slot& slot);
+    void reset_parity(uint32_t parity);
+    void ensure_block(uint32_t parity, const VkMemoryRequirements& requirements);
 
     Context* ctx_ = nullptr;
     std::vector<Slot> slots_;

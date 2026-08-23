@@ -6,7 +6,7 @@ layout(location = 0) out float outAo;
 layout(set = 0, binding = 0) uniform sampler2D uDepth;
 
 layout(push_constant) uniform PushConstants {
-    vec4 screen; // xy = extent, zw = texel size
+    vec4 jitter; // xy = current projection jitter in NDC units
     vec4 proj;   // x = tan(fov/2) vertical, y = aspect*tan(fov/2), z = near, w = far
     vec4 params; // x = radius, y = intensity, z = bias, w = unused
 } pc;
@@ -20,7 +20,10 @@ float depthToDistance(float d) {
 // Reconstruct the (negative) view-space position. tanFovY = proj.x.
 vec3 viewPos(float depthNDC, vec2 uv) {
     float dist = depthToDistance(depthNDC); // positive, in front
-    vec2 ndc = uv * 2.0 - 1.0;
+    // The projection adds jitter to its Z column. Since RH clip W=-Z, the
+    // rendered NDC is the unjittered NDC minus jitter; add it back before
+    // reconstructing the view-space ray.
+    vec2 ndc = uv * 2.0 - 1.0 + pc.jitter.xy;
     ndc.y *= -1.0; // Vulkan UV y-down -> clip y-up
     vec3 p;
     p.x = ndc.x * dist * pc.proj.y; // tan(fov/2 horizontal) * dist
@@ -45,7 +48,9 @@ void main() {
     if (dot(normal, fragPos) > 0.0) normal = -normal; // ensure it faces the camera
 
     // Deterministic per-pixel tangent rotation to break up banding.
-    vec3 random = random3(inUv) * 2.0 - 1.0;
+    // Anchor the tangent rotation in unjittered screen space so the SSAO kernel
+    // does not select a different orientation merely because the camera sample moved.
+    vec3 random = random3(inUv + pc.jitter.xy * 0.5) * 2.0 - 1.0;
     vec3 t = normalize(random - normal * dot(random, normal));
     vec3 bt = cross(normal, t); bt = normalize(bt);
 
@@ -61,8 +66,9 @@ void main() {
 
         // Project the sample into screen UV.
         vec2 sampleUv;
-        sampleUv.x = samplePos.x / (-samplePos.z * pc.proj.y) * 0.5 + 0.5;
-        sampleUv.y = -samplePos.y / (-samplePos.z * pc.proj.x) * 0.5 + 0.5;
+        // Reapply the same projection jitter used to produce the depth buffer.
+        sampleUv.x = (samplePos.x / (-samplePos.z * pc.proj.y) - pc.jitter.x) * 0.5 + 0.5;
+        sampleUv.y = (-samplePos.y / (-samplePos.z * pc.proj.x) - pc.jitter.y) * 0.5 + 0.5;
         if (sampleUv.x < 0.0 || sampleUv.x > 1.0 || sampleUv.y < 0.0 || sampleUv.y > 1.0) {
             ao += 1.0; // off-screen sample counts as unoccluded
             continue;

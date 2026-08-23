@@ -16,6 +16,12 @@ namespace vkengine
 class Context;
 class Model;
 
+// Stable mesh-record slots shared by Scene and Renderer. Runtime-streamed
+// meshes are appended after the model records and never displace the floor.
+inline constexpr uint32_t kCubeMeshId = 0;
+inline constexpr uint32_t kGroundPlaneMeshId = 1;
+inline constexpr uint32_t kModelMeshBaseId = 2;
+
 // A streamed (async-loaded) mesh range in the scene's concatenated geometry.
 struct StreamedMesh
 {
@@ -34,10 +40,11 @@ struct SceneObject
     glm::vec4 color{1.0f};
     float metallic = 0.0f;
     float roughness = 0.5f;
-    float emissive = 0.0f; // >0.5: render color unlit (light markers)
+    float normal_strength = 0.0f; // procedural tangent-space normal influence
+    float emissive = 0.0f; // HDR radiance multiplier; >0 renders the material unlit
     int32_t tex_index = 0;
     uint32_t mesh_id = 0;
-    uint8_t group = 0; // 0 = cube grid, 1 = sphere grid, 2 = static ground
+    uint8_t group = 2; // 0 = local spin, 1 = orbit around scene, 2 = static
     uint8_t pad[3] = {0, 0, 0};
 };
 
@@ -87,10 +94,10 @@ public:
     glm::vec3 eye() const;
 
 private:
-    float yaw_ = 0.0f;
-    float pitch_ = 0.35f;
-    float distance_ = 26.0f;
-    glm::vec3 target_{0.0f, 0.0f, 0.0f};
+    float yaw_ = 0.16f;
+    float pitch_ = 0.16f;
+    float distance_ = 19.5f;
+    glm::vec3 target_{0.0f, 2.35f, 0.0f};
     glm::vec2 jitter_{0.0f, 0.0f}; // TAA subpixel jitter (NDC units)
 };
 
@@ -103,13 +110,12 @@ public:
     bool init(Context& ctx);
     void destroy(Context& ctx);
 
-    // Populates the demo scene (cube/sphere grids, ground, point lights with
-    // emissive markers). groundMeshId is the concatenated-mesh index of the
-    // scene's plane quad, assigned by the renderer's mesh builder.
-    void build_demo_scene(const Model& model, uint32_t groundMeshId);
+    // Populates the curated material-and-lighting showcase scene.
+    void build_demo_scene(const Model& model);
 
     // Adds a streamed mesh (async-loaded CPU geometry) to the end of the scene's
-    // concatenated geometry, returning the new mesh index for SceneObject use.
+    // concatenated geometry, returning its index in streamed_meshes(). The
+    // renderer maps it into the final mesh SSBO after the model records.
     uint32_t add_mesh(std::vector<Vertex> vertices, std::vector<uint32_t> indices);
 
     // Appends an object instance (for streamed meshes added at runtime).

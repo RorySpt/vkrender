@@ -7,30 +7,57 @@ layout(location = 1) out vec4 outHistory; // written to the next history buffer
 layout(set = 0, binding = 0) uniform sampler2D uCurrent;  // resolved HDR color
 layout(set = 0, binding = 1) uniform sampler2D uVelocity; // screen-space motion (UV)
 layout(set = 0, binding = 2) uniform sampler2D uHistory;  // previous TAA result
+layout(set = 0, binding = 3) uniform sampler2D uAo;       // current-frame ambient occlusion
+
+layout(push_constant) uniform PushConstants {
+    vec4 params; // x = static feedback, y = AO strength, zw = static-pixel jitter velocity (UV)
+} pc;
+
+vec3 currentSample(vec2 uv) {
+    float ao = mix(1.0, texture(uAo, uv).r, pc.params.y);
+    return texture(uCurrent, uv).rgb * ao;
+}
 
 void main() {
     vec2 texel = 1.0 / vec2(textureSize(uCurrent, 0));
-    vec3 cur = texture(uCurrent, inUv).rgb;
+    vec3 cur = currentSample(inUv);
+    vec3 result = cur;
 
-    // Neighborhood clamp: reprojected history is clamped to the min/max of the
-    // current 3x3 so stale/ghosted pixels are rejected when content changes.
-    vec3 mn = cur;
-    vec3 mx = cur;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            vec3 c = texture(uCurrent, inUv + vec2(float(x), float(y)) * texel).rgb;
-            mn = min(mn, c);
-            mx = max(mx, c);
+    // A newly created or resized history has undefined contents. Bypass all
+    // history reads for that first frame and seed it from the current image.
+    if (pc.params.x > 0.0) {
+        // Neighborhood clamp: reprojected history is clamped to the min/max of
+        // the current 3x3 so stale/ghosted pixels are rejected on disocclusion.
+        vec3 mn = cur;
+        vec3 mx = cur;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vec3 c = currentSample(inUv + vec2(float(x), float(y)) * texel);
+                mn = min(mn, c);
+                mx = max(mx, c);
+            }
         }
+
+        // A tiny expansion prevents the hard neighborhood bounds themselves
+        // from following the jitter sample and producing a one-pixel pulse.
+        vec3 extent = max(mx - mn, vec3(0.002));
+        mn -= extent * 0.08;
+        mx += extent * 0.08;
+
+        vec2 vel = texture(uVelocity, inUv).xy;
+        vec2 historyUv = inUv - vel;
+        vec3 hist = texture(uHistory, historyUv).rgb;
+        vec3 clamped = clamp(hist, mn, mx);
+
+        // Remove the known projection-jitter component before classifying
+        // motion. Static pixels retain more history; genuinely moving content
+        // becomes responsive enough to avoid trails.
+        float motionPixels = length((vel - pc.params.zw) / texel);
+        float feedback = mix(pc.params.x, 0.88, smoothstep(0.25, 4.0, motionPixels));
+        if (any(lessThan(historyUv, vec2(0.0))) || any(greaterThan(historyUv, vec2(1.0))))
+            feedback = 0.0;
+        result = mix(cur, clamped, feedback);
     }
-
-    vec2 vel = texture(uVelocity, inUv).xy;
-    vec3 hist = texture(uHistory, inUv - vel).rgb;
-    vec3 clamped = clamp(hist, mn, mx);
-
-    // Blend: keep most of the accumulated history, inject the current sample.
-    const float feedback = 0.9;
-    vec3 result = mix(clamped, cur, 1.0 - feedback);
     outColor = vec4(result, 1.0);
     outHistory = vec4(result, 1.0);
 }

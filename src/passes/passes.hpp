@@ -80,10 +80,9 @@ private:
     struct SkyPC
     {
         glm::mat4 inv_view_proj;
-        glm::vec4 camera_pos;
-        glm::vec4 screen_size;
+        glm::mat4 prev_view_proj;
     };
-    static_assert(sizeof(SkyPC) == 96);
+    static_assert(sizeof(SkyPC) == 128);
 
     Pipeline pipeline_;
     Pipeline sky_pipeline_;
@@ -96,8 +95,9 @@ private:
     ResourceHandle depth_resolve_handle_ = kInvalidHandle; // single-sample depth (SSAO)
 };
 
-// Temporal anti-aliasing: reproject a ping-pong history along motion vectors,
-// clamp to the current neighborhood, blend.
+// Temporal anti-aliasing: composite SSAO into the current HDR sample, reproject
+// a ping-pong history along motion vectors, clamp to the current neighborhood,
+// and blend. Including SSAO here keeps its depth-derived edges temporally stable.
 class TaaPass : public Pass
 {
 public:
@@ -119,14 +119,15 @@ private:
     VmaAllocation history_alloc_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkImageView history_view_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     uint32_t history_index_ = 0;
+    bool history_valid_ = false;
     Context* ctx_ = nullptr;
     ResourceHandle history_read_ = kInvalidHandle;
     ResourceHandle history_write_ = kInvalidHandle;
     ResourceHandle output_handle_ = kInvalidHandle;
     // Descriptor-write cache: skip vkUpdateDescriptorSets when the bound views
     // and layouts did not change since the last frame.
-    std::array<VkImageView, 3> cached_views_{};
-    std::array<VkImageLayout, 3> cached_layouts_{};
+    std::array<VkImageView, 4> cached_views_{};
+    std::array<VkImageLayout, 4> cached_layouts_{};
 };
 
 // Multi-stage bloom: the HDR input is downsampled through half / quarter /
@@ -165,7 +166,8 @@ private:
 };
 
 // Tonemap (ACES) the TAA output to the swapchain, compositing the half-res
-// bloom result, SSAO, contrast/saturation and sharpen.
+// bloom result, contrast/saturation and sharpen. SSAO is already accumulated
+// into the TAA output so it cannot jitter independently of the scene color.
 class PostPass : public Pass
 {
 public:
@@ -192,13 +194,13 @@ private:
     VkImageView swap_view_ = VK_NULL_HANDLE;
     Context* ctx_ = nullptr;
     ResourceHandle present_handle_ = kInvalidHandle;
-    std::array<VkImageView, 3> cached_views_{};
-    std::array<VkImageLayout, 3> cached_layouts_{};
+    std::array<VkImageView, 2> cached_views_{};
+    std::array<VkImageLayout, 2> cached_layouts_{};
 };
 
 // Screen-space ambient occlusion: sample the resolved depth in a hemisphere,
 // emitting a raw AO factor that is then bilaterally blurred (depth-aware 5x5)
-// before the post pass consumes it.
+// before the TAA pass consumes and temporally accumulates it.
 class SsaoPass : public Pass
 {
 public:
@@ -210,7 +212,7 @@ public:
 
     struct SsaoPC
     {
-        glm::vec4 screen; // xy = extent, zw = texel size
+        glm::vec4 jitter; // xy = current projection jitter in NDC units
         glm::vec4 proj;   // x = tan(fov/2), y = aspect*tan(fov/2), z = near, w = far
         glm::vec4 params; // x = radius, y = intensity, z = bias, w = unused
     };

@@ -1,6 +1,7 @@
 #include "backend/pipeline.hpp"
 
 #include "core/log.hpp"
+#include "core/paths.hpp"
 #include "core/vk_context.hpp"
 #include "core/vk_helpers.hpp"
 
@@ -26,7 +27,7 @@ std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagB
     }
     std::ostringstream cache_name;
     cache_name << "v1-" << std::hex << hash << ".spv";
-    std::filesystem::path cache_path = std::filesystem::path(VKENGINE_SHADER_CACHE_DIR) / cache_name.str();
+    std::filesystem::path cache_path = shader_cache_directory() / cache_name.str();
 
     // Hit: read the cached SPIR-V verbatim and skip the (slow) shaderc compile.
     std::ifstream cached(cache_path, std::ios::binary);
@@ -74,7 +75,7 @@ std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagB
     // Write the cache for the next launch. Best-effort: failure just means the
     // next launch recompiles.
     std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(VKENGINE_SHADER_CACHE_DIR), ec);
+    std::filesystem::create_directories(shader_cache_directory(), ec);
     std::ofstream out(cache_path, std::ios::binary);
     if (out)
         out.write(reinterpret_cast<const char*>(spirv.data()), static_cast<std::streamsize>(spirv.size() * sizeof(uint32_t)));
@@ -85,7 +86,7 @@ std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagB
 
 std::string load_shader_file(const char* filename)
 {
-    std::filesystem::path path = VKENGINE_SHADER_DIR;
+    std::filesystem::path path = shader_directory();
     path /= filename;
     std::ifstream file(path, std::ios::binary);
     if (!file)
@@ -112,7 +113,7 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const s
         ci.codeSize = spirv.size() * sizeof(uint32_t);
         ci.pCode = spirv.data();
         VkShaderModule module = VK_NULL_HANDLE;
-        vkCreateShaderModule(device, &ci, nullptr, &module);
+        VK_CHECK(vkCreateShaderModule(device, &ci, nullptr, &module));
         return module;
     };
 
@@ -164,7 +165,7 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const s
 
     VkPipelineLayoutCreateInfo layout_ci =
         pipeline_layout_ci(set_layouts.data(), static_cast<uint32_t>(set_layouts.size()), pushConstants, pcCount);
-    vkCreatePipelineLayout(device, &layout_ci, nullptr, &result.layout_);
+    VK_CHECK(vkCreatePipelineLayout(device, &layout_ci, nullptr, &result.layout_));
 
     VkPipelineRenderingCreateInfo rendering_info{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     rendering_info.colorAttachmentCount = static_cast<uint32_t>(colorFormats.size());
@@ -186,12 +187,7 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const s
     pipeline_ci.pDynamicState = &dynamic_state;
     pipeline_ci.layout = result.layout_;
 
-    VkResult vk_result =
-        vkCreateGraphicsPipelines(device, ctx.pipeline_cache(), 1, &pipeline_ci, nullptr, &result.pipeline_);
-    if (vk_result != VK_SUCCESS)
-    {
-        spdlog::critical("vkCreateGraphicsPipelines failed: {}", static_cast<int>(vk_result));
-    }
+    VK_CHECK(vkCreateGraphicsPipelines(device, ctx.pipeline_cache(), 1, &pipeline_ci, nullptr, &result.pipeline_));
 
     vkDestroyShaderModule(device, fs_module, nullptr);
     vkDestroyShaderModule(device, vs_module, nullptr);
@@ -223,22 +219,17 @@ Pipeline Pipeline::create_compute(Context& ctx, const std::vector<uint32_t>& cs,
     module_ci.codeSize = cs.size() * sizeof(uint32_t);
     module_ci.pCode = cs.data();
     VkShaderModule module = VK_NULL_HANDLE;
-    vkCreateShaderModule(device, &module_ci, nullptr, &module);
+    VK_CHECK(vkCreateShaderModule(device, &module_ci, nullptr, &module));
 
     VkPipelineShaderStageCreateInfo stage = shader_stage_ci(VK_SHADER_STAGE_COMPUTE_BIT, module);
     VkPipelineLayoutCreateInfo layout_ci =
         pipeline_layout_ci(set_layouts.data(), static_cast<uint32_t>(set_layouts.size()), pushConstants, pcCount);
-    vkCreatePipelineLayout(device, &layout_ci, nullptr, &result.layout_);
+    VK_CHECK(vkCreatePipelineLayout(device, &layout_ci, nullptr, &result.layout_));
 
     VkComputePipelineCreateInfo compute_ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     compute_ci.stage = stage;
     compute_ci.layout = result.layout_;
-    VkResult vk_result =
-        vkCreateComputePipelines(device, ctx.pipeline_cache(), 1, &compute_ci, nullptr, &result.pipeline_);
-    if (vk_result != VK_SUCCESS)
-    {
-        spdlog::critical("vkCreateComputePipelines failed: {}", static_cast<int>(vk_result));
-    }
+    VK_CHECK(vkCreateComputePipelines(device, ctx.pipeline_cache(), 1, &compute_ci, nullptr, &result.pipeline_));
     vkDestroyShaderModule(device, module, nullptr);
     return result;
 }

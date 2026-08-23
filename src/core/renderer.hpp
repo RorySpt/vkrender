@@ -38,6 +38,7 @@ public:
     bool init(App& app);
     void destroy();
     void draw_frame();
+    bool write_render_graph(const std::filesystem::path& path) const;
 
 private:
     struct SceneUBO
@@ -64,12 +65,13 @@ private:
         glm::mat4 model;
         glm::mat4 prev_model; // previous frame's model matrix (TAA motion vectors)
         glm::vec4 color;
-        glm::vec4 params; // x = texture index, y = metallic, z = roughness, w = emissive
+        glm::vec4 params; // x = texture index, y = metallic, z = roughness, w = emissive HDR multiplier
+        glm::vec4 material; // x = tangent-space normal-map strength
         glm::vec4 bounds; // xyz = world-space center, w = world-space radius
         uint32_t mesh_id;
         uint32_t pad[3];
     };
-    static_assert(sizeof(ObjectData) == 192);
+    static_assert(sizeof(ObjectData) == 208);
 
     static constexpr uint32_t kBindlessTextureCount = 16;
     static constexpr uint32_t kShadowMapSize = 2048;
@@ -134,7 +136,6 @@ private:
     VkBuffer mesh_data_buffer_ = VK_NULL_HANDLE; // MeshData[] SSBO
     VmaAllocation mesh_data_alloc_ = VK_NULL_HANDLE;
     std::vector<MeshData> meshes_;
-    uint32_t ground_mesh_id_ = 0; // mesh record of the ground plane (in meshes_)
 
     Camera camera_;
     glm::mat4 prev_view_proj_ = glm::mat4(1.0f); // TAA: previous frame's view-proj
@@ -195,6 +196,9 @@ private:
     VkQueryPool timestamp_pool_ = VK_NULL_HANDLE;
     float timestamp_period_ = 1.0f; // ns per timestamp tick
     std::array<float, kMaxPasses> pass_times_ms_{};
+    bool show_ui_ = false;
+    bool f1_down_ = false;
+    float cpu_frame_ms_ = 0.0f;
 
     // Shader hot-reload bookkeeping (filename -> last modification time).
     std::map<std::string, std::filesystem::file_time_type> shader_mtimes_;

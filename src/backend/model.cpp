@@ -3,6 +3,7 @@
 #include "backend/scene.hpp"
 #include "core/log.hpp"
 #include "core/vk_context.hpp"
+#include "core/vk_helpers.hpp"
 
 #define CGLTF_IMPLEMENTATION
 #include <cgltf.h>
@@ -10,13 +11,71 @@
 #include <stb_image.h>
 
 #include <cstring>
+#include <limits>
 #include <memory>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace vkengine
 {
 
 namespace
 {
+
+    glm::vec3 vertex_position(const Vertex& vertex)
+    {
+        return {glm::unpackHalf1x16(vertex.pos[0]), glm::unpackHalf1x16(vertex.pos[1]),
+                glm::unpackHalf1x16(vertex.pos[2])};
+    }
+
+    bool build_cluster_lod(const std::vector<Vertex>& source_vertices, uint32_t base_vertex, uint32_t vertex_count,
+                           const std::vector<uint32_t>& source_indices, const glm::vec3& min_pos,
+                           const glm::vec3& max_pos, std::vector<Vertex>& lod_vertices,
+                           std::vector<uint32_t>& lod_indices)
+    {
+        constexpr uint32_t kGrid = 8;
+        const glm::vec3 extent = max_pos - min_pos;
+        std::unordered_map<uint32_t, uint32_t> clusters;
+        std::vector<uint32_t> remap(vertex_count);
+        for (uint32_t i = 0; i < vertex_count; ++i)
+        {
+            const glm::vec3 position = vertex_position(source_vertices[base_vertex + i]);
+            glm::uvec3 cell{};
+            for (uint32_t axis = 0; axis < 3; ++axis)
+            {
+                const float normalized = extent[axis] > 1e-6f ? (position[axis] - min_pos[axis]) / extent[axis] : 0.0f;
+                cell[axis] = std::min(kGrid - 1, static_cast<uint32_t>(std::max(0.0f, normalized) * kGrid));
+            }
+            const uint32_t key = cell.x | (cell.y << 8) | (cell.z << 16);
+            auto [it, inserted] = clusters.emplace(key, static_cast<uint32_t>(lod_vertices.size()));
+            if (inserted)
+                lod_vertices.push_back(source_vertices[base_vertex + i]);
+            remap[i] = it->second;
+        }
+
+        std::unordered_set<uint64_t> emitted_triangles;
+        for (size_t i = 0; i + 2 < source_indices.size(); i += 3)
+        {
+            const uint32_t a = remap[source_indices[i]];
+            const uint32_t b = remap[source_indices[i + 1]];
+            const uint32_t c = remap[source_indices[i + 2]];
+            if (a == b || b == c || a == c)
+                continue;
+            const uint64_t triangle = static_cast<uint64_t>(a) | (static_cast<uint64_t>(b) << 16) |
+                (static_cast<uint64_t>(c) << 32);
+            if (!emitted_triangles.insert(triangle).second)
+                continue;
+            lod_indices.insert(lod_indices.end(), {a, b, c});
+        }
+
+        const bool useful = lod_indices.size() >= 3 && lod_indices.size() * 4 < source_indices.size() * 3;
+        if (!useful)
+        {
+            lod_vertices.clear();
+            lod_indices.clear();
+        }
+        return useful;
+    }
 
     VkBuffer create_device_buffer(Context& ctx, VkDeviceSize size, VkBufferUsageFlags usage, const void* data,
                                   VmaAllocation& outAllocation)
@@ -25,11 +84,12 @@ namespace
         buffer_info.size = size;
         buffer_info.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ctx.configure_upload_destination(buffer_info);
 
         VmaAllocationCreateInfo device_alloc_info{};
         device_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         VkBuffer buffer = VK_NULL_HANDLE;
-        vmaCreateBuffer(ctx.allocator(), &buffer_info, &device_alloc_info, &buffer, &outAllocation, nullptr);
+        VK_CHECK(vmaCreateBuffer(ctx.allocator(), &buffer_info, &device_alloc_info, &buffer, &outAllocation, nullptr));
 
         VkBufferCreateInfo staging_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         staging_info.size = size;
@@ -39,21 +99,22 @@ namespace
         VmaAllocationCreateInfo staging_alloc_info{};
         staging_alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
         staging_alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
-        vmaCreateBuffer(ctx.allocator(), &staging_info, &staging_alloc_info, &staging, &staging_alloc, nullptr);
+        VK_CHECK(
+            vmaCreateBuffer(ctx.allocator(), &staging_info, &staging_alloc_info, &staging, &staging_alloc, nullptr));
 
         void* mapped = nullptr;
-        vmaMapMemory(ctx.allocator(), staging_alloc, &mapped);
+        VK_CHECK(vmaMapMemory(ctx.allocator(), staging_alloc, &mapped));
         std::memcpy(mapped, data, size);
         vmaUnmapMemory(ctx.allocator(), staging_alloc);
 
-        ctx.immediate_submit(
+        VmaAllocator allocator = ctx.allocator();
+        ctx.submit_upload(
             [&](VkCommandBuffer cmd)
             {
                 VkBufferCopy copy{0, 0, size};
                 vkCmdCopyBuffer(cmd, staging, buffer, 1, &copy);
-            });
-
-        vmaDestroyBuffer(ctx.allocator(), staging, staging_alloc);
+            },
+            [allocator, staging, staging_alloc] { vmaDestroyBuffer(allocator, staging, staging_alloc); });
         return buffer;
     }
 
@@ -129,6 +190,11 @@ bool Model::load_from_file(Context& ctx, const std::string& path)
         for (cgltf_size pi = 0; pi < mesh->primitives_count; ++pi)
         {
             const cgltf_primitive* prim = &mesh->primitives[pi];
+            if (prim->type != cgltf_primitive_type_triangles)
+            {
+                spdlog::warn("Skipping non-triangle glTF primitive");
+                continue;
+            }
 
             const cgltf_accessor* pos_acc = nullptr;
             const cgltf_accessor* nrm_acc = nullptr;
@@ -148,6 +214,8 @@ bool Model::load_from_file(Context& ctx, const std::string& path)
 
             const uint32_t base_vertex = static_cast<uint32_t>(vertices.size());
             const uint32_t first_index = static_cast<uint32_t>(indices.size());
+            glm::vec3 min_pos(std::numeric_limits<float>::max());
+            glm::vec3 max_pos(std::numeric_limits<float>::lowest());
             for (cgltf_size v = 0; v < pos_acc->count; ++v)
             {
                 glm::vec3 p{0.0f}, n{0.0f, 0.0f, 1.0f};
@@ -158,20 +226,40 @@ bool Model::load_from_file(Context& ctx, const std::string& path)
                 if (uv_acc && v < uv_acc->count)
                     cgltf_accessor_read_float(uv_acc, v, &u.x, 2);
                 vertices.push_back(Vertex::make(p, n, u));
+                min_pos = glm::min(min_pos, p);
+                max_pos = glm::max(max_pos, p);
             }
             const cgltf_size index_count = prim->indices ? prim->indices->count : pos_acc->count;
+            std::vector<uint32_t> primitive_indices;
+            primitive_indices.reserve(index_count);
             for (cgltf_size i = 0; i < index_count; ++i)
             {
                 const cgltf_size index = prim->indices ? cgltf_accessor_read_index(prim->indices, i) : i;
-                indices.push_back(static_cast<uint32_t>(index));
+                primitive_indices.push_back(static_cast<uint32_t>(index));
             }
+            indices.insert(indices.end(), primitive_indices.begin(), primitive_indices.end());
 
-            glm::vec3 min_pos(pos_acc->min[0], pos_acc->min[1], pos_acc->min[2]);
-            glm::vec3 max_pos(pos_acc->max[0], pos_acc->max[1], pos_acc->max[2]);
             MeshData mesh_data{};
-            mesh_data.counts = glm::uvec4(static_cast<uint32_t>(index_count), first_index, base_vertex, 0);
+            mesh_data.counts =
+                glm::uvec4(static_cast<uint32_t>(index_count), first_index, base_vertex, UINT32_MAX);
             mesh_data.bounds = glm::vec4((min_pos + max_pos) * 0.5f, glm::length((max_pos - min_pos) * 0.5f));
             meshes_.push_back(mesh_data);
+
+            std::vector<Vertex> lod_vertices;
+            std::vector<uint32_t> lod_indices;
+            if (build_cluster_lod(vertices, base_vertex, static_cast<uint32_t>(pos_acc->count), primitive_indices,
+                                  min_pos, max_pos, lod_vertices, lod_indices))
+            {
+                MeshData lod{};
+                lod.counts = glm::uvec4(static_cast<uint32_t>(lod_indices.size()),
+                                        static_cast<uint32_t>(indices.size()), static_cast<uint32_t>(vertices.size()),
+                                        UINT32_MAX);
+                lod.bounds = mesh_data.bounds;
+                meshes_.back().counts.w = static_cast<uint32_t>(meshes_.size());
+                vertices.insert(vertices.end(), lod_vertices.begin(), lod_vertices.end());
+                indices.insert(indices.end(), lod_indices.begin(), lod_indices.end());
+                meshes_.push_back(lod);
+            }
 
             Material material{};
             if (prim->material)

@@ -7,6 +7,7 @@ struct ObjectData {
     mat4 prev_model;
     vec4 color;
     vec4 params;
+    vec4 material;
     vec4 bounds;
     uint mesh_id;
     uint pad0;

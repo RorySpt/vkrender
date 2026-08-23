@@ -1,6 +1,7 @@
 #include "core/renderer.hpp"
 
 #include "core/log.hpp"
+#include "core/paths.hpp"
 #include "core/vk_context.hpp"
 #include "core/vk_helpers.hpp"
 
@@ -9,10 +10,12 @@
 #include <imgui_impl_vulkan.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 
 constexpr const char* kPassNames[] = {"cull", "cluster", "shadow", "scene", "ssao", "taa", "bloom", "post", "ui"};
 
@@ -29,6 +32,13 @@ Renderer::Renderer(Context& ctx) : ctx_(ctx), graph_(ctx, pool_) {}
 
 Renderer::~Renderer() { destroy(); }
 
+bool Renderer::write_render_graph(const std::filesystem::path& path) const
+{
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output << graph_.to_dot();
+    return static_cast<bool>(output);
+}
+
 bool Renderer::init(App& app)
 {
     app_ = &app;
@@ -36,26 +46,30 @@ bool Renderer::init(App& app)
     state_.depth_format = VK_FORMAT_D32_SFLOAT;
     state_.velocity_format = VK_FORMAT_R16G16_SFLOAT;
     state_.samples = VK_SAMPLE_COUNT_4_BIT;
-    state_.exposure = 0.62f;
+    state_.exposure = 0.50f;
+    state_.bloom_intensity = 0.26f;
+    state_.contrast = 1.04f;
+    state_.saturation = 1.05f;
+    state_.sharpen = 0.08f;
     create_swapchain();
     create_present_semaphores();
     pool_.init(ctx_);
     if (!scene_.init(ctx_))
         return false;
-    if (!model_.load_from_file(ctx_, std::string(VKENGINE_ASSET_DIR) + "/sphere.glb"))
+    if (!model_.load_from_file(ctx_, (asset_directory() / "sphere.glb").string()))
     {
         return false;
     }
     // Kick off an async stream of a second copy of the model; it decodes on a
     // worker thread while the main thread finishes init (swapchain, IBL, shader
     // compile), then is merged into the scene geometry below.
-    stream_job_id_ = asset_loader_.enqueue(std::string(VKENGINE_ASSET_DIR) + "/sphere.glb");
+    stream_job_id_ = asset_loader_.enqueue((asset_directory() / "sphere.glb").string());
     ibl_.init(ctx_);
     create_shadow_map();
     create_descriptors();
     create_cluster_buffers();
     create_dynamic_buffers();
-    scene_.build_demo_scene(model_, ground_mesh_id_);
+    scene_.build_demo_scene(model_);
     stream_async_meshes();
     build_geometry();
     build_mesh_data();
@@ -70,7 +84,7 @@ void Renderer::destroy()
 {
     if (!app_)
         return; // already destroyed (idempotent for the destructor path)
-    vkDeviceWaitIdle(ctx_.device());
+    VK_CHECK(vkDeviceWaitIdle(ctx_.device()));
     destroy_im_gui();
     destroy_frames();
     destroy_passes();
@@ -103,11 +117,12 @@ void Renderer::create_shadow_map()
                                            VK_SAMPLE_COUNT_1_BIT, 1, kShadowCascades);
     VmaAllocationCreateInfo alloc_info{};
     alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    vmaCreateImage(ctx_.allocator(), &image_info, &alloc_info, &state_.shadow_image, &state_.shadow_alloc, nullptr);
+    VK_CHECK(
+        vmaCreateImage(ctx_.allocator(), &image_info, &alloc_info, &state_.shadow_image, &state_.shadow_alloc, nullptr));
 
     VkImageViewCreateInfo view_info = image_view_ci(state_.shadow_image, state_.depth_format, VK_IMAGE_ASPECT_DEPTH_BIT,
                                                     VK_IMAGE_VIEW_TYPE_2D_ARRAY, 1, kShadowCascades);
-    vkCreateImageView(device, &view_info, nullptr, &state_.shadow_view);
+    VK_CHECK(vkCreateImageView(device, &view_info, nullptr, &state_.shadow_view));
 
     // One 2D view per cascade layer, used as the shadow render target.
     for (uint32_t c = 0; c < kShadowCascades; ++c)
@@ -117,14 +132,14 @@ void Renderer::create_shadow_map()
         cv.viewType = VK_IMAGE_VIEW_TYPE_2D;
         cv.format = state_.depth_format;
         cv.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, c, 1};
-        vkCreateImageView(device, &cv, nullptr, &state_.shadow_cascade_views[c]);
+        VK_CHECK(vkCreateImageView(device, &cv, nullptr, &state_.shadow_cascade_views[c]));
     }
 
     VkSamplerCreateInfo sampler_info = sampler_ci(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, 1.0f);
     sampler_info.compareEnable = VK_TRUE;
     sampler_info.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     sampler_info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-    vkCreateSampler(device, &sampler_info, nullptr, &state_.shadow_sampler);
+    VK_CHECK(vkCreateSampler(device, &sampler_info, nullptr, &state_.shadow_sampler));
     spdlog::info("Shadow map created ({}x{} {} cascades {})", kShadowMapSize, kShadowMapSize, kShadowCascades,
                  static_cast<int>(state_.depth_format));
 }
@@ -168,7 +183,7 @@ void Renderer::create_swapchain()
 
 void Renderer::recreate_swapchain()
 {
-    vkDeviceWaitIdle(ctx_.device());
+    VK_CHECK(vkDeviceWaitIdle(ctx_.device()));
     // If the surface has collapsed to zero size (e.g. during minimize), keep the
     // existing swapchain; creating one with a 0x0 extent would fail.
     VkExtent2D fb_size = app_->framebuffer_size();
@@ -195,7 +210,7 @@ void Renderer::create_present_semaphores()
     VkSemaphoreCreateInfo semaphore_ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     for (VkSemaphore& semaphore : present_semaphores_)
     {
-        vkCreateSemaphore(ctx_.device(), &semaphore_ci, nullptr, &semaphore);
+        VK_CHECK(vkCreateSemaphore(ctx_.device(), &semaphore_ci, nullptr, &semaphore));
     }
 }
 
@@ -219,7 +234,7 @@ void Renderer::init_im_gui()
     VkQueryPoolCreateInfo query_ci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     query_ci.queryType = VK_QUERY_TYPE_TIMESTAMP;
     query_ci.queryCount = kMaxPasses * 2 * kMaxFramesInFlight;
-    vkCreateQueryPool(device, &query_ci, nullptr, &timestamp_pool_);
+    VK_CHECK(vkCreateQueryPool(device, &query_ci, nullptr, &timestamp_pool_));
 
     // ImGui descriptor pool (standard example sizes).
     VkDescriptorPoolSize pool_sizes[] = {
@@ -240,7 +255,7 @@ void Renderer::init_im_gui()
     pool_ci.maxSets = 1000 * IM_ARRAYSIZE(pool_sizes);
     pool_ci.poolSizeCount = IM_ARRAYSIZE(pool_sizes);
     pool_ci.pPoolSizes = pool_sizes;
-    vkCreateDescriptorPool(device, &pool_ci, nullptr, &imgui_pool_);
+    VK_CHECK(vkCreateDescriptorPool(device, &pool_ci, nullptr, &imgui_pool_));
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -287,11 +302,25 @@ void Renderer::begin_im_gui_frame()
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 
+    const bool f1_down = glfwGetKey(app_->window(), GLFW_KEY_F1) == GLFW_PRESS;
+    if (f1_down && !f1_down_)
+        show_ui_ = !show_ui_;
+    f1_down_ = f1_down;
+    if (!show_ui_)
+    {
+        ImGui::Render();
+        return;
+    }
+
     ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(360.0f, 280.0f), ImGuiCond_FirstUseEver);
     ImGui::Begin("vkengine");
     float fps = ImGui::GetIO().Framerate;
     ImGui::Text("FPS: %.1f  (%.3f ms/frame)", fps, 1000.0f / std::max(fps, 0.001f));
+    float gpu_frame_ms = 0.0f;
+    for (float pass_ms : pass_times_ms_)
+        gpu_frame_ms += pass_ms;
+    ImGui::Text("CPU submit: %.3f ms  GPU passes: %.3f ms", cpu_frame_ms_, gpu_frame_ms);
     ImGui::Separator();
     for (uint32_t i = 0; i < kMaxPasses; ++i)
     {
@@ -300,10 +329,58 @@ void Renderer::begin_im_gui_frame()
     ImGui::Separator();
     ImGui::Text("Draw objects: %u", object_count());
     ImGui::Text("Point lights: %zu", scene_.lights().size());
-    uint64_t hits = pool_.hits();
-    uint64_t misses = pool_.misses();
+    if (ImGui::CollapsingHeader("Image quality"))
+    {
+        ImGui::SliderFloat("Exposure", &state_.exposure, 0.1f, 2.0f, "%.2f");
+        ImGui::SliderFloat("Bloom", &state_.bloom_intensity, 0.0f, 1.5f, "%.2f");
+        ImGui::SliderFloat("AO strength", &state_.ao_strength, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Contrast", &state_.contrast, 0.5f, 1.5f, "%.2f");
+        ImGui::SliderFloat("Saturation", &state_.saturation, 0.0f, 2.0f, "%.2f");
+        ImGui::SliderFloat("Sharpen", &state_.sharpen, 0.0f, 1.0f, "%.2f");
+    }
+    const ResourcePoolStats pool_stats = pool_.stats();
+    uint64_t hits = pool_stats.hits;
+    uint64_t misses = pool_stats.misses;
     float hit_rate = (hits + misses) > 0 ? 100.0f * static_cast<float>(hits) / static_cast<float>(hits + misses) : 0.0f;
-    ImGui::Text("Transient images: %zu (hit %.1f%%)", pool_.size(), hit_rate);
+    ImGui::Text("Transient images: %zu (hit %.1f%%, dedicated %zu)", pool_stats.slots, hit_rate,
+                pool_stats.dedicated_slots);
+    const double logical_mb = static_cast<double>(pool_stats.logical_image_bytes) / (1024.0 * 1024.0);
+    const double physical_mb = static_cast<double>(pool_stats.physical_bytes) / (1024.0 * 1024.0);
+    ImGui::Text("Transient memory: %.1f MB logical / %.1f MB physical", logical_mb, physical_mb);
+
+    VkPhysicalDeviceMemoryProperties memory_properties{};
+    vkGetPhysicalDeviceMemoryProperties(ctx_.physical_device(), &memory_properties);
+    std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets{};
+    vmaGetHeapBudgets(ctx_.allocator(), budgets.data());
+    VkDeviceSize device_usage = 0;
+    VkDeviceSize device_budget = 0;
+    for (uint32_t heap = 0; heap < memory_properties.memoryHeapCount; ++heap)
+    {
+        if ((memory_properties.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0)
+        {
+            device_usage += budgets[heap].usage;
+            device_budget += budgets[heap].budget;
+        }
+    }
+    ImGui::Text("Device memory: %.0f / %.0f MB", static_cast<double>(device_usage) / (1024.0 * 1024.0),
+                static_cast<double>(device_budget) / (1024.0 * 1024.0));
+
+    if (ImGui::CollapsingHeader("Render Graph"))
+    {
+        for (uint32_t pass : graph_.execution_order())
+        {
+            ImGui::BulletText("%u: %.*s (%zu successor%s)", pass,
+                              static_cast<int>(graph_.pass_name(pass).size()), graph_.pass_name(pass).data(),
+                              graph_.successors(pass).size(), graph_.successors(pass).size() == 1 ? "" : "s");
+        }
+        if (ImGui::Button("Export render_graph.dot"))
+        {
+            if (write_render_graph("render_graph.dot"))
+                spdlog::info("Exported render_graph.dot");
+            else
+                spdlog::error("Failed to export render_graph.dot");
+        }
+    }
     ImGui::End();
 
     ImGui::Render();
@@ -333,17 +410,17 @@ void Renderer::create_frames()
     for (Frame& frame : frames_)
     {
         VkCommandPoolCreateInfo pool_ci = cmd_pool_ci(ctx_.queue_family());
-        vkCreateCommandPool(device, &pool_ci, nullptr, &frame.cmd_pool);
+        VK_CHECK(vkCreateCommandPool(device, &pool_ci, nullptr, &frame.cmd_pool));
 
         VkCommandBufferAllocateInfo alloc_info = cmd_buffer_aci(frame.cmd_pool);
-        vkAllocateCommandBuffers(device, &alloc_info, &frame.cmd);
+        VK_CHECK(vkAllocateCommandBuffers(device, &alloc_info, &frame.cmd));
 
         VkSemaphoreCreateInfo semaphore_ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        vkCreateSemaphore(device, &semaphore_ci, nullptr, &frame.image_available);
+        VK_CHECK(vkCreateSemaphore(device, &semaphore_ci, nullptr, &frame.image_available));
 
         VkFenceCreateInfo fence_ci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         fence_ci.flags = VK_FENCE_CREATE_SIGNALED_BIT; // first wait returns immediately
-        vkCreateFence(device, &fence_ci, nullptr, &frame.in_flight);
+        VK_CHECK(vkCreateFence(device, &fence_ci, nullptr, &frame.in_flight));
     }
     spdlog::info("{} frames in flight created", kMaxFramesInFlight);
 }
@@ -391,7 +468,7 @@ namespace
         VmaAllocationCreateInfo alloc_info{};
         alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
         alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-        vmaCreateBuffer(allocator, &buffer_info, &alloc_info, &buffer, &allocation, nullptr);
+        VK_CHECK(vmaCreateBuffer(allocator, &buffer_info, &alloc_info, &buffer, &allocation, nullptr));
         VmaAllocationInfo info{};
         vmaGetAllocationInfo(allocator, allocation, &info);
         mapped = info.pMappedData;
@@ -404,11 +481,12 @@ namespace
         buffer_info.size = size;
         buffer_info.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ctx.configure_upload_destination(buffer_info);
 
         VmaAllocationCreateInfo device_alloc_info{};
         device_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         VkBuffer buffer = VK_NULL_HANDLE;
-        vmaCreateBuffer(ctx.allocator(), &buffer_info, &device_alloc_info, &buffer, &outAllocation, nullptr);
+        VK_CHECK(vmaCreateBuffer(ctx.allocator(), &buffer_info, &device_alloc_info, &buffer, &outAllocation, nullptr));
 
         VkBufferCreateInfo staging_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         staging_info.size = size;
@@ -418,21 +496,22 @@ namespace
         VmaAllocationCreateInfo staging_alloc_info{};
         staging_alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
         staging_alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
-        vmaCreateBuffer(ctx.allocator(), &staging_info, &staging_alloc_info, &staging, &staging_alloc, nullptr);
+        VK_CHECK(
+            vmaCreateBuffer(ctx.allocator(), &staging_info, &staging_alloc_info, &staging, &staging_alloc, nullptr));
 
         void* mapped = nullptr;
-        vmaMapMemory(ctx.allocator(), staging_alloc, &mapped);
+        VK_CHECK(vmaMapMemory(ctx.allocator(), staging_alloc, &mapped));
         std::memcpy(mapped, data, size);
         vmaUnmapMemory(ctx.allocator(), staging_alloc);
 
-        ctx.immediate_submit(
+        VmaAllocator allocator = ctx.allocator();
+        ctx.submit_upload(
             [&](VkCommandBuffer cmd)
             {
                 VkBufferCopy copy{0, 0, size};
                 vkCmdCopyBuffer(cmd, staging, buffer, 1, &copy);
-            });
-
-        vmaDestroyBuffer(ctx.allocator(), staging, staging_alloc);
+            },
+            [allocator, staging, staging_alloc] { vmaDestroyBuffer(allocator, staging, staging_alloc); });
         return buffer;
     }
 
@@ -470,16 +549,16 @@ void Renderer::create_object_buffers()
         indirect_ci.usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         VmaAllocationCreateInfo indirect_alloc_info{};
         indirect_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-        vmaCreateBuffer(ctx_.allocator(), &indirect_ci, &indirect_alloc_info, &frame.indirect_buffer,
-                        &frame.indirect_alloc, nullptr);
+        VK_CHECK(vmaCreateBuffer(ctx_.allocator(), &indirect_ci, &indirect_alloc_info, &frame.indirect_buffer,
+                                 &frame.indirect_alloc, nullptr));
         VkBufferCreateInfo count_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         count_ci.size = sizeof(uint32_t);
         count_ci.usage =
             VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         VmaAllocationCreateInfo count_alloc_info{};
         count_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-        vmaCreateBuffer(ctx_.allocator(), &count_ci, &count_alloc_info, &frame.draw_count_buffer,
-                        &frame.draw_count_alloc, nullptr);
+        VK_CHECK(vmaCreateBuffer(ctx_.allocator(), &count_ci, &count_alloc_info, &frame.draw_count_buffer,
+                                 &frame.draw_count_alloc, nullptr));
 
         // Host-visible transparent draw command list (sorted back-to-front on CPU).
         create_host_buffer(ctx_.allocator(),
@@ -581,14 +660,14 @@ void Renderer::create_descriptors()
     VkDescriptorSetLayoutCreateInfo ubo_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     ubo_layout_ci.bindingCount = 1;
     ubo_layout_ci.pBindings = &ubo_binding;
-    vkCreateDescriptorSetLayout(device, &ubo_layout_ci, nullptr, &state_.scene_ubo_layout);
+    VK_CHECK(vkCreateDescriptorSetLayout(device, &ubo_layout_ci, nullptr, &state_.scene_ubo_layout));
 
     VkDescriptorPoolSize ubo_pool_size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kMaxFramesInFlight};
     VkDescriptorPoolCreateInfo ubo_pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     ubo_pool_ci.maxSets = kMaxFramesInFlight;
     ubo_pool_ci.poolSizeCount = 1;
     ubo_pool_ci.pPoolSizes = &ubo_pool_size;
-    vkCreateDescriptorPool(device, &ubo_pool_ci, nullptr, &scene_ubo_pool_);
+    VK_CHECK(vkCreateDescriptorPool(device, &ubo_pool_ci, nullptr, &scene_ubo_pool_));
 
     VkDescriptorSetAllocateInfo alloc_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     alloc_info.descriptorPool = scene_ubo_pool_;
@@ -596,7 +675,7 @@ void Renderer::create_descriptors()
     alloc_info.pSetLayouts = &state_.scene_ubo_layout;
     for (Frame& frame : frames_)
     {
-        vkAllocateDescriptorSets(device, &alloc_info, &frame.ubo_set);
+        VK_CHECK(vkAllocateDescriptorSets(device, &alloc_info, &frame.ubo_set));
     }
 
     // Bindless scene set 0: texture array (PARTIALLY_BOUND), shadow map, IBL.
@@ -623,19 +702,19 @@ void Renderer::create_descriptors()
     scene_set_layout_ci.pNext = &flags_ci;
     scene_set_layout_ci.bindingCount = 6;
     scene_set_layout_ci.pBindings = bindings;
-    vkCreateDescriptorSetLayout(device, &scene_set_layout_ci, nullptr, &state_.scene_set_layout);
+    VK_CHECK(vkCreateDescriptorSetLayout(device, &scene_set_layout_ci, nullptr, &state_.scene_set_layout));
 
     VkDescriptorPoolSize scene_pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kBindlessTextureCount + 5};
     VkDescriptorPoolCreateInfo scene_pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     scene_pool_ci.maxSets = 1;
     scene_pool_ci.poolSizeCount = 1;
     scene_pool_ci.pPoolSizes = &scene_pool_size;
-    vkCreateDescriptorPool(device, &scene_pool_ci, nullptr, &scene_set_pool_);
+    VK_CHECK(vkCreateDescriptorPool(device, &scene_pool_ci, nullptr, &scene_set_pool_));
 
     alloc_info.descriptorPool = scene_set_pool_;
     alloc_info.descriptorSetCount = 1;
     alloc_info.pSetLayouts = &state_.scene_set_layout;
-    vkAllocateDescriptorSets(device, &alloc_info, &state_.scene_set);
+    VK_CHECK(vkAllocateDescriptorSets(device, &alloc_info, &state_.scene_set));
 
     std::vector<VkDescriptorImageInfo> texture_infos;
     texture_infos.reserve(scene_.texture_count() + model_.textures().size());
@@ -710,21 +789,21 @@ void Renderer::create_descriptors()
     VkDescriptorSetLayoutCreateInfo object_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     object_layout_ci.bindingCount = 4;
     object_layout_ci.pBindings = object_bindings;
-    vkCreateDescriptorSetLayout(device, &object_layout_ci, nullptr, &state_.scene_object_layout);
+    VK_CHECK(vkCreateDescriptorSetLayout(device, &object_layout_ci, nullptr, &state_.scene_object_layout));
 
     VkDescriptorPoolSize object_pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxFramesInFlight * 4};
     VkDescriptorPoolCreateInfo object_pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     object_pool_ci.maxSets = kMaxFramesInFlight;
     object_pool_ci.poolSizeCount = 1;
     object_pool_ci.pPoolSizes = &object_pool_size;
-    vkCreateDescriptorPool(device, &object_pool_ci, nullptr, &scene_object_pool_);
+    VK_CHECK(vkCreateDescriptorPool(device, &object_pool_ci, nullptr, &scene_object_pool_));
 
     alloc_info.descriptorPool = scene_object_pool_;
     alloc_info.descriptorSetCount = 1;
     alloc_info.pSetLayouts = &state_.scene_object_layout;
     for (Frame& frame : frames_)
     {
-        vkAllocateDescriptorSets(device, &alloc_info, &frame.object_set);
+        VK_CHECK(vkAllocateDescriptorSets(device, &alloc_info, &frame.object_set));
     }
 
     // Set 3: point-light SSBO + tiled cluster buffers (read by the scene fragment
@@ -740,20 +819,20 @@ void Renderer::create_descriptors()
     VkDescriptorSetLayoutCreateInfo light_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     light_layout_ci.bindingCount = 3;
     light_layout_ci.pBindings = light_bindings;
-    vkCreateDescriptorSetLayout(device, &light_layout_ci, nullptr, &state_.lights_layout);
+    VK_CHECK(vkCreateDescriptorSetLayout(device, &light_layout_ci, nullptr, &state_.lights_layout));
 
     VkDescriptorPoolSize light_pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
     VkDescriptorPoolCreateInfo light_pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     light_pool_ci.maxSets = 1;
     light_pool_ci.poolSizeCount = 1;
     light_pool_ci.pPoolSizes = &light_pool_size;
-    vkCreateDescriptorPool(device, &light_pool_ci, nullptr, &lights_pool_);
+    VK_CHECK(vkCreateDescriptorPool(device, &light_pool_ci, nullptr, &lights_pool_));
 
     VkDescriptorSetAllocateInfo light_alloc_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     light_alloc_info.descriptorPool = lights_pool_;
     light_alloc_info.descriptorSetCount = 1;
     light_alloc_info.pSetLayouts = &state_.lights_layout;
-    vkAllocateDescriptorSets(device, &light_alloc_info, &state_.lights_set);
+    VK_CHECK(vkAllocateDescriptorSets(device, &light_alloc_info, &state_.lights_set));
 
     // Binding 0 points at the point-light SSBO; bindings 1/2 (tile list + grid)
     // are written by create_cluster_buffers() once the extent-sized buffers exist.
@@ -775,14 +854,16 @@ void Renderer::create_cluster_buffers()
     list_ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     VmaAllocationCreateInfo list_alloc_info{};
     list_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    vmaCreateBuffer(ctx_.allocator(), &list_ci, &list_alloc_info, &tile_list_buffer_, &tile_list_alloc_, nullptr);
+    VK_CHECK(
+        vmaCreateBuffer(ctx_.allocator(), &list_ci, &list_alloc_info, &tile_list_buffer_, &tile_list_alloc_, nullptr));
 
     VkBufferCreateInfo grid_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     grid_ci.size = static_cast<VkDeviceSize>(tiles) * 2 * sizeof(uint32_t);
     grid_ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     VmaAllocationCreateInfo grid_alloc_info{};
     grid_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    vmaCreateBuffer(ctx_.allocator(), &grid_ci, &grid_alloc_info, &tile_grid_buffer_, &tile_grid_alloc_, nullptr);
+    VK_CHECK(
+        vmaCreateBuffer(ctx_.allocator(), &grid_ci, &grid_alloc_info, &tile_grid_buffer_, &tile_grid_alloc_, nullptr));
     state_.tile_list_buffer = tile_list_buffer_;
     state_.tile_grid_buffer = tile_grid_buffer_;
 
@@ -867,7 +948,7 @@ void Renderer::check_shader_hot_reload()
     for (const char* name : kShaderFiles)
     {
         std::error_code ec;
-        auto mtime = std::filesystem::last_write_time(std::filesystem::path(VKENGINE_SHADER_DIR) / name, ec);
+        auto mtime = std::filesystem::last_write_time(shader_directory() / name, ec);
         if (ec)
             continue;
         auto& last = shader_mtimes_[name];
@@ -880,7 +961,7 @@ void Renderer::check_shader_hot_reload()
     if (changed)
     {
         spdlog::info("Shader change detected, rebuilding pipelines");
-        vkDeviceWaitIdle(ctx_.device());
+        VK_CHECK(vkDeviceWaitIdle(ctx_.device()));
         destroy_passes();
         create_passes();
         spdlog::info("Pipelines rebuilt");
@@ -893,7 +974,7 @@ void Renderer::create_passes()
     for (const char* name : kShaderFiles)
     {
         std::error_code ec;
-        auto mtime = std::filesystem::last_write_time(std::filesystem::path(VKENGINE_SHADER_DIR) / name, ec);
+        auto mtime = std::filesystem::last_write_time(shader_directory() / name, ec);
         if (!ec)
             shader_mtimes_[name] = mtime;
     }
@@ -938,12 +1019,14 @@ void Renderer::fill_objects(Frame& frame, float time)
 {
     ObjectData* out = static_cast<ObjectData*>(frame.object_mapped);
     auto write_object = [&](uint32_t idx, const glm::mat4& model, const glm::mat4& prevModel, const glm::vec4& color,
-                            const glm::vec4& params, uint32_t mesh_id)
+                            const glm::vec4& params, const glm::vec4& material, uint32_t mesh_id)
     {
         float max_scale = std::max(
             {glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])), glm::length(glm::vec3(model[2]))});
-        float radius = max_scale * meshes_[mesh_id].bounds.w;
-        out[idx] = {model, prevModel, color, params, glm::vec4(glm::vec3(model[3]), radius), mesh_id};
+        const MeshData& mesh = meshes_[mesh_id];
+        const float radius = max_scale * mesh.bounds.w;
+        const glm::vec3 center = glm::vec3(model * glm::vec4(glm::vec3(mesh.bounds), 1.0f));
+        out[idx] = {model, prevModel, color, params, material, glm::vec4(center, radius), mesh_id};
     };
 
     // Point lights are static; copy them into the host-visible SSBO each frame.
@@ -969,21 +1052,22 @@ void Renderer::fill_objects(Frame& frame, float time)
         prev_models_.assign(scene_objects.size(), glm::mat4(1.0f));
     }
 
-    const glm::mat4 cube_group_rot = glm::rotate(glm::mat4(1.0f), time * 0.4f, glm::vec3(0.0f, 1.0f, 0.0f));
-    const glm::mat4 sphere_group_rot = glm::rotate(glm::mat4(1.0f), time * 0.2f, glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::mat4 orbit_rotation =
+        glm::rotate(glm::mat4(1.0f), time * 0.16f, glm::vec3(0.0f, 1.0f, 0.0f));
 
     uint32_t idx = 0;
     for (size_t i = 0; i < scene_objects.size(); ++i)
     {
         const SceneObject& o = scene_objects[i];
+        const float local_yaw = o.rot.y + (o.group == 0 ? time * 0.22f : 0.0f);
         glm::mat4 model = glm::translate(glm::mat4(1.0f), o.pos) *
-            glm::rotate(glm::mat4(1.0f), o.rot.y, glm::vec3(0.0f, 1.0f, 0.0f)) * glm::scale(glm::mat4(1.0f), o.scale);
-        if (o.group == 0)
-            model = cube_group_rot * model;
-        else if (o.group == 1)
-            model = sphere_group_rot * model;
+            glm::rotate(glm::mat4(1.0f), local_yaw, glm::vec3(0.0f, 1.0f, 0.0f)) *
+            glm::scale(glm::mat4(1.0f), o.scale);
+        if (o.group == 1)
+            model = orbit_rotation * model;
         write_object(idx++, model, prev_models_[i], o.color,
-                     glm::vec4(static_cast<float>(o.tex_index), o.metallic, o.roughness, o.emissive), o.mesh_id);
+                     glm::vec4(static_cast<float>(o.tex_index), o.metallic, o.roughness, o.emissive),
+                     glm::vec4(o.normal_strength, 0.0f, 0.0f, 0.0f), o.mesh_id);
         prev_models_[i] = model;
     }
 
@@ -1011,7 +1095,11 @@ void Renderer::fill_objects(Frame& frame, float time)
     for (const auto& [dist, object_index] : transparent)
     {
         const SceneObject& o = scene_objects[object_index];
-        const MeshData& mesh = meshes_[o.mesh_id];
+        const glm::vec3 delta = o.pos - eye;
+        const float angular_radius = meshes_[o.mesh_id].bounds.w * std::max({o.scale.x, o.scale.y, o.scale.z}) /
+            std::max(glm::length(delta), 0.001f);
+        const uint32_t lod = meshes_[o.mesh_id].counts.w;
+        const MeshData& mesh = meshes_[lod != UINT32_MAX && angular_radius < 0.045f ? lod : o.mesh_id];
         cmds[t++] = {mesh.counts.x, 1, mesh.counts.y, static_cast<int32_t>(mesh.counts.z), object_index};
     }
     frame.transparent_count = static_cast<uint32_t>(transparent.size());
@@ -1031,19 +1119,22 @@ uint32_t Renderer::stream_async_meshes()
     {
         const uint64_t vert_count = mesh.vertices.size();
         const uint64_t index_count = mesh.indices.size();
-        uint32_t mesh_id = scene_.add_mesh(std::move(mesh.vertices), std::move(mesh.indices));
-        // Spawn a small ring of streamed objects around the scene.
-        constexpr int k_streamed = 8;
+        const uint32_t streamed_index = scene_.add_mesh(std::move(mesh.vertices), std::move(mesh.indices));
+        const uint32_t mesh_id =
+            kModelMeshBaseId + static_cast<uint32_t>(model_.meshes().size()) + streamed_index;
+        // Place streamed geometry in the outer crown: visibly asynchronous, but
+        // subordinate to the central hero and material studies.
+        constexpr int k_streamed = 4;
         for (int i = 0; i < k_streamed; ++i)
         {
             float a = 2.0f * 3.14159265f * static_cast<float>(i) / static_cast<float>(k_streamed) + 0.3f;
             SceneObject o;
-            o.pos = glm::vec3(std::cos(a) * 5.6f, 2.8f, std::sin(a) * 5.6f);
-            o.scale = glm::vec3(0.9f);
-            o.color = glm::vec4(0.55f, 0.85f, 0.95f, 1.0f);
+            o.pos = glm::vec3(std::cos(a) * 5.1f, 4.7f + 0.35f * std::sin(a * 2.0f), std::sin(a) * 5.1f);
+            o.scale = glm::vec3(0.44f);
+            o.color = glm::vec4(0.42f, 0.82f, 0.92f, 1.0f);
             o.tex_index = 0;
-            o.metallic = 0.05f;
-            o.roughness = 0.4f;
+            o.metallic = 0.78f;
+            o.roughness = 0.18f;
             o.mesh_id = mesh_id;
             o.group = 1;
             scene_.add_object(o);
@@ -1077,11 +1168,18 @@ void Renderer::build_geometry()
 void Renderer::build_mesh_data()
 {
     meshes_.clear();
-    // mesh 0 = cube
+    // Stable built-in records: cube = 0, floor = 1. Model and streamed
+    // records follow, so asynchronous arrivals cannot change the floor ID.
     MeshData cube{};
-    cube.counts = glm::uvec4(scene_.cube_index_count(), 0, 0, 0);
+    cube.counts = glm::uvec4(scene_.cube_index_count(), 0, 0, UINT32_MAX);
     cube.bounds = glm::vec4(0.0f, 0.0f, 0.0f, 0.866f);
     meshes_.push_back(cube);
+
+    MeshData plane{};
+    plane.counts = glm::uvec4(scene_.plane_index_count(), scene_.plane_index_offset(), 0, UINT32_MAX);
+    plane.bounds = glm::vec4(0.0f, 0.0f, 0.0f, 22.0f); // half-diagonal of the 30x30 plane
+    meshes_.push_back(plane);
+
     // model meshes, offset by the full scene geometry in the concatenated buffers.
     // The model's indices are pre-offset by the scene vertex count in
     // buildGeometry, so the vertex offset here is only the model's local
@@ -1090,7 +1188,9 @@ void Renderer::build_mesh_data()
     for (const MeshData& mesh : model_.meshes())
     {
         MeshData md{};
-        md.counts = glm::uvec4(mesh.counts.x, mesh.counts.y + first_index, mesh.counts.z, 0);
+        const uint32_t lod_mesh =
+            mesh.counts.w == UINT32_MAX ? UINT32_MAX : mesh.counts.w + kModelMeshBaseId;
+        md.counts = glm::uvec4(mesh.counts.x, mesh.counts.y + first_index, mesh.counts.z, lod_mesh);
         md.bounds = mesh.bounds;
         meshes_.push_back(md);
     }
@@ -1098,18 +1198,10 @@ void Renderer::build_mesh_data()
     for (const StreamedMesh& m : scene_.streamed_meshes())
     {
         MeshData md{};
-        md.counts = glm::uvec4(m.index_count, m.first_index, m.base_vertex, 0);
+        md.counts = glm::uvec4(m.index_count, m.first_index, m.base_vertex, UINT32_MAX);
         md.bounds = m.bounds;
         meshes_.push_back(md);
     }
-    // ground plane quad (appended last; its mesh_id is meshes_.size() - 1)
-    ground_mesh_id_ = static_cast<uint32_t>(meshes_.size());
-    MeshData plane{};
-    // The plane's indices are already absolute in the concatenated buffer, so the
-    // vertex offset must be 0 (adding it would double-count).
-    plane.counts = glm::uvec4(scene_.plane_index_count(), scene_.plane_index_offset(), 0, 0);
-    plane.bounds = glm::vec4(0.0f, 0.0f, 0.0f, 22.0f); // half-diagonal of the 30x30 plane
-    meshes_.push_back(plane);
     mesh_data_buffer_ = create_device_buffer(ctx_, meshes_.size() * sizeof(MeshData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                           meshes_.data(), mesh_data_alloc_);
     spdlog::info("{} mesh records in SSBO", meshes_.size());
@@ -1208,14 +1300,24 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     for (int i = 0; i < 3; ++i)
         state_.cascade_light_vps[i] = cascade_vps[i];
 
-    // TAA subpixel jitter: Halton(2,3) over a 1-pixel span (±0.5px), in NDC units.
-    glm::vec2 jitter_ndc((halton(frame_counter_ + 1, 2) - 0.5f) * 2.0f / static_cast<float>(swap_.extent().width),
-                         (halton(frame_counter_ + 1, 3) - 0.5f) * 2.0f / static_cast<float>(swap_.extent().height));
+    // TAA subpixel jitter: a slightly narrower Halton footprint retains
+    // subpixel coverage while avoiding large frame-to-frame jumps that read as
+    // camera shake on thin silhouettes and sharp specular highlights.
+    constexpr float k_jitter_spread = 0.70f;
+    glm::vec2 jitter_ndc((halton(frame_counter_ + 1, 2) - 0.5f) * k_jitter_spread * 2.0f /
+                             static_cast<float>(swap_.extent().width),
+                         (halton(frame_counter_ + 1, 3) - 0.5f) * k_jitter_spread * 2.0f /
+                             static_cast<float>(swap_.extent().height));
     camera_.set_jitter(jitter_ndc);
+    state_.jitter = jitter_ndc;
+    // Camera::proj adds jitter to the projection's Z column; with RH clip W=-Z
+    // that shifts screen UV by -jitter/2. This is the velocity of a static pixel.
+    state_.jitter_velocity = (prev_jitter_ - jitter_ndc) * 0.5f;
 
     SceneUBO* ubo = static_cast<SceneUBO*>(frame.ubo_mapped);
     ubo->view_proj = camera_.proj(aspect) * view;
     ubo->prev_view_proj = prev_view_proj_;
+    state_.prev_view_proj = prev_view_proj_;
     ubo->jitter = glm::vec4(jitter_ndc, 0.0f, 0.0f);
     ubo->prev_jitter = glm::vec4(prev_jitter_, 0.0f, 0.0f);
     ubo->light_vp = cascade_vps[0];
@@ -1239,13 +1341,14 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
 
 void Renderer::draw_frame()
 {
+    const auto cpu_frame_start = std::chrono::steady_clock::now();
     check_shader_hot_reload();
     // The async loader is polled every frame; when a decoded mesh lands the
     // concatenated geometry, mesh SSBO and per-frame object buffers are rebuilt
     // (the device is idled first, a one-time cost per injection).
     if (stream_async_meshes() > 0)
     {
-        vkDeviceWaitIdle(ctx_.device());
+        VK_CHECK(vkDeviceWaitIdle(ctx_.device()));
         destroy_geometry();
         destroy_object_buffers();
         build_geometry();
@@ -1264,7 +1367,8 @@ void Renderer::draw_frame()
 
     VkDevice device = ctx_.device();
     Frame& frame = frames_[frame_index_];
-    vkWaitForFences(device, 1, &frame.in_flight, VK_TRUE, UINT64_MAX);
+    VK_CHECK(vkWaitForFences(device, 1, &frame.in_flight, VK_TRUE, UINT64_MAX));
+    ctx_.collect_uploads();
     // The query range for this frame is first written by an earlier frame; skip the
     // readback until every range has been used at least once.
     if (frame_counter_ >= kMaxFramesInFlight)
@@ -1279,16 +1383,16 @@ void Renderer::draw_frame()
     }
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
     {
-        spdlog::error("vkAcquireNextImageKHR returned {}", static_cast<int>(result));
+        VK_CHECK(result);
     }
 
-    vkResetFences(device, 1, &frame.in_flight);
-    vkResetCommandPool(device, frame.cmd_pool, 0);
+    VK_CHECK(vkResetFences(device, 1, &frame.in_flight));
+    VK_CHECK(vkResetCommandPool(device, frame.cmd_pool, 0));
 
     VkCommandBuffer cmd = frame.cmd;
     VkCommandBufferBeginInfo begin_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &begin_info);
+    VK_CHECK(vkBeginCommandBuffer(cmd, &begin_info));
 
     float aspect = static_cast<float>(swap_.extent().width) / static_cast<float>(std::max(1u, swap_.extent().height));
     update_scene_uniforms(frame, aspect, camera_.eye());
@@ -1306,11 +1410,22 @@ void Renderer::draw_frame()
     graph_.execute(cmd, present);
     taa_pass_.advance(); // next frame reads the history this frame wrote
 
-    vkEndCommandBuffer(cmd);
+    VK_CHECK(vkEndCommandBuffer(cmd));
 
-    VkSemaphoreSubmitInfo wait_info{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-    wait_info.semaphore = frame.image_available;
-    wait_info.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    std::array<VkSemaphoreSubmitInfo, 2> wait_infos{};
+    wait_infos[0] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    wait_infos[0].semaphore = frame.image_available;
+    wait_infos[0].stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    uint32_t wait_count = 1;
+    const uint64_t upload_value = ctx_.latest_upload_value();
+    if (upload_value > 0)
+    {
+        wait_infos[wait_count] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        wait_infos[wait_count].semaphore = ctx_.upload_timeline();
+        wait_infos[wait_count].value = upload_value;
+        wait_infos[wait_count].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        ++wait_count;
+    }
     VkSemaphoreSubmitInfo signal_info{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     signal_info.semaphore = present_semaphores_[image_index_];
     signal_info.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -1318,17 +1433,13 @@ void Renderer::draw_frame()
     cmd_info.commandBuffer = cmd;
 
     VkSubmitInfo2 submit_info{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-    submit_info.waitSemaphoreInfoCount = 1;
-    submit_info.pWaitSemaphoreInfos = &wait_info;
+    submit_info.waitSemaphoreInfoCount = wait_count;
+    submit_info.pWaitSemaphoreInfos = wait_infos.data();
     submit_info.signalSemaphoreInfoCount = 1;
     submit_info.pSignalSemaphoreInfos = &signal_info;
     submit_info.commandBufferInfoCount = 1;
     submit_info.pCommandBufferInfos = &cmd_info;
-    VkResult submit_result = vkQueueSubmit2(ctx_.graphics_queue(), 1, &submit_info, frame.in_flight);
-    if (submit_result != VK_SUCCESS)
-    {
-        spdlog::error("vkQueueSubmit2 failed: {}", static_cast<int>(submit_result));
-    }
+    VK_CHECK(vkQueueSubmit2(ctx_.graphics_queue(), 1, &submit_info, frame.in_flight));
 
     VkSwapchainKHR swapchain = swap_.handle();
     VkPresentInfoKHR present_info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -1340,7 +1451,7 @@ void Renderer::draw_frame()
     result = vkQueuePresentKHR(ctx_.graphics_queue(), &present_info);
     if (result != VK_SUCCESS && result != VK_ERROR_OUT_OF_DATE_KHR && result != VK_SUBOPTIMAL_KHR)
     {
-        spdlog::error("vkQueuePresentKHR failed: {}", static_cast<int>(result));
+        VK_CHECK(result);
     }
 
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || app_->was_resized())
@@ -1352,6 +1463,7 @@ void Renderer::draw_frame()
 
     frame_index_ = (frame_index_ + 1) % kMaxFramesInFlight;
     ++frame_counter_;
+    cpu_frame_ms_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - cpu_frame_start).count();
 }
 
 ResourceHandle Renderer::build_graph(VkImage swapImage, VkImageView swapView)

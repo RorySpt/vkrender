@@ -16,7 +16,7 @@ class Context;
 // its local-space bounding sphere (for later GPU culling).
 struct MeshData
 {
-    glm::uvec4 counts; // x = indexCount, y = first_index, z = base_vertex
+    glm::uvec4 counts; // xyz = draw range, w = optional LOD mesh id (UINT32_MAX when absent)
     glm::vec4 bounds; // xyz = center, w = radius (local space)
 };
 

@@ -1,0 +1,50 @@
+# vkengine architecture
+
+## Frame flow
+
+`Renderer::draw_frame` waits only for the current frame-parity fence, retires
+completed staging uploads, updates host-visible scene data, builds the frame's
+Render Graph, records it, and submits once to the graphics/present queue.
+
+CPU-decoded geometry is copied by a transfer queue. Each upload signals a
+monotonic timeline semaphore value; the graphics submission waits on the latest
+value, so startup and streamed uploads do not require a CPU fence wait. Buffers
+used by both queue families use concurrent sharing when a dedicated transfer
+family is available.
+
+## Render Graph
+
+Pass declarations are compiled by the backend-independent graph compiler. It
+adds RAW, WAR and WAW dependencies, leaves read/read uses independent, folds
+duplicate uses and produces a stable topological order. Alias-memory handoffs
+are explicit extra edges. Image state is tracked per mip and array layer.
+
+Transient images are greedily packed by lifetime into one alias heap per frame
+parity. Images that require dedicated Vulkan allocations bypass the heap. A
+changed schedule rebuilds only the retired parity after its fence has completed.
+
+The ImGui panel shows execution order and can export `render_graph.dot`. The same
+export is available non-interactively:
+
+```bash
+vkengine --hidden --frames 3 --dump-render-graph render_graph.dot
+```
+
+## Renderer data flow
+
+Scene instances live in host-visible per-frame SSBOs. The cull compute pass tests
+bounding spheres, chooses an LOD from projected angular size and emits indexed
+indirect commands. The graphics passes consume the indirect/count buffers for
+shadow and PBR rendering. Tiled light lists are built by compute and consumed by
+the scene fragment shader.
+
+HDR scene color flows through SSAO, TAA, bloom and ACES tonemapping. Exposure,
+bloom, AO, contrast, saturation and sharpening are adjustable in the debug UI.
+
+## Verification
+
+The CPU suite covers math, alias overlap/handoffs, dependency hazards, stable
+topological ordering, cycle detection and subresource range validation. The GPU
+smoke mode renders a bounded number of hidden frames and fails on Validation
+Layer errors. Windows and Linux builds run in GitHub Actions; GPU smoke remains
+opt-in for machines with a representative Vulkan driver.

@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.28)
 project(vkengine VERSION 0.1.0 LANGUAGES C CXX)
 
+option(VKENGINE_ENABLE_GPU_TESTS "Register tests that require a Vulkan device and display server" OFF)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -43,6 +45,7 @@ endforeach()
 add_executable(vkengine
   src/main.cpp
   src/core/app.cpp
+  src/core/paths.cpp
   src/core/vk_context.cpp
   src/core/swapchain.cpp
   src/core/renderer.cpp
@@ -65,9 +68,9 @@ target_include_directories(vkengine PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_include_directories(vkengine BEFORE PRIVATE "${vulkan-headers_SOURCE_DIR}/include")
 
 target_compile_definitions(vkengine PRIVATE
-  VKENGINE_SHADER_DIR="${CMAKE_SOURCE_DIR}/src/shaders"
-  VKENGINE_SHADER_CACHE_DIR="${CMAKE_BINARY_DIR}/shader_cache"
-  VKENGINE_ASSET_DIR="${CMAKE_SOURCE_DIR}/third_party/assets"
+  VKENGINE_DEV_SHADER_DIR="${CMAKE_SOURCE_DIR}/src/shaders"
+  VKENGINE_DEV_SHADER_CACHE_DIR="${CMAKE_BINARY_DIR}/shader_cache"
+  VKENGINE_DEV_ASSET_DIR="${CMAKE_SOURCE_DIR}/third_party/assets"
   GLFW_INCLUDE_VULKAN
 )
 
@@ -96,3 +99,47 @@ target_include_directories(test_math PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_link_libraries(test_math PRIVATE glm::glm)
 vkengine_enable_warnings(test_math)
 add_test(NAME math COMMAND test_math)
+
+add_executable(test_aliasing
+  tests/test_aliasing.cpp
+)
+target_include_directories(test_aliasing PRIVATE "${CMAKE_SOURCE_DIR}/src")
+vkengine_enable_warnings(test_aliasing)
+add_test(NAME aliasing COMMAND test_aliasing)
+
+add_executable(test_graph_compiler
+  tests/test_graph_compiler.cpp
+)
+target_include_directories(test_graph_compiler PRIVATE "${CMAKE_SOURCE_DIR}/src")
+vkengine_enable_warnings(test_graph_compiler)
+add_test(NAME graph_compiler COMMAND test_graph_compiler)
+
+add_executable(test_subresource
+  tests/test_subresource.cpp
+)
+target_include_directories(test_subresource PRIVATE "${CMAKE_SOURCE_DIR}/src")
+vkengine_enable_warnings(test_subresource)
+add_test(NAME subresource COMMAND test_subresource)
+
+if(VKENGINE_ENABLE_GPU_TESTS)
+  add_test(NAME validation_smoke COMMAND vkengine --smoke-test)
+  set_tests_properties(validation_smoke PROPERTIES TIMEOUT 120 LABELS "gpu;validation")
+endif()
+
+# ---- Install / package ----
+include(GNUInstallDirs)
+install(TARGETS vkengine RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY src/shaders DESTINATION ${CMAKE_INSTALL_DATADIR}/vkengine)
+install(DIRECTORY third_party/assets DESTINATION ${CMAKE_INSTALL_DATADIR}/vkengine)
+install(FILES README.md docs/architecture.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+
+set(CPACK_PACKAGE_NAME "vkengine")
+set(CPACK_PACKAGE_VENDOR "vkengine contributors")
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+set(CPACK_PACKAGE_FILE_NAME "vkengine-${PROJECT_VERSION}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
+if(WIN32)
+  set(CPACK_GENERATOR ZIP)
+else()
+  set(CPACK_GENERATOR TGZ)
+endif()
+include(CPack)

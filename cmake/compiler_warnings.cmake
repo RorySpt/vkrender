@@ -11,6 +11,6 @@ function(vkengine_enable_warnings target)
     target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:__cplusplus
       -Wno-missing-field-initializers -Wno-unused-private-field)
   else()
-    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
   endif()
 endfunction()

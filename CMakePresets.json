@@ -3,15 +3,22 @@
   "cmakeMinimumRequired": { "major": 3, "minor": 28, "patch": 0 },
   "configurePresets": [
     {
-      "name": "windows-clang-cl",
-      "displayName": "Windows clang-cl (MSVC ABI)",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/windows-clang-cl",
+      "name": "common",
+      "hidden": true,
+      "generator": "Ninja Multi-Config",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "VKENGINE_ENABLE_GPU_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "windows-clang-cl",
+      "displayName": "Windows clang-cl (Multi-Config)",
+      "inherits": "common",
+      "binaryDir": "${sourceDir}/build/windows-clang-cl-multi",
+      "cacheVariables": {
         "CMAKE_C_COMPILER": "clang-cl",
-        "CMAKE_CXX_COMPILER": "clang-cl",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+        "CMAKE_CXX_COMPILER": "clang-cl"
       },
       "environment": {
         "PATH": "$penv{PATH};C:/Program Files/LLVM/bin"
@@ -19,21 +26,61 @@
     },
     {
       "name": "linux-clang",
-      "displayName": "Linux clang + glibc",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/linux-clang",
+      "displayName": "Linux clang (Multi-Config)",
+      "inherits": "common",
+      "binaryDir": "${sourceDir}/build/linux-clang-multi",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++"
       }
     }
   ],
   "buildPresets": [
-    { "name": "windows-clang-cl", "configurePreset": "windows-clang-cl" },
-    { "name": "linux-clang", "configurePreset": "linux-clang" }
+    {
+      "name": "windows-clang-cl",
+      "configurePreset": "windows-clang-cl",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-clang-cl-release",
+      "configurePreset": "windows-clang-cl",
+      "configuration": "Release"
+    },
+    {
+      "name": "linux-clang",
+      "configurePreset": "linux-clang",
+      "configuration": "Debug"
+    },
+    {
+      "name": "linux-clang-release",
+      "configurePreset": "linux-clang",
+      "configuration": "Release"
+    }
   ],
   "testPresets": [
-    { "name": "linux-clang", "configurePreset": "linux-clang", "output": { "outputOnFailure": true } }
+    {
+      "name": "windows-clang-cl",
+      "configurePreset": "windows-clang-cl",
+      "configuration": "Debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-clang-cl-release",
+      "configurePreset": "windows-clang-cl",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "linux-clang",
+      "configurePreset": "linux-clang",
+      "configuration": "Debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "linux-clang-release",
+      "configurePreset": "linux-clang",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    }
   ]
 }

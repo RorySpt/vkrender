@@ -61,7 +61,7 @@ bool Texture::create_from_pixels(Context& ctx, const uint8_t* pixels, VkExtent2D
         VK_SAMPLE_COUNT_1_BIT, mips_, 1);
     VmaAllocationCreateInfo image_alloc_info{};
     image_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    vmaCreateImage(ctx.allocator(), &image_info, &image_alloc_info, &image_, &allocation_, nullptr);
+    VK_CHECK(vmaCreateImage(ctx.allocator(), &image_info, &image_alloc_info, &image_, &allocation_, nullptr));
 
     VkBufferCreateInfo staging_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     staging_info.size = size;
@@ -71,10 +71,10 @@ bool Texture::create_from_pixels(Context& ctx, const uint8_t* pixels, VkExtent2D
     VmaAllocationCreateInfo staging_alloc_info{};
     staging_alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
     staging_alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
-    vmaCreateBuffer(ctx.allocator(), &staging_info, &staging_alloc_info, &staging, &staging_alloc, nullptr);
+    VK_CHECK(vmaCreateBuffer(ctx.allocator(), &staging_info, &staging_alloc_info, &staging, &staging_alloc, nullptr));
 
     void* mapped = nullptr;
-    vmaMapMemory(ctx.allocator(), staging_alloc, &mapped);
+    VK_CHECK(vmaMapMemory(ctx.allocator(), staging_alloc, &mapped));
     std::memcpy(mapped, pixels, size);
     vmaUnmapMemory(ctx.allocator(), staging_alloc);
 
@@ -149,10 +149,10 @@ bool Texture::create_from_pixels(Context& ctx, const uint8_t* pixels, VkExtent2D
 
     VkImageViewCreateInfo view_info =
         image_view_ci(image_, format, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, mips_, 1);
-    vkCreateImageView(device, &view_info, nullptr, &view_);
+    VK_CHECK(vkCreateImageView(device, &view_info, nullptr, &view_));
     VkSamplerCreateInfo sampler_info =
         sampler_ci(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, static_cast<float>(mips_), 16.0f);
-    vkCreateSampler(device, &sampler_info, nullptr, &sampler_);
+    VK_CHECK(vkCreateSampler(device, &sampler_info, nullptr, &sampler_));
     return true;
 }
 

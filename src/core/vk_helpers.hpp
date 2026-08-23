@@ -1,11 +1,23 @@
 #pragma once
 
+#include "core/log.hpp"
 #include "core/vk_types.hpp"
 
 #include <cstddef>
+#include <cstdlib>
 
 namespace vkengine
 {
+
+inline void check_vk_result(VkResult result, const char* expression, const char* file, int line)
+{
+    if (result == VK_SUCCESS)
+        return;
+    spdlog::critical("{} failed with VkResult {} at {}:{}", expression, static_cast<int>(result), file, line);
+    std::abort();
+}
+
+#define VK_CHECK(expression) ::vkengine::check_vk_result((expression), #expression, __FILE__, __LINE__)
 
 // Returns the aspect mask appropriate for a format's usage as an attachment.
 inline VkImageAspectFlags image_aspect(VkFormat format)

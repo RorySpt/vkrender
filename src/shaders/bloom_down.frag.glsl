@@ -6,7 +6,7 @@ layout(location = 0) out vec4 outColor;
 layout(set = 0, binding = 0) uniform sampler2D uSrc;
 
 layout(push_constant) uniform PushConstants {
-    vec4 params; // x = exposure scale (1.0 after the first stage)
+    vec4 params; // x = exposure, y = threshold, z = soft knee, w = prefilter enabled
 } pc;
 
 void main() {
@@ -22,5 +22,17 @@ void main() {
     acc += texture(uSrc, inUv + vec2(-texel.x,  texel.y)).rgb;
     acc += texture(uSrc, inUv + vec2( texel.x, -texel.y)).rgb;
     acc += texture(uSrc, inUv + vec2(-texel.x, -texel.y)).rgb;
-    outColor = vec4(acc * (pc.params.x / 16.0), 1.0);
+    vec3 bloom = acc * (pc.params.x / 16.0);
+
+    // Only the first downsample extracts highlights. Later levels preserve the
+    // already-prefiltered energy instead of repeatedly applying the threshold.
+    if (pc.params.w > 0.5) {
+        float brightness = max(max(bloom.r, bloom.g), bloom.b);
+        float knee = max(pc.params.z, 1e-4);
+        float soft = clamp(brightness - pc.params.y + knee, 0.0, 2.0 * knee);
+        soft = soft * soft / (4.0 * knee + 1e-4);
+        float contribution = max(brightness - pc.params.y, soft) / max(brightness, 1e-4);
+        bloom *= contribution;
+    }
+    outColor = vec4(bloom, 1.0);
 }

@@ -11,7 +11,7 @@ namespace vkengine
 class App
 {
 public:
-    App(uint32_t width, uint32_t height, const char* title);
+    App(uint32_t width, uint32_t height, const char* title, bool visible = true);
     ~App();
 
     App(const App&) = delete;

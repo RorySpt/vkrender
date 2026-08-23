@@ -4,23 +4,42 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  linux-clang:
-    name: Linux (clang + glibc)
-    runs-on: ubuntu-latest
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: jakoch/install-vulkan-sdk-action@v1.6.0
+        with:
+          vulkan_version: 1.4.328.1
+          install_runtime: false
+          cache: true
+          stripdown: true
+      - name: Configure
+        run: cmake --preset windows-clang-cl
+      - name: Build
+        run: cmake --build --preset windows-clang-cl
+      - name: Unit tests
+        run: ctest --preset windows-clang-cl
 
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build clang libvulkan-dev
-
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          clang cmake ninja-build libvulkan-dev libshaderc-dev
+          libwayland-dev libxkbcommon-dev xorg-dev
       - name: Configure
         run: cmake --preset linux-clang
-
       - name: Build
         run: cmake --build --preset linux-clang
-
-      - name: Test
-        run: ctest --preset linux-clang --output-on-failure
+      - name: Unit tests
+        run: ctest --preset linux-clang
