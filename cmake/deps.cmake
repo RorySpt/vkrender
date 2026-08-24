@@ -17,7 +17,7 @@ set(VKENGINE_DEPS_CACHE "${CMAKE_SOURCE_DIR}/third_party/downloads"
 macro(vkengine_declare_tarball fetch_name file_name repo tag sha256)
   set(_url "file://${VKENGINE_DEPS_CACHE}/${file_name}.tar.gz")
   if(NOT EXISTS "${VKENGINE_DEPS_CACHE}/${file_name}.tar.gz")
-    set(_url "https://github.com/${repo}/archive/refs/tags/${tag}.tar.gz")
+    set(_url "https://api.github.com/repos/${repo}/tarball/${tag}")
   endif()
   FetchContent_Declare(${fetch_name} URL "${_url}" URL_HASH "SHA256=${sha256}" DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 endmacro()
