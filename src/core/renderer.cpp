@@ -19,6 +19,17 @@
 
 constexpr const char* kPassNames[] = {"cull", "cluster", "shadow", "scene", "ssao", "taa", "bloom", "post", "ui"};
 
+// The overlay indexes kPassNames by the pass's timestamp slot, which follows
+// build_graph()'s registration order and therefore PassId. Pin the mapping at
+// compile time so reordering either the enum or the array cannot silently relabel
+// the profiler rows.
+static_assert(std::size(kPassNames) == static_cast<size_t>(vkengine::PassId::Count),
+              "kPassNames must list every PassId");
+static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Shadow)]) == "shadow");
+static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Scene)]) == "scene");
+static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Taa)]) == "taa");
+static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Ui)]) == "ui");
+
 constexpr const char* kShaderFiles[] = {"scene.vert.glsl", "scene.frag.glsl", "shadow.vert.glsl", "shadow.frag.glsl",
                                         "post.vert.glsl",  "post.frag.glsl",  "cull.comp.glsl",   "cluster.comp.glsl",
                                         "sky.vert.glsl",   "sky.frag.glsl",   "taa.vert.glsl",    "taa.frag.glsl",
