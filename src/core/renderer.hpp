@@ -84,7 +84,9 @@ private:
 
     uint32_t object_count() const { return static_cast<uint32_t>(scene_.objects().size()); }
 
-    void create_swapchain();
+    // Returns false when the surface cannot produce a swapchain (zero extent or a
+    // create failure); init() then fails and recreate_swapchain() idles instead.
+    bool create_swapchain();
     void recreate_swapchain();
     void create_frames();
     void destroy_frames();

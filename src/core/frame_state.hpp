@@ -59,6 +59,10 @@ struct RenderState
     VkFormat velocity_format = VK_FORMAT_UNDEFINED;
     VkFormat ao_format = VK_FORMAT_R8_UNORM; // SSAO factor buffer
     VkFormat swap_format = VK_FORMAT_UNDEFINED; // present format (stable across resize)
+    // True when swap_format applies the sRGB encode on write. When false the post
+    // pass must apply the display curve itself, otherwise the presented image is
+    // linear and reads as washed out.
+    bool swap_is_srgb = true;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     VkExtent2D extent{};
     VkSampler linear_sampler = VK_NULL_HANDLE; // generic linear + clamp sampler

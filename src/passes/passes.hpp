@@ -125,9 +125,12 @@ private:
     ResourceHandle history_write_ = kInvalidHandle;
     ResourceHandle output_handle_ = kInvalidHandle;
     // Descriptor-write cache: skip vkUpdateDescriptorSets when the bound views
-    // and layouts did not change since the last frame.
-    std::array<VkImageView, 4> cached_views_{};
-    std::array<VkImageLayout, 4> cached_layouts_{};
+    // and layouts did not change since the last frame. Indexed by frame slot
+    // because the set being written is per-frame (sets_[frame_index]); a single
+    // shared cache would let frame 0's write suppress frame 1's, leaving
+    // sets_[1] never initialized.
+    std::array<std::array<VkImageView, 4>, kMaxFramesInFlight> cached_views_{};
+    std::array<std::array<VkImageLayout, 4>, kMaxFramesInFlight> cached_layouts_{};
 };
 
 // Multi-stage bloom: the HDR input is downsampled through half / quarter /
@@ -194,8 +197,9 @@ private:
     VkImageView swap_view_ = VK_NULL_HANDLE;
     Context* ctx_ = nullptr;
     ResourceHandle present_handle_ = kInvalidHandle;
-    std::array<VkImageView, 2> cached_views_{};
-    std::array<VkImageLayout, 2> cached_layouts_{};
+    // Per-frame-set descriptor cache (see TaaPass for why it is indexed by slot).
+    std::array<std::array<VkImageView, 2>, kMaxFramesInFlight> cached_views_{};
+    std::array<std::array<VkImageLayout, 2>, kMaxFramesInFlight> cached_layouts_{};
 };
 
 // Screen-space ambient occlusion: sample the resolved depth in a hemisphere,
@@ -231,10 +235,11 @@ private:
     Context* ctx_ = nullptr;
     ResourceHandle ao_raw_handle_ = kInvalidHandle;
     ResourceHandle ao_handle_ = kInvalidHandle;
-    std::array<VkImageView, 2> cached_views_{};
-    std::array<VkImageLayout, 2> cached_layouts_{};
-    std::array<VkImageView, 2> blur_cached_views_{};
-    std::array<VkImageLayout, 2> blur_cached_layouts_{};
+    // Per-frame-set descriptor caches (see TaaPass for why they are indexed by slot).
+    std::array<std::array<VkImageView, 2>, kMaxFramesInFlight> cached_views_{};
+    std::array<std::array<VkImageLayout, 2>, kMaxFramesInFlight> cached_layouts_{};
+    std::array<std::array<VkImageView, 2>, kMaxFramesInFlight> blur_cached_views_{};
+    std::array<std::array<VkImageLayout, 2>, kMaxFramesInFlight> blur_cached_layouts_{};
 };
 
 // ImGui debug overlay composited over the post output.

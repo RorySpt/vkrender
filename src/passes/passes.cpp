@@ -220,8 +220,14 @@ void ShadowPass::create(Context& ctx, RenderState& state)
     VertexLayout vertex_layout;
     vertex_layout.bindings = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX}};
     vertex_layout.attributes = {{0, 0, VK_FORMAT_R16G16B16_SFLOAT, offsetof(Vertex, pos)}};
+    // Depth bias for a D32_SFLOAT shadow map. VkPipelineRasterizationStateCreateInfo's
+    // constant factor is expressed in units of the depth format's smallest
+    // resolvable difference r, NOT in normalized [0,1] depth: for a 32-bit float
+    // depth buffer r = 2^-23 (~1.2e-7), so the GL-style "constant = 1.0" that is
+    // conventional for UNORM depth is ~1e-7 here and leaves the map unprotected.
+    // The slope factor dominates on surfaces at an angle to the light.
     pipeline_ = Pipeline::create(ctx, vs, fs, vertex_layout, {state.scene_object_layout}, &push_constant, 1, {},
-                                   state.depth_format, VK_SAMPLE_COUNT_1_BIT, 1.0f, 1.0f);
+                                   state.depth_format, VK_SAMPLE_COUNT_1_BIT, 1.25f, 2.5f);
 }
 
 void ShadowPass::destroy(Context& ctx) { pipeline_.destroy(ctx.device()); }
@@ -584,8 +590,8 @@ void TaaPass::record(RecordContext& ctx, RenderState& state)
     VkDescriptorImageInfo history_info{sampler_, ctx.image_view(history_read_), ctx.layout(history_read_)};
     VkDescriptorImageInfo ao_info{sampler_, ctx.image_view(state.ao_handle), ctx.layout(state.ao_handle)};
     VkDescriptorImageInfo image_infos[4] = {current_info, velocity_info, history_info, ao_info};
-    update_set_if_changed(ctx_->device(), sets_[state.frame_index], image_infos, 4, cached_views_.data(),
-                          cached_layouts_.data());
+    update_set_if_changed(ctx_->device(), sets_[state.frame_index], image_infos, 4,
+                          cached_views_[state.frame_index].data(), cached_layouts_[state.frame_index].data());
 
     VkClearValue clear_color;
     clear_color.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
@@ -905,8 +911,8 @@ void SsaoPass::record(RecordContext& ctx, RenderState& state)
     {
         VkDescriptorImageInfo image_info{sampler_, ctx.image_view(state.scene_depth_resolve_handle),
                                          ctx.layout(state.scene_depth_resolve_handle)};
-        update_set_if_changed(ctx_->device(), sets_[state.frame_index], &image_info, 1, cached_views_.data(),
-                              cached_layouts_.data());
+        update_set_if_changed(ctx_->device(), sets_[state.frame_index], &image_info, 1,
+                              cached_views_[state.frame_index].data(), cached_layouts_[state.frame_index].data());
         VkClearValue clear_color;
         clear_color.color = {{1.0f, 1.0f, 1.0f, 1.0f}};
         VkRenderingAttachmentInfo color_att =
@@ -940,7 +946,8 @@ void SsaoPass::record(RecordContext& ctx, RenderState& state)
             {sampler_, ctx.image_view(ao_raw_handle_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {sampler_, ctx.image_view(state.scene_depth_resolve_handle), ctx.layout(state.scene_depth_resolve_handle)}};
         update_set_if_changed(ctx_->device(), blur_sets_[state.frame_index], image_infos, 2,
-                              blur_cached_views_.data(), blur_cached_layouts_.data());
+                              blur_cached_views_[state.frame_index].data(),
+                              blur_cached_layouts_[state.frame_index].data());
 
         VkClearValue clear_color;
         clear_color.color = {{1.0f, 1.0f, 1.0f, 1.0f}};
@@ -1043,8 +1050,8 @@ void PostPass::record(RecordContext& ctx, RenderState& state)
         {sampler_, ctx.image_view(state.taa_output_handle), ctx.layout(state.taa_output_handle)},
         {sampler_, ctx.image_view(state.bloom_handle), ctx.layout(state.bloom_handle)},
     };
-    update_set_if_changed(ctx_->device(), sets_[state.frame_index], image_infos, 2, cached_views_.data(),
-                          cached_layouts_.data());
+    update_set_if_changed(ctx_->device(), sets_[state.frame_index], image_infos, 2,
+                          cached_views_[state.frame_index].data(), cached_layouts_[state.frame_index].data());
 
     VkClearValue clear_color;
     clear_color.color = {{0.0f, 0.0f, 0.0f, 1.0f}};

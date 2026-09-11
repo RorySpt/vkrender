@@ -27,7 +27,7 @@ The ImGui panel shows execution order and can export `render_graph.dot`. The sam
 export is available non-interactively:
 
 ```bash
-vkengine --hidden --frames 3 --dump-render-graph render_graph.dot
+vkengine --smoke-test --frames 3 --dump-render-graph render_graph.dot
 ```
 
 ## Renderer data flow
@@ -46,5 +46,11 @@ bloom, AO, contrast, saturation and sharpening are adjustable in the debug UI.
 The CPU suite covers math, alias overlap/handoffs, dependency hazards, stable
 topological ordering, cycle detection and subresource range validation. The GPU
 smoke mode renders a bounded number of hidden frames and fails on Validation
-Layer errors. Windows and Linux builds run in GitHub Actions; GPU smoke remains
-opt-in for machines with a representative Vulkan driver.
+Layer errors.
+
+`--smoke-test` implies `--require-validation`: the run exits non-zero (code 3) if
+validation is requested but not actually active, instead of reporting "passed"
+while collecting nothing. The startup log always states `Validation active: yes`
+or `no`. Windows and Linux builds run in GitHub Actions; GPU smoke remains opt-in
+for machines with a representative Vulkan driver, so the validation path is not
+exercised by the default CI job.

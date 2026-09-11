@@ -123,6 +123,21 @@ Render Graph compilation, transient memory and verification details.
 | F1       | Toggle debug overlay |
 | Close    | Exit (clean teardown) |
 
+## Known limits
+
+- The bindless texture array holds **16** entries (`kBindlessTextureCount`); the
+  scene's 7 procedural textures plus the model's textures must fit that budget,
+  and the descriptor write is not bounds-checked.
+- Shaders are compiled at runtime by shaderc and cached on disk next to the
+  executable. The build does not validate GLSL, so a syntax error surfaces on the
+  next launch rather than at build time.
+- Set `VKENGINE_LOG=warn` (or `trace`/`info`/`error`/`off`) to change log
+  verbosity without rebuilding; Release builds default to `info`.
+- Shadow rendering reuses the camera's cull result, so geometry outside the camera
+  frustum does not cast shadows and cascades inherit the camera's LOD selection.
+- The pipeline cache is written next to the executable
+  (`vkengine_pipelines.cache`) on clean shutdown.
+
 ## Layout
 
 ```

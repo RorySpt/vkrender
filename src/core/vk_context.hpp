@@ -63,6 +63,10 @@ public:
     VkPipelineCache pipeline_cache() const { return pipeline_cache_; }
 
     VkSurfaceFormatKHR choose_surface_format() const;
+    // True when the chosen surface format performs the sRGB encode on write.
+    // When false, post.frag must apply the display curve itself, otherwise the
+    // swapchain receives linear values and the image looks washed out.
+    static bool is_srgb_format(VkFormat format);
     VkPresentModeKHR choose_present_mode() const;
     VkExtent2D choose_extent(uint32_t width, uint32_t height) const;
 

@@ -7,6 +7,7 @@
 
 #include <shaderc/shaderc.hpp>
 
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -14,19 +15,65 @@
 namespace vkengine
 {
 
+// Version tag for the on-disk SPIR-V cache. Bump it whenever the inputs to
+// compilation change in a way that makes previously cached binaries invalid.
+constexpr const char* kShaderCacheVersion = "v2";
+
 std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagBits stage, const char* filename)
 {
-    // Deterministic FNV-1a hash of the GLSL source: shaderc output for identical
-    // source+options is byte-identical, so this is a safe cache key. Hot-reload
-    // edits change the source -> new hash -> recompile + refresh the cache.
-    uint64_t hash = 1469598103934665603ull;
-    for (unsigned char c : source)
+    // The cache key must cover EVERY input that determines the emitted SPIR-V:
+    // the source, the stage, the compilation options and the compiler build.
+    // Hashing the source alone would keep serving binaries produced by an older
+    // shaderc or by different options, which shows up as "I changed the options
+    // and nothing happened".
+    const shaderc_shader_kind shader_kind = [stage]
     {
-        hash ^= c;
-        hash *= 1099511628211ull;
-    }
+        switch (stage)
+        {
+            case VK_SHADER_STAGE_FRAGMENT_BIT:
+                return shaderc_fragment_shader;
+            case VK_SHADER_STAGE_COMPUTE_BIT:
+                return shaderc_compute_shader;
+            case VK_SHADER_STAGE_VERTEX_BIT:
+            default:
+                return shaderc_vertex_shader;
+        }
+    }();
+
+    // FNV-1a over the key material. shaderc output for identical
+    // source+options+compiler is byte-identical, so this is a valid cache key.
+    // A hot-reload edit changes the source hash -> recompile.
+    uint64_t hash = 1469598103934665603ull;
+    const auto hash_bytes = [&hash](const void* data, size_t size)
+    {
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        for (size_t i = 0; i < size; ++i)
+        {
+            hash ^= bytes[i];
+            hash *= 1099511628211ull;
+        }
+    };
+    hash_bytes(source.data(), source.size());
+    const int32_t source_size = static_cast<int32_t>(source.size());
+    hash_bytes(&source_size, sizeof(source_size));
+    const int32_t stage_value = static_cast<int32_t>(shader_kind);
+    hash_bytes(&stage_value, sizeof(stage_value));
+    const int32_t env_value = static_cast<int32_t>(shaderc_env_version_vulkan_1_3);
+    hash_bytes(&env_value, sizeof(env_value));
+    const int32_t spirv_value = static_cast<int32_t>(shaderc_spirv_version_1_6);
+    hash_bytes(&spirv_value, sizeof(spirv_value));
+    const int32_t opt_value = static_cast<int32_t>(shaderc_optimization_level_performance);
+    hash_bytes(&opt_value, sizeof(opt_value));
+    // Compiler build: a newer shaderc can emit different SPIR-V for the same
+    // input. shaderc exposes no version macro or C++ accessor, so the SDK version
+    // is pinned here and must be bumped together with the SDK (a stale value only
+    // costs a redundant recompile, never a wrong reuse, because the source hash
+    // still covers the inputs).
+    static constexpr const char* kShadercSdkVersion = "vulkan-sdk-1.4.328.1";
+    hash_bytes(kShadercSdkVersion, std::strlen(kShadercSdkVersion));
+
     std::ostringstream cache_name;
-    cache_name << "v1-" << std::hex << hash << ".spv";
+    cache_name << kShaderCacheVersion << "-" << std::hex << hash << ".spv";
     std::filesystem::path cache_path = shader_cache_directory() / cache_name.str();
 
     // Hit: read the cached SPIR-V verbatim and skip the (slow) shaderc compile.
@@ -55,16 +102,8 @@ std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagB
     options.SetTargetSpirv(shaderc_spirv_version_1_6);
     options.SetOptimizationLevel(shaderc_optimization_level_performance);
 
-    shaderc_shader_kind kind = shaderc_vertex_shader;
-    if (stage == VK_SHADER_STAGE_VERTEX_BIT)
-        kind = shaderc_vertex_shader;
-    else if (stage == VK_SHADER_STAGE_FRAGMENT_BIT)
-        kind = shaderc_fragment_shader;
-    else if (stage == VK_SHADER_STAGE_COMPUTE_BIT)
-        kind = shaderc_compute_shader;
-
     shaderc::SpvCompilationResult result =
-        compiler.CompileGlslToSpv(source.data(), source.size(), kind, filename, options);
+        compiler.CompileGlslToSpv(source.data(), source.size(), shader_kind, filename, options);
     if (result.GetCompilationStatus() != shaderc_compilation_status_success)
     {
         spdlog::error("shaderc failed to compile {}: {}", filename, result.GetErrorMessage());

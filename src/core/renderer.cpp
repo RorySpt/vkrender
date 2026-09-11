@@ -46,12 +46,14 @@ bool Renderer::init(App& app)
     state_.depth_format = VK_FORMAT_D32_SFLOAT;
     state_.velocity_format = VK_FORMAT_R16G16_SFLOAT;
     state_.samples = VK_SAMPLE_COUNT_4_BIT;
-    state_.exposure = 0.50f;
     state_.bloom_intensity = 0.26f;
     state_.contrast = 1.04f;
     state_.saturation = 1.05f;
     state_.sharpen = 0.08f;
-    create_swapchain();
+    // exposure is set once in create_descriptors(); keeping a second default here
+    // only obscured which value actually shipped.
+    if (!create_swapchain())
+        return false;
     create_present_semaphores();
     pool_.init(ctx_);
     if (!scene_.init(ctx_))
@@ -173,12 +175,15 @@ void Renderer::destroy_shadow_map()
     }
 }
 
-void Renderer::create_swapchain()
+bool Renderer::create_swapchain()
 {
     VkExtent2D size = app_->framebuffer_size();
-    swap_.create(ctx_, size.width, size.height);
+    if (!swap_.create(ctx_, size.width, size.height))
+        return false;
     state_.extent = swap_.extent();
     state_.swap_format = swap_.format();
+    state_.swap_is_srgb = Context::is_srgb_format(swap_.format());
+    return true;
 }
 
 void Renderer::recreate_swapchain()
@@ -197,7 +202,13 @@ void Renderer::recreate_swapchain()
     destroy_cluster_buffers(); // tile grid is sized from the old extent
     destroy_present_semaphores();
     swap_.destroy(ctx_);
-    create_swapchain(); // updates state_.extent/swap_format
+    if (!create_swapchain())
+    {
+        // Nothing left to render into. The frame loop checks swap_.handle() and
+        // blocks on window events instead of recording into a dead swapchain.
+        spdlog::critical("Swapchain recreation failed; frame loop will idle until the next resize");
+        return;
+    }
     create_cluster_buffers();
     create_passes();
     create_present_semaphores();
@@ -272,8 +283,10 @@ void Renderer::init_im_gui()
     info.QueueFamily = ctx_.queue_family();
     info.Queue = ctx_.graphics_queue();
     info.DescriptorPool = imgui_pool_;
-    info.MinImageCount = kMaxFramesInFlight;
-    info.ImageCount = kMaxFramesInFlight;
+    // ImGui reuses the swapchain images this frame acquired from, so the image
+    // count must match the swapchain, not the frame-in-flight count.
+    info.MinImageCount = static_cast<uint32_t>(swap_.images().size());
+    info.ImageCount = static_cast<uint32_t>(swap_.images().size());
     info.PipelineInfoMain.RenderPass = VK_NULL_HANDLE;
     info.PipelineInfoMain.Subpass = 0;
     info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
@@ -390,16 +403,21 @@ void Renderer::readback_timestamps()
 {
     if (!timestamp_pool_)
         return;
+    // WAIT_BIT, not WITH_AVAILABILITY: the availability flag would add a second
+    // uint64 per query and require a matching stride, and the result is already
+    // guaranteed to be resolved because this parity's fence was waited on above
+    // and every query in the range was written by an earlier frame.
     std::array<uint64_t, kMaxPasses * 2> timestamps{};
     VkResult result =
         vkGetQueryPoolResults(ctx_.device(), timestamp_pool_, frame_index_ * kMaxPasses * 2, kMaxPasses * 2,
-                              sizeof(timestamps), timestamps.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+                              sizeof(timestamps), timestamps.data(), sizeof(uint64_t),
+                              VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
     if (result != VK_SUCCESS)
         return;
     for (uint32_t i = 0; i < kMaxPasses; ++i)
     {
-        uint64_t start = timestamps[i * 2];
-        uint64_t end = timestamps[i * 2 + 1];
+        const uint64_t start = timestamps[i * 2];
+        const uint64_t end = timestamps[i * 2 + 1];
         pass_times_ms_[i] = (end > start) ? static_cast<float>((end - start) * timestamp_period_ / 1e6) : 0.0f;
     }
 }
@@ -1395,6 +1413,11 @@ void Renderer::draw_frame()
     VK_CHECK(vkBeginCommandBuffer(cmd, &begin_info));
 
     float aspect = static_cast<float>(swap_.extent().width) / static_cast<float>(std::max(1u, swap_.extent().height));
+    // Consume this frame's input and move the camera BEFORE the view-projection
+    // (and therefore the TAA jitter / motion vectors) is derived from it.
+    // consume_input() clears the per-frame deltas so the camera does not keep
+    // drifting once the user stops moving the mouse.
+    update_camera(app_->consume_input());
     update_scene_uniforms(frame, aspect, camera_.eye());
     fill_objects(frame, app_->time());
     begin_im_gui_frame();
@@ -1459,7 +1482,8 @@ void Renderer::draw_frame()
         app_->clear_resized();
         recreate_swapchain();
     }
-    app_->clear_scroll();
+    // Input was already consumed at the top of this frame (see consume_input());
+    // only the GLFW-level resize flag survives past present.
 
     frame_index_ = (frame_index_ + 1) % kMaxFramesInFlight;
     ++frame_counter_;

@@ -1,6 +1,7 @@
 #include "core/vk_context.hpp"
 
 #include "core/log.hpp"
+#include "core/paths.hpp"
 #include "core/vk_helpers.hpp"
 
 #include <GLFW/glfw3.h>
@@ -140,12 +141,20 @@ void Context::setup_debug_messenger()
     auto create_fn = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
         vkGetInstanceProcAddr(instance_, "vkCreateDebugUtilsMessengerEXT"));
     if (!create_fn)
+    {
+        // The layer was reported present but the debug-utils entry point is not,
+        // so no message can ever be captured. Leaving enable_validation_ set would
+        // make --smoke-test report "no errors" while collecting nothing.
+        spdlog::critical("VK_EXT_debug_utils entry points unavailable; validation cannot collect messages");
+        enable_validation_ = false;
         return;
+    }
 
     VkDebugUtilsMessengerCreateInfoEXT create_info = debug_messenger_ci(this);
     if (create_fn(instance_, &create_info, nullptr, &debug_messenger_) != VK_SUCCESS)
     {
-        spdlog::warn("Failed to create debug messenger");
+        spdlog::critical("Failed to create the debug messenger; validation cannot collect messages");
+        enable_validation_ = false;
     }
 }
 
@@ -362,7 +371,8 @@ void Context::create_upload_context()
 void Context::create_pipeline_cache()
 {
     pipeline_cache_ = VK_NULL_HANDLE;
-    std::ifstream file("vkengine_pipelines.cache", std::ios::binary);
+    const std::filesystem::path cache_path = pipeline_cache_path();
+    std::ifstream file(cache_path, std::ios::binary);
     if (file)
     {
         std::vector<char> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
@@ -371,9 +381,10 @@ void Context::create_pipeline_cache()
         create_info.pInitialData = data.empty() ? nullptr : data.data();
         if (vkCreatePipelineCache(device_, &create_info, nullptr, &pipeline_cache_) == VK_SUCCESS)
         {
-            spdlog::info("Loaded pipeline cache ({} bytes)", data.size());
+            spdlog::info("Loaded pipeline cache '{}' ({} bytes)", cache_path.string(), data.size());
             return;
         }
+        spdlog::warn("Pipeline cache '{}' was rejected (mismatched driver or vendor); rebuilding", cache_path.string());
     }
     VkPipelineCacheCreateInfo create_info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     VK_CHECK(vkCreatePipelineCache(device(), &create_info, nullptr, &pipeline_cache_));
@@ -388,11 +399,21 @@ void Context::save_pipeline_cache()
     std::vector<char> data(size);
     if (size > 0)
     {
+        // The call may shrink `size`; honor what it reports back.
         VK_CHECK(vkGetPipelineCacheData(device(), pipeline_cache(), &size, data.data()));
+        data.resize(size);
     }
-    std::ofstream file("vkengine_pipelines.cache", std::ios::binary);
-    file.write(data.data(), data.size());
-    spdlog::info("Saved pipeline cache ({} bytes)", data.size());
+    const std::filesystem::path cache_path = pipeline_cache_path();
+    std::error_code error;
+    std::filesystem::create_directories(cache_path.parent_path(), error);
+    std::ofstream file(cache_path, std::ios::binary);
+    if (!file)
+    {
+        spdlog::warn("Could not write pipeline cache '{}'", cache_path.string());
+        return;
+    }
+    file.write(data.data(), static_cast<std::streamsize>(data.size()));
+    spdlog::info("Saved pipeline cache '{}' ({} bytes)", cache_path.string(), data.size());
 }
 
 void Context::destroy()
@@ -569,7 +590,34 @@ VkSurfaceFormatKHR Context::choose_surface_format() const
             return f;
         }
     }
-    return formats[0];
+    // No BGRA8-sRGB surface. Return both halves of one advertised pair: the
+    // swapchain must be created with a (format, colorSpace) combination that the
+    // surface actually reports, so the colorSpace can no longer be hardcoded.
+    const VkSurfaceFormatKHR chosen = formats[0];
+    if (!is_srgb_format(chosen.format))
+    {
+        spdlog::warn("Surface offers no BGRA8 sRGB format (using VkFormat {}); the swapchain write bypasses the "
+                     "hardware sRGB encode",
+                     static_cast<int>(chosen.format));
+    }
+    return chosen;
+}
+
+bool Context::is_srgb_format(VkFormat format)
+{
+    switch (format)
+    {
+        case VK_FORMAT_R8_SRGB:
+        case VK_FORMAT_R8G8_SRGB:
+        case VK_FORMAT_R8G8B8_SRGB:
+        case VK_FORMAT_B8G8R8_SRGB:
+        case VK_FORMAT_R8G8B8A8_SRGB:
+        case VK_FORMAT_B8G8R8A8_SRGB:
+        case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+            return true;
+        default:
+            return false;
+    }
 }
 
 VkPresentModeKHR Context::choose_present_mode() const

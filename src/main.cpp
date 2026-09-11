@@ -111,11 +111,16 @@ int main(int argc, char** argv)
 
     Context ctx;
     ctx.create("vkengine", options.validation);
+    // enable_validation() means "messages can actually be collected": Context
+    // clears it when the debug messenger could not be created. Testing it here
+    // keeps --smoke-test from reporting success while collecting nothing.
     if (options.require_validation && !ctx.enable_validation())
     {
-        spdlog::critical("Validation Layer is required for this run but is unavailable");
+        spdlog::critical("Validation is required for this run but is not active (layer missing or debug "
+                         "messenger unavailable)");
         return 3;
     }
+    spdlog::info("Validation active: {}", ctx.enable_validation() ? "yes" : "no");
 
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     if (glfwCreateWindowSurface(ctx.instance(), app.window(), nullptr, &surface) != VK_SUCCESS)
@@ -155,7 +160,8 @@ int main(int argc, char** argv)
             spdlog::critical("Validation smoke test failed: {} error(s), {} warning(s)", errors, warnings);
             return 4;
         }
-        spdlog::info("Validation smoke test passed: {} frame(s), {} warning(s), no errors", rendered_frames, warnings);
+        spdlog::info("Validation smoke test passed: {} frame(s), {} warning(s), no errors, validation active: yes",
+                     rendered_frames, warnings);
     }
     return graph_written ? 0 : 5;
 }

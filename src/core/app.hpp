@@ -36,6 +36,18 @@ public:
     const Input& input() const { return input_; }
     void clear_scroll() { input_.scroll = 0.0; }
 
+    // Returns this frame's accumulated input and resets the per-frame deltas.
+    // cursor_delta and scroll accumulate across events, so a consumer that reads
+    // input() without clearing them would keep applying the same motion forever
+    // (the camera drifts after the user stops moving). Use this in the frame loop.
+    Input consume_input()
+    {
+        Input snapshot = input_;
+        input_.cursor_delta = glm::dvec2(0.0, 0.0);
+        input_.scroll = 0.0;
+        return snapshot;
+    }
+
     bool was_resized() const { return resized_; }
     void clear_resized() { resized_ = false; }
 
