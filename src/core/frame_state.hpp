@@ -11,6 +11,17 @@ namespace vkengine
 // Number of directional-light shadow cascades (matches renderer's kShadowCascades).
 inline constexpr uint32_t kVkShadowCascades = 3;
 
+// Per-view cull data, as the shader sees it. A storage buffer rather than a push
+// constant: the six planes plus the projection are per *view* and there are four views, so
+// they do not fit in the guaranteed 128-byte push-constant block.
+struct CullViewData
+{
+    glm::vec4 planes[6]{};
+    glm::mat4 proj{1.0f};
+    // xy = viewport extent in pixels, z = 1 to run the occlusion measurement.
+    glm::vec4 viewport{0.0f};
+};
+
 // Spatial chunk bounds, as the cull pass sees them. min/max rather than a centre and
 // radius: the coarse test is a box against the view's planes, and a sphere around a
 // wide flat cell would be much larger than the cell itself.
@@ -68,6 +79,11 @@ struct CullView
 {
     glm::vec4 planes[6]{};    // world space: xyz = inward normal, w = distance
     glm::mat4 view_proj{1.0f}; // the matrix those planes were derived from
+    // The projection alone. The occlusion measurement projects an instance centre to a
+    // screen position, which needs the projection without the view.
+    glm::mat4 proj{1.0f};
+    // xy = viewport extent in pixels, z = 1 to run the occlusion measurement.
+    glm::vec4 viewport{0.0f};
     VkBuffer indirect = VK_NULL_HANDLE;
     VkBuffer count = VK_NULL_HANDLE;
 };
@@ -113,6 +129,12 @@ struct Frame
     void* instance_chunk_mapped = nullptr;
     uint32_t instance_chunk_capacity = 0;
     // Cull diagnostics, one counter array per cull view, read back for the report.
+    // Per-view cull data (CullViewData[]), rewritten every frame because the camera
+    // moves: the planes and the projection change with it.
+    VkBuffer cull_view_buffer = VK_NULL_HANDLE;
+    VmaAllocation cull_view_alloc = VK_NULL_HANDLE;
+    void* cull_view_mapped = nullptr;
+    uint32_t cull_view_capacity = 0;
     VkBuffer cull_stats_buffer = VK_NULL_HANDLE;
     VmaAllocation cull_stats_alloc = VK_NULL_HANDLE;
     void* cull_stats_mapped = nullptr;

@@ -30,16 +30,17 @@ public:
     // checks the device limit rather than discovering it as a pipeline-creation failure.
     struct CullPC
     {
-        glm::vec4 planes[6];        // world space: xyz = inward normal, w = distance
         glm::vec4 camera_pos{0.0f}; // xyz = eye position (LOD distance origin)
         int32_t use_lod = 1;        // 1 = pick LOD by angular size; 0 = force LOD0
         float lod_threshold = 0.018f;
         int32_t view_index = 0;
         int32_t collect_stats = 0;  // 1 = accumulate the cull diagnostic counters
         int32_t use_chunk_cull = 1; // 1 = test the spatial cell before the object
-        float pad[15];              // trailing padding to 192 bytes (see the shader block)
+        // 36 bytes of members; std430 rounds the block to 48 and the C++ layout has
+        // to agree exactly, so the remainder is written out rather than inferred.
+        int32_t pad[3];
     };
-    static_assert(sizeof(CullPC) == 192);
+    static_assert(sizeof(CullPC) == 48);
 
     // Byte size of the push-constant range this pass needs; checked against the device
     // limit before the pipeline is created.
@@ -48,6 +49,16 @@ public:
 private:
     Pipeline pipeline_;
     static constexpr uint32_t kWorkgroup = 64;
+    // Set 1 holds the previous frame's depth for the occlusion measurement. A separate set
+    // because set 0 is the per-frame geometry data (which the frames in flight rotate
+    // through), while the depth image is rebuilt every frame by the graph.
+    VkDescriptorSetLayout depth_layout_ = VK_NULL_HANDLE;
+    VkDescriptorSet depth_set_ = VK_NULL_HANDLE;
+    VkDescriptorPool depth_pool_ = VK_NULL_HANDLE;
+    VkSampler depth_sampler_ = VK_NULL_HANDLE;
+    // RecordContext exposes the command buffer and graph resources but not the device,
+    // and the depth set is rewritten during record().
+    Context* ctx_ = nullptr;
 };
 
 // Tiled forward lighting: assign point lights to screen-space tiles via compute,

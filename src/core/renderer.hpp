@@ -151,6 +151,9 @@ private:
     // Pushes the spatial grid (chunk bounds and slot -> chunk) into every frame's
     // buffers. Same lifetime as the slot mapping: rewritten when the grid changes.
     void upload_chunks();
+    // Pushes the per-view cull data (planes, projection, viewport) into every frame
+    // buffer. Per frame rather than per scene: the camera moves.
+    void upload_cull_views();
     // The SceneContentInfo describing what this backend can supply, assembled from
     // the loaded model and the backend's procedural textures.
     SceneContentInfo content_info() const;

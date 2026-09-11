@@ -53,33 +53,38 @@ layout(set = 0, binding = 6) readonly buffer InstanceChunkBuffer { uint instance
 // Diagnostic counters, written only when pc.collect_stats is set. Layout:
 //   [0] slots considered   [1] rejected by the coarse chunk test
 //   [2] rejected by the per-object sphere test   [3] rejected as transparent   [4] emitted
-//   [5] chunks that passed the coarse test
+// A sixth counter, for instances whose centre is occluded, is not implemented: it would
+// need a depth copy independent of the scene pass's depth, which the graph sees as a cycle.
 layout(set = 0, binding = 7) buffer StatsBuffer { uint cullStats[]; };
+// Per-view cull data: the six frustum planes, the projection and the viewport extent,
+// one record per cull view (0 = camera, then the cascades). A storage buffer rather than
+// a push constant so the block stays inside the guaranteed 128-byte limit.
+struct CullViewData {
+    vec4 planes[6];   // world space, xyz = inward normal, w = distance
+    mat4 proj;        // projection, for the occlusion measurement
+    vec4 viewport;    // xy = extent in pixels, z = 1 to sample occlusion
+};
+layout(set = 0, binding = 8) readonly buffer CullViewBuffer { CullViewData views[]; };
 
 // One dispatch culls the scene against a single view. The planes are extracted on
 // the CPU so the shader does not have to redo it per invocation, and so the
 // camera view can use its jittered matrix while the cascades use the light ones.
 layout(push_constant, std430) uniform CullPC {
-    vec4 planes[6];   // world space, xyz = inward normal, w = distance
     vec4 camera_pos;  // xyz = eye position, used for the LOD distance
     int  use_lod;     // 1 = pick LOD from angular size; 0 = force mesh_id (LOD0)
     float lod_threshold;
     int  view_index;  // which indirect/count buffer this dispatch writes
     int  collect_stats; // 1 = accumulate the diagnostic counters
     int  use_chunk_cull; // 1 = test the spatial cell before the object
-    // Trailing padding: the members above total 132 bytes and a push-constant range has
-    // to be a multiple of 16. Declared as a vec4 here and in CullPass::CullPC so the two
-    // layouts are identical by construction; a mismatch is silently wrong values rather
-    // than an error. Renderer::init() checks the device's maxPushConstantsSize against
-    // the resulting 192 bytes, since the specification only guarantees 128.
-    vec4 pad[3];
+    // projected to a screen position, whose depth is then compared with what the
+    // previous frame left in the depth buffer -- that comparison is what the "how much
 } pc;
 
 bool sphereVisible(vec3 center, float radius) {
     for (int i = 0; i < 6; ++i) {
         // Plane equation n.x + d = 0; inside when >= 0. Cull when the whole
         // sphere is on the outside (signed distance < -radius).
-        if (dot(pc.planes[i].xyz, center) + pc.planes[i].w < -radius) {
+        if (dot(views[pc.view_index].planes[i].xyz, center) + views[pc.view_index].planes[i].w < -radius) {
             return false;
         }
     }
@@ -90,9 +95,9 @@ bool sphereVisible(vec3 center, float radius) {
 // plane when its most-positive corner along the plane normal is still behind it.
 bool boxVisible(vec3 lo, vec3 hi) {
     for (int i = 0; i < 6; ++i) {
-        vec3 normal = pc.planes[i].xyz;
+        vec3 normal = views[pc.view_index].planes[i].xyz;
         vec3 positive = mix(lo, hi, greaterThan(normal, vec3(0.0)));
-        if (dot(normal, positive) + pc.planes[i].w < 0.0) {
+        if (dot(normal, positive) + views[pc.view_index].planes[i].w < 0.0) {
             return false;
         }
     }
@@ -160,4 +165,5 @@ void main() {
     if (pc.collect_stats != 0) {
         atomicAdd(cullStats[4], 1u);
     }
+
 }

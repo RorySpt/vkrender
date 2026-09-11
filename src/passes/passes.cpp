@@ -111,8 +111,10 @@ void CullPass::create(Context& ctx, RenderState& state)
         spdlog::critical("Failed to compile cull shader");
         std::abort();
     }
-    // The view frustum arrives through the push constant block, so the UBO is no
-    // longer bound here.
+
+    // The frustum planes, the projection and the viewport are per *view* and arrive
+    // through binding 8 of the object set, so the only descriptor set here is the
+    // per-frame geometry data.
     VkPushConstantRange push_constant{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CullPC)};
     pipeline_ = Pipeline::create_compute(ctx, cs, {state.scene_object_layout}, &push_constant, 1);
 }
@@ -135,6 +137,9 @@ void CullPass::declare(ResourceBuilder& b, RenderState& state)
             b.write_buffer(state.cull_views[view].indirect, BufferUsage::StorageWrite);
     }
     b.read_buffer(frame.object_buffer, BufferUsage::StorageRead);
+    // The per-view cull data is filled by this pass from RenderState and read by its own
+    // dispatch, so declaring the write is what orders the host write against it.
+    b.write_buffer(frame.cull_view_buffer, BufferUsage::StorageWrite);
 }
 
 void CullPass::record(RecordContext& ctx, RenderState& state)
@@ -148,6 +153,24 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
     // same answer.
     const bool no_chunk_cull = std::getenv("VKENGINE_NO_CHUNK_CULL") != nullptr;
     const bool collect_stats = std::getenv("VKENGINE_CULL_STATS") != nullptr;
+
+    // Upload the per-view cull data. The planes and the projection change whenever the
+    // camera does, so this is per frame; the pass fills what it consumes rather than
+    // asking the renderer to.
+    if (frame.cull_view_mapped != nullptr)
+    {
+        auto* views = static_cast<CullViewData*>(frame.cull_view_mapped);
+        const uint32_t count = std::min(state.cull_view_count, frame.cull_view_capacity);
+        for (uint32_t view = 0; view < count; ++view)
+        {
+            for (uint32_t plane = 0; plane < 6; ++plane)
+            {
+                views[view].planes[plane] = state.cull_views[view].planes[plane];
+            }
+            views[view].proj = state.cull_views[view].proj;
+            views[view].viewport = state.cull_views[view].viewport;
+        }
+    }
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.pipeline());
     VkDescriptorSet set = frame.object_set;
@@ -175,8 +198,6 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
         vkCmdPipelineBarrier2(cmd, &reset_dep);
 
         CullPC pc{};
-        for (uint32_t plane = 0; plane < 6; ++plane)
-            pc.planes[plane] = cull.planes[plane];
         pc.camera_pos = glm::vec4(state.camera->eye(), 1.0f);
         // Only the camera view may substitute a lower-detail mesh: the shadow
         // cascades must always rasterize the full-resolution geometry.

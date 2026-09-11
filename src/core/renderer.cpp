@@ -815,6 +815,10 @@ void Renderer::create_object_buffers()
                            frame.instance_chunk_buffer, frame.instance_chunk_alloc, frame.instance_chunk_mapped);
         frame.instance_chunk_capacity = object_capacity_;
 
+        // Per-view cull data (planes, projection, viewport), rewritten every frame.
+        create_host_buffer(ctx_, kCullViewCount * sizeof(CullViewData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           frame.cull_view_buffer, frame.cull_view_alloc, frame.cull_view_mapped);
+        frame.cull_view_capacity = kCullViewCount;
         // Cull diagnostics: six counters per cull view. Reset by vkCmdFillBuffer before
         // each camera-view dispatch, like the draw counts.
         create_host_buffer(ctx_, kCullViewCount * kCullStatCount * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -864,7 +868,8 @@ void Renderer::create_object_buffers()
         VkDescriptorBufferInfo chunks_info{frame.chunk_buffer, 0, VK_WHOLE_SIZE};
         VkDescriptorBufferInfo instance_chunk_info{frame.instance_chunk_buffer, 0, VK_WHOLE_SIZE};
         VkDescriptorBufferInfo stats_info{frame.cull_stats_buffer, 0, VK_WHOLE_SIZE};
-        VkWriteDescriptorSet writes[8] = {
+        VkDescriptorBufferInfo views_info{frame.cull_view_buffer, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet writes[9] = {
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 0, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &objects_info, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 1, 0, 1,
@@ -881,8 +886,10 @@ void Renderer::create_object_buffers()
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &instance_chunk_info, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 7, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &stats_info, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 8, 0, 1,
+             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &views_info, nullptr},
         };
-        vkUpdateDescriptorSets(ctx_.device(), 8, writes, 0, nullptr);
+        vkUpdateDescriptorSets(ctx_.device(), 9, writes, 0, nullptr);
     }
     upload_instance_slots();
     upload_chunks();
@@ -922,6 +929,30 @@ void Renderer::upload_chunks()
         std::memcpy(frame.instance_chunk_mapped, instance_chunk.data(), slots * sizeof(uint32_t));
         // Slots past the live list keep whatever was there; the dispatch never reaches
         // them because object_count is the live count.
+    }
+}
+
+void Renderer::upload_cull_views()
+{
+    // Per-frame, unlike the slot and chunk tables: the planes and the projection change
+    // whenever the camera does.
+    for (Frame& frame : frames_)
+    {
+        if (!frame.cull_view_mapped)
+        {
+            continue;
+        }
+        auto* views = static_cast<CullViewData*>(frame.cull_view_mapped);
+        const uint32_t count = std::min(state_.cull_view_count, frame.cull_view_capacity);
+        for (uint32_t view = 0; view < count; ++view)
+        {
+            for (uint32_t plane = 0; plane < 6; ++plane)
+            {
+                views[view].planes[plane] = state_.cull_views[view].planes[plane];
+            }
+            views[view].proj = state_.cull_views[view].proj;
+            views[view].viewport = state_.cull_views[view].viewport;
+        }
     }
 }
 
@@ -967,6 +998,14 @@ void Renderer::destroy_object_buffers()
             frame.instance_slot_buffer = VK_NULL_HANDLE;
             frame.instance_slot_mapped = nullptr;
             frame.instance_slot_capacity = 0;
+        }
+        if (frame.cull_view_buffer)
+        {
+            vkDestroyBuffer(ctx_.device(), frame.cull_view_buffer, nullptr);
+            vmaFreeMemory(ctx_.allocator(), frame.cull_view_alloc);
+            frame.cull_view_buffer = VK_NULL_HANDLE;
+            frame.cull_view_mapped = nullptr;
+            frame.cull_view_capacity = 0;
         }
         if (frame.chunk_buffer)
         {
@@ -1203,15 +1242,20 @@ void Renderer::create_descriptors()
     // reported instead of guessed at.
     VkDescriptorSetLayoutBinding stats_binding =
         desc_set_layout_binding(7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
-    VkDescriptorSetLayoutBinding object_bindings[8] = {object_binding,         mesh_binding,      indirect_binding,
+    // Binding 8: per-view cull data (the six planes, the projection, the viewport). These
+    // are per *view*, so they do not fit in the push-constant block alongside everything
+    // else; a storage buffer is also where per-view data belongs.
+    VkDescriptorSetLayoutBinding view_binding =
+        desc_set_layout_binding(8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
+    VkDescriptorSetLayoutBinding object_bindings[9] = {object_binding,         mesh_binding,      indirect_binding,
                                                        count_binding,          slot_binding,      chunk_binding,
-                                                       instance_chunk_binding, stats_binding};
+                                                       instance_chunk_binding, stats_binding,     view_binding};
     VkDescriptorSetLayoutCreateInfo object_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    object_layout_ci.bindingCount = 8;
+    object_layout_ci.bindingCount = 9;
     object_layout_ci.pBindings = object_bindings;
     VK_CHECK(vkCreateDescriptorSetLayout(device, &object_layout_ci, nullptr, &state_.scene_object_layout));
 
-    const uint32_t object_descriptors_per_set = 6 + 2 * kCullViewCount;
+    const uint32_t object_descriptors_per_set = 7 + 2 * kCullViewCount;
     VkDescriptorPoolSize object_pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                           kMaxFramesInFlight * object_descriptors_per_set};
     VkDescriptorPoolCreateInfo object_pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -1867,6 +1911,9 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     // The camera view's planes come from the same jittered matrix the vertex
     // shader uses, so a culled object can never be one the rasterizer would draw.
     state_.cull_views[kVkCameraCullView].view_proj = ubo->view_proj;
+    state_.cull_views[kVkCameraCullView].proj = camera_.proj(aspect);
+    state_.cull_views[kVkCameraCullView].viewport =
+        glm::vec4(static_cast<float>(state_.extent.width), static_cast<float>(state_.extent.height), 1.0f, 0.0f);
     extract_frustum_planes(ubo->view_proj, state_.cull_views[kVkCameraCullView].planes);
     ubo->jitter = glm::vec4(jitter_ndc, 0.0f, 0.0f);
     ubo->prev_jitter = glm::vec4(prev_jitter_, 0.0f, 0.0f);
