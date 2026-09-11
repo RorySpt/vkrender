@@ -128,13 +128,26 @@ Render Graph compilation, transient memory and verification details.
 - The bindless texture array holds **16** entries (`kBindlessTextureCount`); the
   scene's 7 procedural textures plus the model's textures must fit that budget,
   and the descriptor write is not bounds-checked.
-- Shaders are compiled at runtime by shaderc and cached on disk next to the
-  executable. The build does not validate GLSL, so a syntax error surfaces on the
-  next launch rather than at build time.
-- Set `VKENGINE_LOG=warn` (or `trace`/`info`/`error`/`off`) to change log
-  verbosity without rebuilding; Release builds default to `info`.
+- GLSL is validated at build time by the `shaders_check` target (part of `ALL`),
+  and compiled at runtime by shaderc with the resulting SPIR-V cached on disk next
+  to the executable.
 - The pipeline cache is written next to the executable
   (`vkengine_pipelines.cache`) on clean shutdown.
+- Only Windows and Linux are supported; there is no macOS/MoltenVK path.
+
+## Environment variables
+
+Diagnostics and tuning, all read once per run unless noted. They exist to isolate
+a rendering artifact or judge a tradeoff without rebuilding:
+
+| Variable | Effect |
+|----------|--------|
+| `VKENGINE_LOG` | Log level: `trace`/`debug`/`info`/`warn`/`error`/`off`. Release defaults to `info`, Debug to `debug`. |
+| `VKENGINE_DIAG_ORBIT` | Orbits the camera by this many radians per frame. The renderer otherwise has no autonomous camera motion, so this is how artifacts that only appear while the view moves are reproduced (and screenshotted). |
+| `VKENGINE_TAA_FEEDBACK` | Overrides the static-pixel temporal feedback. `0` bypasses history entirely, which separates "the current frame is wrong" from "history accumulation is wrong". |
+| `VKENGINE_NO_SSAO` | Set to anything to make the SSAO pass emit an unoccluded buffer, isolating it from the rest of the chain. |
+| `VKENGINE_LOD_THRESHOLD` | Overrides the angular radius at which the reduced mesh is used. `99` forces the LOD everywhere; `0` disables it. |
+| `VKENGINE_SHARPEN_MOTION` | Constant in the motion attenuation of the unsharp mask (`1.0` default, `0` disables the attenuation). |
 
 ## Layout
 

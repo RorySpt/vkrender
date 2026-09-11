@@ -41,6 +41,23 @@ scene fragment shader.
 
 HDR scene color flows through SSAO, TAA, bloom and ACES tonemapping. Exposure,
 bloom, AO, contrast, saturation and sharpening are adjustable in the debug UI.
+Albedo textures are sampled through sRGB formats (the normal map stays linear), and
+exposure is applied exactly once, by the first bloom stage, before the highlight
+threshold.
+
+TAA reprojects the history along the motion vectors, clamps it to the 3x3
+neighborhood of the current frame (in RGB; a YCoCg variance clip is not
+implemented), and rejects it outright where the reprojected position sits at a
+different depth (a disocclusion) or outside the viewport. Its feedback follows the
+per-pixel motion: static pixels keep a high weight, moving ones fall back toward
+the current frame. The unsharp mask in the post pass is attenuated by the camera's
+angular speed, because it amplifies exactly the frame-to-frame edge difference the
+accumulator has not resolved yet.
+
+Image-based lighting builds a full mip chain for the environment cubemap and
+prefilters specular with importance sampling at a mip level derived from the GGX
+pdf, with a luminance clamp on individual samples and on the result, so the sun
+disc cannot land in one prefiltered level as a permanent bright speck.
 
 ## Verification
 
