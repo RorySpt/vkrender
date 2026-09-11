@@ -3,6 +3,7 @@
 #include "core/vk_types.hpp"
 #include "rhi/texture.hpp"
 #include "backend/vec_math.hpp"
+#include "scene/scene_data.hpp"
 
 #include <glm/gtc/packing.hpp>
 
@@ -14,13 +15,47 @@ namespace vkengine
 {
 
 class Context;
-class Model;
 
-// Stable mesh-record slots shared by Scene and Renderer. Runtime-streamed
-// meshes are appended after the model records and never displace the floor.
+// Stable mesh-record slots shared by the geometry backend and the renderer.
+// Runtime-streamed meshes are appended after the model records and never displace
+// the floor.
 inline constexpr uint32_t kCubeMeshId = 0;
 inline constexpr uint32_t kGroundPlaneMeshId = 1;
 inline constexpr uint32_t kModelMeshBaseId = 2;
+
+// The first bindless slot the loaded model's textures occupy. The renderer binds
+// [0, ProceduralTexture::Count) from this backend and then the model's textures, so
+// a TextureRef of source Model with slot N resolves to N + this.
+inline constexpr uint32_t kModelTextureBaseSlot = ProceduralTexture::Count;
+
+// The bindless slot order the backend generates, and the pattern each slot holds.
+// The two do not agree -- slot 0 is the neutral albedo while pattern 0 is the
+// checkerboard -- so this array is the single place that mapping is written down.
+// A scene's TextureRef names a *pattern*, and resolves to the slot it lands in.
+inline constexpr ProceduralTexture::Id kProceduralTextureSlots[] = {
+    ProceduralTexture::Neutral,   // 0: the flat albedo most materials want
+    ProceduralTexture::Checker,   // 1
+    ProceduralTexture::Stripes,   // 2
+    ProceduralTexture::Rings,     // 3
+    ProceduralTexture::Noise,     // 4
+    ProceduralTexture::Ground,    // 5
+    ProceduralTexture::NormalMap, // 6: the only linear (non-colour) one
+};
+
+// Maps a ProceduralTexture id onto the slot it occupies. Returns -1 for an id the
+// backend does not generate. This is what turns a scene's texture reference into a
+// descriptor slot.
+constexpr int32_t procedural_texture_slot(ProceduralTexture::Id id)
+{
+    for (uint32_t slot = 0; slot < std::size(kProceduralTextureSlots); ++slot)
+    {
+        if (kProceduralTextureSlots[slot] == id)
+        {
+            return static_cast<int32_t>(slot);
+        }
+    }
+    return -1;
+}
 
 // A streamed (async-loaded) mesh range in the scene's concatenated geometry.
 struct StreamedMesh
@@ -29,30 +64,6 @@ struct StreamedMesh
     uint32_t first_index = 0;
     uint32_t base_vertex = 0;
     glm::vec4 bounds{0.0f, 0.0f, 0.0f, 1.0f};
-};
-
-// Data-driven scene object: transform + material + mesh reference.
-struct SceneObject
-{
-    glm::vec3 pos{0.0f};
-    glm::vec3 rot{0.0f}; // euler angles (radians), applied around Y
-    glm::vec3 scale{1.0f};
-    glm::vec4 color{1.0f};
-    float metallic = 0.0f;
-    float roughness = 0.5f;
-    float normal_strength = 0.0f; // procedural tangent-space normal influence
-    float emissive = 0.0f; // HDR radiance multiplier; >0 renders the material unlit
-    int32_t tex_index = 0;
-    uint32_t mesh_id = 0;
-    uint8_t group = 2; // 0 = local spin, 1 = orbit around scene, 2 = static
-    uint8_t pad[3] = {0, 0, 0};
-};
-
-// Point light: pos.w = influence radius, color.w = intensity.
-struct PointLight
-{
-    glm::vec4 pos;
-    glm::vec4 color;
 };
 
 // Compressed vertex: 16 bytes per vertex (vs 32 for float pos/normal/uv).
@@ -81,69 +92,25 @@ struct Vertex
     }
 };
 
-// Simple orbit camera around a target point.
-class Camera
-{
-public:
-    void orbit(float yawDelta, float pitchDelta);
-    void dolly(float scrollDelta);
-    void set_jitter(glm::vec2 jitter) { jitter_ = jitter; }
-
-    glm::mat4 view() const;
-    glm::mat4 proj(float aspect) const;
-    glm::vec3 eye() const;
-
-    // Single source of truth for the projection parameters. The shadow cascade
-    // splits and the tiled-light cluster grid both have to agree with what proj()
-    // builds; they used to repeat the same literals in three files, so changing
-    // the FOV or the depth range silently desynchronized them.
-    float fov_degrees() const { return fov_degrees_; }
-    float near_plane() const { return near_plane_; }
-    float far_plane() const { return far_plane_; }
-
-private:
-    float yaw_ = 0.16f;
-    float pitch_ = 0.16f;
-    float distance_ = 19.5f;
-    glm::vec3 target_{0.0f, 2.35f, 0.0f};
-    glm::vec2 jitter_{0.0f, 0.0f}; // TAA subpixel jitter (NDC units)
-    float fov_degrees_ = 60.0f;
-    float near_plane_ = 0.1f;
-    float far_plane_ = 100.0f;
-};
-
-// Cube + ground-plane geometry, procedural textures, and the data-driven scene
-// (objects + lights). Textures carry full mip chains and an anisotropic sampler,
-// exposed as views/samplers for the renderer's bindless descriptor array.
+// The geometry backend: the built-in cube and ground plane, the procedural
+// textures, and the concatenated vertex/index data that the renderer uploads.
+//
+// It no longer owns instances or lights. Those are scene *content* and live in
+// SceneData / SceneManager; what remains here is the geometry and texture supply
+// that the content refers to by kind.
 class Scene
 {
 public:
     bool init(Context& ctx);
     void destroy(Context& ctx);
 
-    // Populates the curated material-and-lighting showcase scene.
-    void build_demo_scene(const Model& model);
-
-    // Populates a synthetic scene of `object_count` instances for benchmarking.
-    // Geometry is reused (cube / ground plane / a model mesh), so the load lands on
-    // instancing, culling, lighting and the transparent sort rather than on vertex
-    // data. The mix is fixed and documented in scene.cpp; `light_count` 0 keeps the
-    // demo scene's light count. Deterministic for a given object_count.
-    void build_stress_scene(const Model& model, uint32_t object_count, uint32_t light_count);
-
     // Adds a streamed mesh (async-loaded CPU geometry) to the end of the scene's
-    // concatenated geometry, returning its index in streamed_meshes(). The
-    // renderer maps it into the final mesh SSBO after the model records.
+    // concatenated geometry, returning its index in streamed_meshes(). The renderer
+    // maps it into the final mesh SSBO after the model records.
     uint32_t add_mesh(std::vector<Vertex> vertices, std::vector<uint32_t> indices);
-
-    // Appends an object instance (for streamed meshes added at runtime).
-    void add_object(const SceneObject& obj) { objects_.push_back(obj); }
 
     // Streamed meshes (mesh ranges backed by add_mesh).
     const std::vector<StreamedMesh>& streamed_meshes() const { return streamed_meshes_; }
-
-    const std::vector<SceneObject>& objects() const { return objects_; }
-    const std::vector<PointLight>& lights() const { return lights_; }
 
     VkBuffer vertex_buffer() const { return vertex_buffer_; }
     VkBuffer index_buffer() const { return index_buffer_; }
@@ -164,6 +131,10 @@ public:
     size_t texture_count() const { return textures_.size(); }
     VkImageView texture_view(size_t i) const { return textures_[i].view(); }
     VkSampler texture_sampler(size_t i) const { return textures_[i].sampler(); }
+    // Whether the procedural texture with this id exists. The scene description
+    // refers to textures by kind, so this is what tells the renderer whether such a
+    // binding can be satisfied at all.
+    bool has_procedural_texture(uint32_t kind) const { return kind < textures_.size(); }
 
 private:
     bool create_geometry(Context& ctx);
@@ -183,8 +154,6 @@ private:
     std::vector<uint32_t> cpu_indices_;
 
     std::vector<Texture> textures_;
-    std::vector<SceneObject> objects_;
-    std::vector<PointLight> lights_;
     // Streamed meshes appended after the built-in cube/plane; each has its vertex
     // and index range recorded so the renderer can emit matching mesh records.
     std::vector<StreamedMesh> streamed_meshes_;

@@ -3,6 +3,8 @@
 #include "core/paths.hpp"
 #include "core/renderer.hpp"
 #include "core/vk_context.hpp"
+#include "scene/scene_builder.hpp"
+#include "scene/scene_file.hpp"
 
 #include <spdlog/spdlog.h>
 
@@ -22,16 +24,29 @@ struct Options
     bool validation = true;
     bool require_validation = false;
     std::string graph_output;
+    // Scene source. `--scene` and `--stress` are mutually exclusive: both describe the
+    // same thing (a SceneData) and accepting both would leave it ambiguous which one
+    // the run rendered.
+    std::string scene_file;
+    std::string dump_scene;
     // Stress scene: 0 keeps the curated demo scene. See docs/architecture.md for
     // what each number exercises.
     uint32_t stress_objects = 0;
     uint32_t stress_lights = 0; // 0 = the demo scene's light count
+    // Renderer configuration overrides. Zero means "keep the default", so the
+    // configuration keeps a single source of truth for its own defaults.
+    uint32_t shadow_map_size = 0;
+    uint32_t shadow_cascades = 0;
+    uint32_t samples = 0;
+    float exposure = 0.0f;
 };
 
 void print_usage()
 {
-    std::puts("Usage: vkengine [--smoke-test] [--frames N] [--hidden] [--no-validation] "
-              "[--require-validation] [--dump-render-graph FILE] [--stress N] [--stress-lights N]");
+    std::puts("Usage: vkengine [--smoke-test] [--frames N] [--hidden] [--no-validation]\n"
+              "                [--require-validation] [--dump-render-graph FILE]\n"
+              "                [--scene FILE | --stress N [--stress-lights N]] [--dump-scene FILE]\n"
+              "                [--shadow-map-size N] [--shadow-cascades N] [--samples N] [--exposure F]");
 }
 
 // Upper bound on --stress. The per-frame object SSBO is 208 bytes per object per
@@ -98,6 +113,43 @@ bool parse_options(int argc, char** argv, Options& options)
             if (++i >= argc || !parse_frame_count(argv[i], options.stress_lights))
                 return false;
         }
+        else if (std::strcmp(argv[i], "--scene") == 0)
+        {
+            if (++i >= argc)
+                return false;
+            options.scene_file = argv[i];
+        }
+        else if (std::strcmp(argv[i], "--dump-scene") == 0)
+        {
+            if (++i >= argc)
+                return false;
+            options.dump_scene = argv[i];
+        }
+        else if (std::strcmp(argv[i], "--shadow-map-size") == 0)
+        {
+            if (++i >= argc || !parse_frame_count(argv[i], options.shadow_map_size))
+                return false;
+        }
+        else if (std::strcmp(argv[i], "--shadow-cascades") == 0)
+        {
+            if (++i >= argc || !parse_frame_count(argv[i], options.shadow_cascades))
+                return false;
+        }
+        else if (std::strcmp(argv[i], "--samples") == 0)
+        {
+            if (++i >= argc || !parse_frame_count(argv[i], options.samples))
+                return false;
+        }
+        else if (std::strcmp(argv[i], "--exposure") == 0)
+        {
+            if (++i >= argc)
+                return false;
+            errno = 0;
+            char* end = nullptr;
+            options.exposure = std::strtof(argv[i], &end);
+            if (errno != 0 || end == argv[i] || *end != '\0' || options.exposure <= 0.0f)
+                return false;
+        }
         else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)
         {
             print_usage();
@@ -110,6 +162,13 @@ bool parse_options(int argc, char** argv, Options& options)
     }
     if (smoke_test && options.max_frames == 0)
         options.max_frames = 3;
+    // One scene, from one source. Two sources would make the run's content depend on
+    // argument order, which is not something a benchmark should have to specify.
+    if (!options.scene_file.empty() && options.stress_objects > 0)
+    {
+        std::puts("--scene and --stress are mutually exclusive");
+        return false;
+    }
     return !options.require_validation || options.validation;
 }
 
@@ -155,13 +214,92 @@ int main(int argc, char** argv)
     ctx.init_device();
 
     Renderer renderer(ctx);
-    // Configure the stress scene before init() so the scene, geometry upload and
-    // buffer sizing all happen once for the requested size.
-    renderer.configure_stress_scene(options.stress_objects, options.stress_lights);
+
+    // Renderer configuration: defaults, then the command-line overrides. Kept
+    // separate from the scene so that "render this scene with a smaller shadow map"
+    // is one flag rather than an edit to the scene.
+    RendererConfig config;
+    if (options.shadow_map_size > 0)
+        config.shadow_map_size = options.shadow_map_size;
+    if (options.shadow_cascades > 0)
+        config.shadow_cascades = options.shadow_cascades;
+    if (options.samples > 0)
+        config.samples = options.samples;
+    if (options.exposure > 0.0f)
+        config.exposure = options.exposure;
+    if (const char* error = config.validate())
+    {
+        spdlog::critical("Invalid renderer configuration: {}", error);
+        return 2;
+    }
+    renderer.set_config(config);
+
+    // One scene, from whichever source was asked for. A scene built in code and a
+    // scene loaded from a file both produce the same SceneData, and the renderer
+    // consumes only that; this is the only place that knows which was used.
+    if (!options.scene_file.empty())
+    {
+        const SceneLoadResult loaded = load_scene_file(options.scene_file);
+        for (const SceneDiagnostic& warning : loaded.warnings)
+        {
+            spdlog::warn("{}", warning.format());
+        }
+        for (const SceneDiagnostic& error : loaded.errors)
+        {
+            spdlog::error("{}", error.format());
+        }
+        if (!loaded.ok())
+        {
+            return 6;
+        }
+        spdlog::info("Scene loaded from '{}': {} instances, {} lights", options.scene_file,
+                     loaded.scene.instances.size(), loaded.scene.lights.size());
+        renderer.set_scene(loaded.scene);
+    }
+    else
+    {
+        // The builders need to know what the backend can supply; SceneContentInfo
+        // injects that instead of the builder reaching for the backend.
+        SceneContentInfo content;
+        content.procedural_textures = ProceduralTexture::Count;
+        // The loaded model's textures land after the procedural set, so the model's
+        // base-colour map is the first of them.
+        content.model_textures.resize(1);
+        content.model_base_color_texture = 0;
+        content.model_meshes = 1;
+
+        if (options.stress_objects > 0)
+        {
+            renderer.set_scene(build_stress_scene_data(content, options.stress_objects, options.stress_lights));
+        }
+        else
+        {
+            renderer.set_scene(build_demo_scene_data(content));
+        }
+    }
+
     if (!renderer.init(app))
     {
-        spdlog::critical("Renderer initialization failed");
+        spdlog::critical("Renderer initialization failed: {}", renderer.last_error());
+        // init() may have created some of its Vulkan objects before failing, so tear
+        // down before returning: letting the destructor run against a half-built
+        // renderer is how a rejected scene turns into a cascade of descriptor errors.
+        renderer.destroy();
+        ctx.destroy();
         return 1;
+    }
+
+    // Written after init() so the dump contains what the renderer actually built,
+    // not what the caller asked for: if the two ever diverge, the export shows it.
+    if (!options.dump_scene.empty())
+    {
+        std::string error;
+        if (!save_scene_file(options.dump_scene, renderer.scene_data(), error))
+        {
+            spdlog::error("Failed to write scene to '{}': {}", options.dump_scene, error);
+            return 7;
+        }
+        spdlog::info("Scene written to '{}'", options.dump_scene);
     }
 
     uint32_t rendered_frames = 0;

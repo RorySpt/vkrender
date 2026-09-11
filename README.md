@@ -26,9 +26,12 @@ automatically. Runs on Vulkan 1.3+ (dynamic rendering, no `VkRenderPass`/subpass
 - **GPU-driven scene**: object data in an SSBO, **compute frustum culling**, and
   `vkCmdDrawIndexedIndirectCount`. Vertices are 16-byte compressed (half positions,
   octahedral half normals, half UVs).
-- **Scene**: curated material gallery with a reflective hero sculpture, animated
-  orbital accents, translucent volumes, an architectural backdrop and a real
-  ground plane; 7 procedural textures and an orbit camera.
+- **Scene**: engine-independent scene description (`SceneData`: meshes, materials,
+  instances, lights, motion drivers) with a JSON file format. The curated gallery
+  ships as an editable `scenes/gallery.json`; `--dump-scene` exports whatever the run
+  built, and `--scene` loads one back. Renderer configuration (camera, sun, shadow
+  resolution, MSAA, exposure) is separate from scene content and settable from the
+  command line.
 - **Debug**: Dear ImGui overlay with FPS, per-pass GPU timings, pool hit rate;
   runtime shader hot-reload (edit `src/shaders/*.glsl` and save).
 
@@ -119,9 +122,44 @@ retain shader hot reload from `src/shaders`.
 
 See [docs/architecture.md](docs/architecture.md) for queue synchronization,
 Render Graph compilation, transient memory and verification details, and
-[docs/scene_architecture.md](docs/scene_architecture.md) for the move from
-code-defined scenes to a described, incrementally-updatable scene representation
-(stage 0 of five is implemented: the engine-independent IR and its builders).
+[docs/scene_architecture.md](docs/scene_architecture.md) for the scene
+representation work (stages 0 and 1 of five are implemented: the engine-independent
+IR, the runtime representation that consumes it, the JSON file format, and the
+separation of renderer configuration).
+
+## Scenes
+
+A scene is described, not compiled in. The description (`SceneData`) holds meshes,
+materials, instances, lights and motion drivers, and carries no storage policy: no
+buffer offsets, no chunks, and no camera or quality settings. Two sources produce it
+-- the builders behind `--stress`, and a JSON file:
+
+```bash
+# Export what the run built (the curated gallery by default) to an editable file.
+vkengine --smoke-test --frames 3 --dump-scene scenes/gallery.json
+
+# Render a scene file. The two sources are mutually exclusive.
+vkengine --scene scenes/gallery.json
+
+# Renderer configuration is separate from scene content.
+vkengine --scene scenes/gallery.json --shadow-map-size 512 --samples 8 --exposure 1.2
+```
+
+Diagnostics name the field they are about, as a JSON path, so a mistake in a
+hand-edited file points at the mistake rather than at the file:
+
+```
+scenes/mine.json: instances[3].mesh: mesh index 7 is out of range (3 meshes)
+scenes/mine.json: materials[0].base_color_texture.pattern: 'checkerboard' is not one of
+  checker, stripes, rings, noise, ground, normal_map, neutral
+```
+
+An unrecognized key is a warning rather than an error: a file that has grown a key the
+engine does not know is more likely to be ahead of the engine than mistyped.
+
+`scenes/gallery.json` is the exported curated scene. It is checked in both as a worked
+example of the format and as a regression baseline: loading it produces a render graph
+byte-identical to the built-in gallery.
 
 ## Controls
 
@@ -196,16 +234,18 @@ a rendering artifact or judge a tradeoff without rebuilding:
 | `VKENGINE_NO_SSAO` | Set to anything to make the SSAO pass emit an unoccluded buffer, isolating it from the rest of the chain. |
 | `VKENGINE_LOD_THRESHOLD` | Overrides the angular radius at which the reduced mesh is used. `99` forces the LOD everywhere; `0` disables it. |
 | `VKENGINE_SHARPEN_MOTION` | Constant in the motion attenuation of the unsharp mask (`1.0` default, `0` disables the attenuation). |
+| `VKENGINE_SHADOW_CASCADES` | How many cascade layers the shadow pass actually renders, out of the three the shading path assumes. Exists to split the shadow cost per cascade; the image is deliberately wrong, so the pass timing is the measurement (`3` → 17.25 ms, `1` → 5.19 ms, `0` → 0.00 ms at 50000 objects). |
 
 ## Layout
 
 ```
 cmake/        FetchContent + compiler warnings
-src/core/     Vulkan context, swapchain, renderer, frame loop
-src/scene/    engine-independent scene IR + the builders that produce it
+scenes/       scene files (JSON); gallery.json is the exported curated scene
+src/core/     Vulkan context, swapchain, renderer, config, frame loop
+src/scene/    scene content: engine-independent IR, builders, file format, runtime
 src/graph/    render graph (DAG, barriers, timestamps)
 src/rhi/      transient resource pool, texture
-src/backend/  pipelines, scene, model, IBL, shaderc compilation
+src/backend/  pipelines, camera, geometry+textures, model, IBL, shaderc compilation
 src/passes/   nine passes (cull/cluster/shadow/scene/ssao/taa/bloom/post/ui)
 src/shaders/  GLSL sources (hot-reloadable)
 third_party/  vendored + cached dependencies
@@ -216,7 +256,13 @@ third_party/  vendored + cached dependencies
 > through a `RenderState` struct routed via the graph.
 >
 > `src/scene/` is deliberately free of Vulkan and of the renderer's own types: it
-> describes what a scene *is*, not how it is stored. It is not wired into the frame
-> loop yet -- the runtime still consumes the handwritten `SceneObject` arrays, and
-> `tests/test_scene_builder.cpp` is what proves the two agree (every field of every
-> instance, maximum deviation 0).
+> describes what a scene *is*, not how it is stored. `SceneData` is the content,
+> `SceneManager` is the runtime layout the renderer consumes (instance order
+> preserved, because motion vectors and the transparent sort address instances by
+> index), and the device-side mapping from a texture reference to a descriptor slot
+> is injected by the renderer rather than known here.
+>
+> `tests/test_scene_builder.cpp` compares the ported builders against a transcription
+> of the handwritten scenes they replaced -- every field of every instance and light,
+> maximum deviation 0 -- because that transcription is what makes "the port changed
+> nothing" a measurement rather than a claim.

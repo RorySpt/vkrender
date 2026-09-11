@@ -1,0 +1,1189 @@
+{
+  "format_version": 1,
+  "instances": [
+    {
+      "is_static": true,
+      "material": 0,
+      "mesh": 1,
+      "parent": null,
+      "position": [0.0, 0.0, 0.0],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "is_static": true,
+      "material": 1,
+      "mesh": 0,
+      "parent": null,
+      "position": [0.0, 0.25, 0.0],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [7.199999809265137, 0.5, 5.800000190734863]
+    },
+    {
+      "is_static": true,
+      "material": 2,
+      "mesh": 0,
+      "parent": null,
+      "position": [0.0, 0.6200000047683716, 0.0],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [5.099999904632568, 0.23999999463558197, 4.0]
+    },
+    {
+      "is_static": true,
+      "material": 3,
+      "mesh": 0,
+      "parent": null,
+      "position": [0.0, 1.25, 0.0],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [1.5499999523162842, 1.0199999809265137, 1.5499999523162842]
+    },
+    {
+      "is_static": false,
+      "material": 4,
+      "mesh": 2,
+      "parent": null,
+      "position": [0.0, 3.450000047683716, 0.0],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [1.75, 1.75, 1.75]
+    },
+    {
+      "is_static": false,
+      "material": 5,
+      "mesh": 2,
+      "parent": null,
+      "position": [3.1500000953674316, 3.450000047683716, 0.0],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.2199999988079071, 0.2199999988079071, 0.2199999988079071]
+    },
+    {
+      "is_static": false,
+      "material": 6,
+      "mesh": 2,
+      "parent": null,
+      "position": [2.548403739929199, 3.8494439125061035, 1.851523518562317],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.2199999988079071, 0.2199999988079071, 0.2199999988079071]
+    },
+    {
+      "is_static": false,
+      "material": 7,
+      "mesh": 2,
+      "parent": null,
+      "position": [0.9734035134315491, 3.6968698501586914, 2.995828151702881],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.2199999988079071, 0.2199999988079071, 0.2199999988079071]
+    },
+    {
+      "is_static": false,
+      "material": 8,
+      "mesh": 2,
+      "parent": null,
+      "position": [-0.9734036922454834, 3.2031302452087402, 2.9958279132843018],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.2199999988079071, 0.2199999988079071, 0.2199999988079071]
+    },
+    {
+      "is_static": false,
+      "material": 9,
+      "mesh": 2,
+      "parent": null,
+      "position": [-2.548403739929199, 3.0505564212799072, 1.8515233993530273],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.2199999988079071, 0.2199999988079071, 0.2199999988079071]
+    },
+    {
+      "is_static": false,
+      "material": 10,
+      "mesh": 2,
+      "parent": null,
+      "position": [-3.1500000953674316, 3.450000047683716, -2.753817511802481e-07],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.2199999988079071, 0.2199999988079071, 0.2199999988079071]
+    },
+    {
+      "is_static": false,
+      "material": 11,
+      "mesh": 2,
+      "parent": null,
+      "position": [-2.54840350151062, 3.8494439125061035, -1.851523995399475],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.2199999988079071, 0.2199999988079071, 0.2199999988079071]
+    },
+    {
+      "is_static": false,
+      "material": 12,
+      "mesh": 2,
+      "parent": null,
+      "position": [-0.9734024405479431, 3.6968696117401123, -2.99582839012146],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.2199999988079071, 0.2199999988079071, 0.2199999988079071]
+    },
+    {
+      "is_static": false,
+      "material": 13,
+      "mesh": 2,
+      "parent": null,
+      "position": [0.9734039902687073, 3.2031302452087402, -2.9958279132843018],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.2199999988079071, 0.2199999988079071, 0.2199999988079071]
+    },
+    {
+      "is_static": false,
+      "material": 14,
+      "mesh": 2,
+      "parent": null,
+      "position": [2.54840350151062, 3.050556182861328, -1.851523756980896],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.2199999988079071, 0.2199999988079071, 0.2199999988079071]
+    },
+    {
+      "is_static": true,
+      "material": 15,
+      "mesh": 0,
+      "parent": null,
+      "position": [-6.875, 0.2800000011920929, 5.150000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [1.5499999523162842, 0.550000011920929, 1.5499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 16,
+      "mesh": 2,
+      "parent": null,
+      "position": [-6.875, 1.399999976158142, 5.150000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.8199999928474426, 0.8199999928474426, 0.8199999928474426]
+    },
+    {
+      "is_static": true,
+      "material": 17,
+      "mesh": 0,
+      "parent": null,
+      "position": [-4.125, 0.2800000011920929, 5.150000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [1.5499999523162842, 0.550000011920929, 1.5499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 18,
+      "mesh": 2,
+      "parent": null,
+      "position": [-4.125, 1.399999976158142, 5.150000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.8199999928474426, 0.8199999928474426, 0.8199999928474426]
+    },
+    {
+      "is_static": true,
+      "material": 19,
+      "mesh": 0,
+      "parent": null,
+      "position": [-1.375, 0.2800000011920929, 5.150000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [1.5499999523162842, 0.550000011920929, 1.5499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 20,
+      "mesh": 2,
+      "parent": null,
+      "position": [-1.375, 1.399999976158142, 5.150000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.8199999928474426, 0.8199999928474426, 0.8199999928474426]
+    },
+    {
+      "is_static": true,
+      "material": 21,
+      "mesh": 0,
+      "parent": null,
+      "position": [1.375, 0.2800000011920929, 5.150000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [1.5499999523162842, 0.550000011920929, 1.5499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 22,
+      "mesh": 2,
+      "parent": null,
+      "position": [1.375, 1.399999976158142, 5.150000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.8199999928474426, 0.8199999928474426, 0.8199999928474426]
+    },
+    {
+      "is_static": true,
+      "material": 23,
+      "mesh": 0,
+      "parent": null,
+      "position": [4.125, 0.2800000011920929, 5.150000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [1.5499999523162842, 0.550000011920929, 1.5499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 24,
+      "mesh": 2,
+      "parent": null,
+      "position": [4.125, 1.399999976158142, 5.150000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.8199999928474426, 0.8199999928474426, 0.8199999928474426]
+    },
+    {
+      "is_static": true,
+      "material": 25,
+      "mesh": 0,
+      "parent": null,
+      "position": [6.875, 0.2800000011920929, 5.150000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [1.5499999523162842, 0.550000011920929, 1.5499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 26,
+      "mesh": 2,
+      "parent": null,
+      "position": [6.875, 1.399999976158142, 5.150000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.8199999928474426, 0.8199999928474426, 0.8199999928474426]
+    },
+    {
+      "is_static": true,
+      "material": 27,
+      "mesh": 0,
+      "parent": null,
+      "position": [-8.25, 1.600000023841858, -7.400000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.3400000035762787, 3.200000047683716, 1.0499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 28,
+      "mesh": 0,
+      "parent": null,
+      "position": [-5.5, 2.25, -7.400000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.3400000035762787, 4.5, 1.0499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 29,
+      "mesh": 0,
+      "parent": null,
+      "position": [-2.75, 2.8499999046325684, -7.400000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.3400000035762787, 5.699999809265137, 1.0499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 30,
+      "mesh": 0,
+      "parent": null,
+      "position": [0.0, 3.200000047683716, -7.400000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.3400000035762787, 6.400000095367432, 1.0499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 31,
+      "mesh": 0,
+      "parent": null,
+      "position": [2.75, 2.8499999046325684, -7.400000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.3400000035762787, 5.699999809265137, 1.0499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 32,
+      "mesh": 0,
+      "parent": null,
+      "position": [5.5, 2.25, -7.400000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.3400000035762787, 4.5, 1.0499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 33,
+      "mesh": 0,
+      "parent": null,
+      "position": [8.25, 1.600000023841858, -7.400000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.3400000035762787, 3.200000047683716, 1.0499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 34,
+      "mesh": 0,
+      "parent": null,
+      "position": [0.0, 6.550000190734863, -7.400000095367432],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [9.100000381469727, 0.25999999046325684, 1.0499999523162842]
+    },
+    {
+      "is_static": true,
+      "material": 35,
+      "mesh": 0,
+      "parent": null,
+      "position": [-9.199999809265137, 2.3499999046325684, -1.7999999523162842],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.8500000238418579, 4.699999809265137, 6.199999809265137]
+    },
+    {
+      "is_static": true,
+      "material": 36,
+      "mesh": 0,
+      "parent": null,
+      "position": [9.199999809265137, 2.3499999046325684, -1.7999999523162842],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.8500000238418579, 4.699999809265137, 6.199999809265137]
+    },
+    {
+      "is_static": true,
+      "material": 37,
+      "mesh": 2,
+      "parent": null,
+      "position": [-5.199999809265137, 3.5999999046325684, 0.6000000238418579],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.7200000286102295, 0.7200000286102295, 0.7200000286102295]
+    },
+    {
+      "is_static": true,
+      "material": 38,
+      "mesh": 2,
+      "parent": null,
+      "position": [5.0, 4.199999809265137, -0.800000011920929],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.8400000333786011, 0.8400000333786011, 0.8400000333786011]
+    },
+    {
+      "is_static": true,
+      "material": 39,
+      "mesh": 2,
+      "parent": null,
+      "position": [-3.799999952316284, 4.900000095367432, -4.5],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.9600000381469727, 0.9600000381469727, 0.9600000381469727]
+    },
+    {
+      "is_static": true,
+      "material": 40,
+      "mesh": 2,
+      "parent": null,
+      "position": [-4.800000190734863, 5.400000095367432, 4.0],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.1599999964237213, 0.1599999964237213, 0.1599999964237213]
+    },
+    {
+      "is_static": true,
+      "material": 41,
+      "mesh": 2,
+      "parent": null,
+      "position": [5.599999904632568, 3.5, 2.4000000953674316],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.1599999964237213, 0.1599999964237213, 0.1599999964237213]
+    },
+    {
+      "is_static": true,
+      "material": 42,
+      "mesh": 2,
+      "parent": null,
+      "position": [0.0, 5.300000190734863, -5.800000190734863],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.1599999964237213, 0.1599999964237213, 0.1599999964237213]
+    },
+    {
+      "is_static": true,
+      "material": 43,
+      "mesh": 2,
+      "parent": null,
+      "position": [0.0, 1.0, 7.5],
+      "rotation": [1.0, 0.0, 0.0, 0.0],
+      "scale": [0.1599999964237213, 0.1599999964237213, 0.1599999964237213]
+    }
+  ],
+  "lights": [
+    {
+      "color": [1.0, 0.5799999833106995, 0.23999999463558197, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 2.5,
+      "position": [-4.800000190734863, 5.400000095367432, 4.0],
+      "radius": 9.0,
+      "type": "point"
+    },
+    {
+      "color": [0.2800000011920929, 0.5199999809265137, 1.0, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 2.0999999046325684,
+      "position": [5.599999904632568, 3.5, 2.4000000953674316],
+      "radius": 8.0,
+      "type": "point"
+    },
+    {
+      "color": [0.20000000298023224, 0.8799999952316284, 0.7200000286102295, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 2.0,
+      "position": [0.0, 5.300000190734863, -5.800000190734863],
+      "radius": 8.0,
+      "type": "point"
+    },
+    {
+      "color": [1.0, 0.7799999713897705, 0.47999998927116394, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.8999999761581421,
+      "position": [0.0, 1.0, 7.5],
+      "radius": 6.0,
+      "type": "point"
+    },
+    {
+      "color": [0.2199999988079071, 0.5799999833106995, 1.0, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.5,
+      "position": [-7.0, 0.800000011920929, -6.599999904632568],
+      "radius": 3.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [1.0, 0.3799999952316284, 0.1599999964237213, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.5,
+      "position": [-3.5, 0.800000011920929, -6.599999904632568],
+      "radius": 3.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.2199999988079071, 0.5799999833106995, 1.0, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.5,
+      "position": [0.0, 0.800000011920929, -6.599999904632568],
+      "radius": 3.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [1.0, 0.3799999952316284, 0.1599999964237213, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.5,
+      "position": [3.5, 0.800000011920929, -6.599999904632568],
+      "radius": 3.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.2199999988079071, 0.5799999833106995, 1.0, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.5,
+      "position": [7.0, 0.800000011920929, -6.599999904632568],
+      "radius": 3.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.9200000166893005, 0.41999998688697815, 0.18000000715255737, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.10000000149011612,
+      "position": [11.913703918457031, 0.3400000035762787, 1.4365464448928833],
+      "radius": 2.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.18000000715255737, 0.46000000834465027, 0.9200000166893005, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.10000000149011612,
+      "position": [9.599296569824219, 0.3400000035762787, 7.2009382247924805],
+      "radius": 2.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.9200000166893005, 0.41999998688697815, 0.18000000715255737, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.10000000149011612,
+      "position": [4.712765693664551, 0.3400000035762787, 11.035842895507813],
+      "radius": 2.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.18000000715255737, 0.46000000834465027, 0.9200000166893005, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.10000000149011612,
+      "position": [-1.436547040939331, 0.3400000035762787, 11.913703918457031],
+      "radius": 2.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.9200000166893005, 0.41999998688697815, 0.18000000715255737, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.10000000149011612,
+      "position": [-7.200937271118164, 0.3400000035762787, 9.599296569824219],
+      "radius": 2.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.18000000715255737, 0.46000000834465027, 0.9200000166893005, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.10000000149011612,
+      "position": [-11.035843849182129, 0.3400000035762787, 4.712765216827393],
+      "radius": 2.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.9200000166893005, 0.41999998688697815, 0.18000000715255737, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.10000000149011612,
+      "position": [-11.913703918457031, 0.3400000035762787, -1.4365462064743042],
+      "radius": 2.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.18000000715255737, 0.46000000834465027, 0.9200000166893005, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.10000000149011612,
+      "position": [-9.599296569824219, 0.3400000035762787, -7.200938701629639],
+      "radius": 2.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.9200000166893005, 0.41999998688697815, 0.18000000715255737, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.10000000149011612,
+      "position": [-4.712766170501709, 0.3400000035762787, -11.035842895507813],
+      "radius": 2.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.18000000715255737, 0.46000000834465027, 0.9200000166893005, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.10000000149011612,
+      "position": [1.4365452527999878, 0.3400000035762787, -11.913703918457031],
+      "radius": 2.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.9200000166893005, 0.41999998688697815, 0.18000000715255737, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.10000000149011612,
+      "position": [7.200940132141113, 0.3400000035762787, -9.599294662475586],
+      "radius": 2.799999952316284,
+      "type": "point"
+    },
+    {
+      "color": [0.18000000715255737, 0.46000000834465027, 0.9200000166893005, 1.0],
+      "direction": [0.0, -1.0, 0.0],
+      "intensity": 0.10000000149011612,
+      "position": [11.035843849182129, 0.3400000035762787, -4.712764263153076],
+      "radius": 2.799999952316284,
+      "type": "point"
+    }
+  ],
+  "materials": [
+    {
+      "base_color": [0.7799999713897705, 0.75, 0.699999988079071, 1.0],
+      "base_color_texture": {
+        "pattern": "ground",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.0,
+      "normal_strength": 1.0,
+      "roughness": 0.9200000166893005
+    },
+    {
+      "base_color": [0.30000001192092896, 0.3199999928474426, 0.3499999940395355, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.44999998807907104,
+      "normal_strength": 1.0,
+      "roughness": 0.3799999952316284
+    },
+    {
+      "base_color": [0.5, 0.46000000834465027, 0.4000000059604645, 1.0],
+      "base_color_texture": {
+        "pattern": "rings",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.11999999731779099,
+      "normal_strength": 1.0,
+      "roughness": 0.47999998927116394
+    },
+    {
+      "base_color": [0.2199999988079071, 0.23999999463558197, 0.27000001072883606, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.8199999928474426,
+      "normal_strength": 1.0,
+      "roughness": 0.20000000298023224
+    },
+    {
+      "base_color": [1.0, 0.7599999904632568, 0.3199999928474426, 1.0],
+      "base_color_texture": {
+        "slot": 0,
+        "source": "model"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.7200000286102295,
+      "normal_strength": 0.0,
+      "roughness": 0.2199999988079071
+    },
+    {
+      "base_color": [0.9200000166893005, 0.6100000143051147, 0.23999999463558197, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.8799999952316284,
+      "normal_strength": 0.0,
+      "roughness": 0.1599999964237213
+    },
+    {
+      "base_color": [0.9200000166893005, 0.6100000143051147, 0.23999999463558197, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.8799999952316284,
+      "normal_strength": 0.0,
+      "roughness": 0.1599999964237213
+    },
+    {
+      "base_color": [0.9200000166893005, 0.6100000143051147, 0.23999999463558197, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.8799999952316284,
+      "normal_strength": 0.0,
+      "roughness": 0.1599999964237213
+    },
+    {
+      "base_color": [0.9200000166893005, 0.6100000143051147, 0.23999999463558197, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.8799999952316284,
+      "normal_strength": 0.0,
+      "roughness": 0.1599999964237213
+    },
+    {
+      "base_color": [0.9200000166893005, 0.6100000143051147, 0.23999999463558197, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.8799999952316284,
+      "normal_strength": 0.0,
+      "roughness": 0.1599999964237213
+    },
+    {
+      "base_color": [0.9200000166893005, 0.6100000143051147, 0.23999999463558197, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.8799999952316284,
+      "normal_strength": 0.0,
+      "roughness": 0.1599999964237213
+    },
+    {
+      "base_color": [0.9200000166893005, 0.6100000143051147, 0.23999999463558197, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.8799999952316284,
+      "normal_strength": 0.0,
+      "roughness": 0.1599999964237213
+    },
+    {
+      "base_color": [0.9200000166893005, 0.6100000143051147, 0.23999999463558197, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.8799999952316284,
+      "normal_strength": 0.0,
+      "roughness": 0.1599999964237213
+    },
+    {
+      "base_color": [0.9200000166893005, 0.6100000143051147, 0.23999999463558197, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.8799999952316284,
+      "normal_strength": 0.0,
+      "roughness": 0.1599999964237213
+    },
+    {
+      "base_color": [0.9200000166893005, 0.6100000143051147, 0.23999999463558197, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.8799999952316284,
+      "normal_strength": 0.0,
+      "roughness": 0.1599999964237213
+    },
+    {
+      "base_color": [0.23999999463558197, 0.25, 0.27000001072883606, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.15000000596046448,
+      "normal_strength": 1.0,
+      "roughness": 0.5199999809265137
+    },
+    {
+      "base_color": [0.75, 0.27000001072883606, 0.18000000715255737, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.019999999552965164,
+      "normal_strength": 0.0,
+      "roughness": 0.10000000149011612
+    },
+    {
+      "base_color": [0.23999999463558197, 0.25, 0.27000001072883606, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.15000000596046448,
+      "normal_strength": 1.0,
+      "roughness": 0.5199999809265137
+    },
+    {
+      "base_color": [0.8399999737739563, 0.5799999833106995, 0.23999999463558197, 1.0],
+      "base_color_texture": {
+        "pattern": "stripes",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.019999999552965164,
+      "normal_strength": 0.0,
+      "roughness": 0.25999999046325684
+    },
+    {
+      "base_color": [0.23999999463558197, 0.25, 0.27000001072883606, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.15000000596046448,
+      "normal_strength": 1.0,
+      "roughness": 0.5199999809265137
+    },
+    {
+      "base_color": [0.699999988079071, 0.7200000286102295, 0.6399999856948853, 1.0],
+      "base_color_texture": {
+        "slot": 0,
+        "source": "model"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.019999999552965164,
+      "normal_strength": 0.0,
+      "roughness": 0.41999998688697815
+    },
+    {
+      "base_color": [0.23999999463558197, 0.25, 0.27000001072883606, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.15000000596046448,
+      "normal_strength": 1.0,
+      "roughness": 0.5199999809265137
+    },
+    {
+      "base_color": [0.7200000286102295, 0.7599999904632568, 0.8199999928474426, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.949999988079071,
+      "normal_strength": 0.0,
+      "roughness": 0.10000000149011612
+    },
+    {
+      "base_color": [0.23999999463558197, 0.25, 0.27000001072883606, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.15000000596046448,
+      "normal_strength": 1.0,
+      "roughness": 0.5199999809265137
+    },
+    {
+      "base_color": [0.3199999928474426, 0.5600000023841858, 0.6800000071525574, 1.0],
+      "base_color_texture": {
+        "pattern": "stripes",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.949999988079071,
+      "normal_strength": 0.0,
+      "roughness": 0.25999999046325684
+    },
+    {
+      "base_color": [0.23999999463558197, 0.25, 0.27000001072883606, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.15000000596046448,
+      "normal_strength": 1.0,
+      "roughness": 0.5199999809265137
+    },
+    {
+      "base_color": [0.18000000715255737, 0.3199999928474426, 0.47999998927116394, 1.0],
+      "base_color_texture": {
+        "pattern": "rings",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.949999988079071,
+      "normal_strength": 0.0,
+      "roughness": 0.41999998688697815
+    },
+    {
+      "base_color": [0.3100000023841858, 0.3400000035762787, 0.3799999952316284, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.2199999988079071,
+      "normal_strength": 1.0,
+      "roughness": 0.5600000023841858
+    },
+    {
+      "base_color": [0.328000009059906, 0.35199999809265137, 0.38999998569488525, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.2199999988079071,
+      "normal_strength": 1.0,
+      "roughness": 0.5600000023841858
+    },
+    {
+      "base_color": [0.3460000157356262, 0.36399999260902405, 0.4000000059604645, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.2199999988079071,
+      "normal_strength": 1.0,
+      "roughness": 0.5600000023841858
+    },
+    {
+      "base_color": [0.36399999260902405, 0.37599998712539673, 0.4099999964237213, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.2199999988079071,
+      "normal_strength": 1.0,
+      "roughness": 0.5600000023841858
+    },
+    {
+      "base_color": [0.38199999928474426, 0.3880000114440918, 0.41999998688697815, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.2199999988079071,
+      "normal_strength": 1.0,
+      "roughness": 0.5600000023841858
+    },
+    {
+      "base_color": [0.4000000059604645, 0.4000000059604645, 0.4300000071525574, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.2199999988079071,
+      "normal_strength": 1.0,
+      "roughness": 0.5600000023841858
+    },
+    {
+      "base_color": [0.4179999828338623, 0.41200000047683716, 0.4399999976158142, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.2199999988079071,
+      "normal_strength": 1.0,
+      "roughness": 0.5600000023841858
+    },
+    {
+      "base_color": [0.2800000011920929, 0.30000001192092896, 0.3400000035762787, 1.0],
+      "base_color_texture": {
+        "pattern": "noise",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.3499999940395355,
+      "normal_strength": 1.0,
+      "roughness": 0.4000000059604645
+    },
+    {
+      "base_color": [0.36000001430511475, 0.33000001311302185, 0.30000001192092896, 1.0],
+      "base_color_texture": {
+        "pattern": "rings",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.07999999821186066,
+      "normal_strength": 1.0,
+      "roughness": 0.6800000071525574
+    },
+    {
+      "base_color": [0.27000001072883606, 0.3199999928474426, 0.3799999952316284, 1.0],
+      "base_color_texture": {
+        "pattern": "stripes",
+        "source": "procedural"
+      },
+      "emissive": 0.0,
+      "has_alpha": false,
+      "metallic": 0.3499999940395355,
+      "normal_strength": 1.0,
+      "roughness": 0.41999998688697815
+    },
+    {
+      "base_color": [0.2199999988079071, 0.699999988079071, 0.9200000166893005, 0.2199999988079071],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 1.0,
+      "has_alpha": true,
+      "metallic": 0.0,
+      "normal_strength": 0.0,
+      "roughness": 0.23999999463558197
+    },
+    {
+      "base_color": [1.0, 0.41999998688697815, 0.20000000298023224, 0.2199999988079071],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 1.0,
+      "has_alpha": true,
+      "metallic": 0.0,
+      "normal_strength": 0.0,
+      "roughness": 0.23999999463558197
+    },
+    {
+      "base_color": [0.3799999952316284, 0.9200000166893005, 0.6800000071525574, 0.2199999988079071],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 1.0,
+      "has_alpha": true,
+      "metallic": 0.0,
+      "normal_strength": 0.0,
+      "roughness": 0.23999999463558197
+    },
+    {
+      "base_color": [1.0, 0.5799999833106995, 0.23999999463558197, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 6.25,
+      "has_alpha": false,
+      "metallic": 0.0,
+      "normal_strength": 0.0,
+      "roughness": 0.3499999940395355
+    },
+    {
+      "base_color": [0.2800000011920929, 0.5199999809265137, 1.0, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 5.25,
+      "has_alpha": false,
+      "metallic": 0.0,
+      "normal_strength": 0.0,
+      "roughness": 0.3499999940395355
+    },
+    {
+      "base_color": [0.20000000298023224, 0.8799999952316284, 0.7200000286102295, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 5.0,
+      "has_alpha": false,
+      "metallic": 0.0,
+      "normal_strength": 0.0,
+      "roughness": 0.3499999940395355
+    },
+    {
+      "base_color": [1.0, 0.7799999713897705, 0.47999998927116394, 1.0],
+      "base_color_texture": {
+        "pattern": "checker",
+        "source": "procedural"
+      },
+      "emissive": 2.25,
+      "has_alpha": false,
+      "metallic": 0.0,
+      "normal_strength": 0.0,
+      "roughness": 0.3499999940395355
+    }
+  ],
+  "meshes": [
+    {
+      "bounds_center": [0.0, 0.0, 0.0],
+      "bounds_radius": 0.8659999966621399,
+      "model_mesh": 0,
+      "source": "cube"
+    },
+    {
+      "bounds_center": [0.0, 0.0, 0.0],
+      "bounds_radius": 22.0,
+      "model_mesh": 0,
+      "source": "ground_plane"
+    },
+    {
+      "bounds_center": [0.0, 0.0, 0.0],
+      "bounds_radius": 1.0,
+      "model_mesh": 0,
+      "source": "model"
+    }
+  ],
+  "motions": [
+    {
+      "axis": [0.0, 1.0, 0.0],
+      "instance": 4,
+      "origin": [0.0, 0.0, 0.0],
+      "radians_per_second": 0.2199999988079071
+    },
+    {
+      "axis": [0.0, 1.0, 0.0],
+      "instance": 5,
+      "origin": [0.0, 0.0, 0.0],
+      "radians_per_second": 0.1599999964237213
+    },
+    {
+      "axis": [0.0, 1.0, 0.0],
+      "instance": 6,
+      "origin": [0.0, 0.0, 0.0],
+      "radians_per_second": 0.1599999964237213
+    },
+    {
+      "axis": [0.0, 1.0, 0.0],
+      "instance": 7,
+      "origin": [0.0, 0.0, 0.0],
+      "radians_per_second": 0.1599999964237213
+    },
+    {
+      "axis": [0.0, 1.0, 0.0],
+      "instance": 8,
+      "origin": [0.0, 0.0, 0.0],
+      "radians_per_second": 0.1599999964237213
+    },
+    {
+      "axis": [0.0, 1.0, 0.0],
+      "instance": 9,
+      "origin": [0.0, 0.0, 0.0],
+      "radians_per_second": 0.1599999964237213
+    },
+    {
+      "axis": [0.0, 1.0, 0.0],
+      "instance": 10,
+      "origin": [0.0, 0.0, 0.0],
+      "radians_per_second": 0.1599999964237213
+    },
+    {
+      "axis": [0.0, 1.0, 0.0],
+      "instance": 11,
+      "origin": [0.0, 0.0, 0.0],
+      "radians_per_second": 0.1599999964237213
+    },
+    {
+      "axis": [0.0, 1.0, 0.0],
+      "instance": 12,
+      "origin": [0.0, 0.0, 0.0],
+      "radians_per_second": 0.1599999964237213
+    },
+    {
+      "axis": [0.0, 1.0, 0.0],
+      "instance": 13,
+      "origin": [0.0, 0.0, 0.0],
+      "radians_per_second": 0.1599999964237213
+    },
+    {
+      "axis": [0.0, 1.0, 0.0],
+      "instance": 14,
+      "origin": [0.0, 0.0, 0.0],
+      "radians_per_second": 0.1599999964237213
+    }
+  ]
+}

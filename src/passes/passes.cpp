@@ -281,7 +281,9 @@ void ShadowPass::declare(ResourceBuilder& b, RenderState& state)
                                           VK_IMAGE_LAYOUT_UNDEFINED, ResourceUsage::DepthWrite);
     pass_output(state, OutputSlot::ShadowMap) = shadow_handle_;
     // Each cascade draws from its own cull result (see CullPass), so the graph
-    // inserts a compute -> draw-indirect barrier per cascade here.
+    // inserts a compute -> draw-indirect barrier per cascade here. The tables are
+    // sized for the maximum cascade count, so all of them are declared: a run that
+    // renders fewer cascades simply never reads the extra pairs.
     for (uint32_t cascade = 0; cascade < kVkShadowCascades; ++cascade)
     {
         b.read_buffer(frame.cascade_indirect_buffer[cascade], BufferUsage::IndirectRead);
@@ -299,20 +301,18 @@ void ShadowPass::record(RecordContext& ctx, RenderState& state)
     VkDescriptorSet shadow_set = frame.object_set;
     VkDeviceSize zero = 0;
 
-    // Render one depth layer per cascade, each with its own light view-projection
-    // and its own culled draw list.
+    // Render one depth layer per cascade, each with its own light view-projection and
+    // its own culled draw list.
     //
-    // VKENGINE_SHADOW_CASCADES limits how many layers are drawn. It is a diagnostic
-    // for splitting the shadow cost: comparing 3 cascades against 1, and against a
-    // run where the cull views are empty, separates "the cascades rasterize a lot of
-    // geometry" from "the 2048x2048 depth targets cost a lot to clear and write".
-    // The skipped layers keep whatever the previous frame wrote, so the image is
-    // wrong - that is fine, the pass timing is what is being read.
-    uint32_t cascade_count = kVkShadowCascades;
-    if (const char* override_value = std::getenv("VKENGINE_SHADOW_CASCADES"))
-    {
-        cascade_count = std::min(kVkShadowCascades, static_cast<uint32_t>(std::max(0, std::atoi(override_value))));
-    }
+    // Two counts are in play here. `shadow_cascade_count` is what the shading path
+    // assumes -- the scene shader samples a fixed cascade chain -- so the map has to be
+    // treated as fully written for the image to be interpretable at all.
+    // `rendered_shadow_cascades` is how many layers this run actually writes; the
+    // diagnostic override lowers only that one, so skipped layers keep the previous
+    // frame's depth. The image is then knowingly wrong and the timings are valid, which
+    // is exactly what that measurement needs.
+    const uint32_t cascade_count =
+        std::min(std::min(state.rendered_shadow_cascades, state.shadow_cascade_count), kVkShadowCascades);
     for (uint32_t c = 0; c < cascade_count; ++c)
     {
         VkRenderingAttachmentInfo depth_att = rendering_attachment(

@@ -1,7 +1,8 @@
 # 场景架构改造计划
 
-> 状态：**阶段 0 已完成**（中间表示 + 构建器 + 等价性对账，见 §4.0 的完成记录）。
-> 阶段 1–4 待执行。本文档描述要做的事、判据与顺序。
+> 状态：**阶段 0 与阶段 1 已完成**（IR + 构建器 + 等价性对账；统一消费方 + 场景文件 +
+> 渲染器配置分离）。阶段 2–4 待执行。本文档描述要做的事、判据与顺序，并在每阶段的
+> "完成记录"里写下实施时相对草案的偏离与实测结果。
 > 相关文档：[architecture.md](architecture.md)（当前实现的架构与已知限制）。
 
 ## 1. 为什么改
@@ -176,6 +177,37 @@ struct SceneData
   截图一致。
 - 同一 N 下 `--scene` 与 `--stress N` 的 draw count 一致。
 - 故意写错引用 / 逗号 / 类型，报错必须指出**字段与行号**。
+
+#### 完成记录（实施时相对上述草案的偏离）
+
+实现落在 `src/scene/scene_manager.{hpp,cpp}`（运行时表示）、`src/scene/scene_file.{hpp,cpp}`
+（JSON 读写）、`src/core/renderer_config.hpp`（渲染器配置）、`src/backend/camera.{hpp,cpp}`
+（相机独立成文件），验收测试是 `tests/test_scene_file.cpp`（ctest 名 `scene_file`）。
+
+| 草案 | 实现 | 理由 |
+|---|---|---|
+| "报错必须指出字段与**行号**" | 指出**字段路径**（`instances[3].mesh`） | nlohmann/json 的 `parse_error` 带行列号，但语义错误（越界引用、未知枚举名）发生在解析之后，此时行号已经不可得。字段路径在两种情况下都可用，而且比行号更直接：读者要找的是那个字段，不是那一行。语法错误仍然报出行列号。 |
+| `--stress N` 与 `--scene` 各自独立 | 二者**互斥**，同时给出即报错退出 | 两者描述的是同一件事（一份 `SceneData`）。同时接受会让"这次到底渲染了什么"取决于命令行顺序。 |
+| 阴影级联数作为可配置项 | `shadow_cascades` **只接受 3**，减少级联数需要改 shader | 场景着色器固定采样三级级联并按分割深度混合；渲染更少层会让它采样从未写入的深度。实测：级联数 < 3 时 validation 报 20 个错误。着色器侧跳过未用级联是后续工作，不是配置项。 |
+| "渲染质量参数（阴影分辨率、MSAA、曝光初值）" | 同样实现，且**分级联数的诊断保留** | `--shadow-map-size` / `--samples` / `--exposure` 是真配置（实测 256–8192、MSAA 1/2/4/8 全部通过 validation）。级联数的成本测量仍由 `VKENGINE_SHADOW_CASCADES` 承担——它现在只降低**实际渲染**的层数，着色路径仍认为三层有效，因此诊断运行也能通过 validation（此前会报错）。 |
+
+**已知的守恒项**：`Scene::build_demo_scene` / `build_stress_scene` 被删除，实例与光源改由
+`SceneManager` 持有，`Camera` 从 `Scene` 移到 `backend/camera.{hpp,cpp}`，`Scene` 只剩几何与
+纹理供给。`tests/test_scene_builder.cpp` 里那份手写场景 fixture **保留**——它现在同时验证
+"构建器忠实于原始手写场景"与"文件往返后仍与原始手写场景等价"，是后者的独立参照。
+
+**验证结果**：
+
+- `tests/test_scene_file.cpp`：demo 场景与压测场景（N = 1 / 999）**逐字段往返精确**；
+  导出再导出**逐字节相同**（格式是不动点）；错误诊断覆盖语法错误、越界引用、类型错误、
+  未知枚举名、未归一化四元数、缺失文件；未知键只警告不报错。
+- `--dump-scene` 导出的 `scenes/gallery.json` 再用 `--scene` 载入，render-graph dot 与
+  内置 demo 场景**逐字节一致**（SHA-256 `5829F50C…`，与阶段 0 基线相同）。
+- 同一场景两种来源的对象数、光源数、帧统计一致（105 objects @ `--stress 100`）。
+- 配置覆盖实测：`--shadow-map-size 512/2048`、`--samples 1/2/4/8`、`--exposure`、
+  `VKENGINE_SHADOW_CASCADES 0/1/3` 全部通过 validation 且 0 error。
+- `SceneManager` 的 motion 驱动有独立用例：绕轴角速度与原点位置都按内容描述推进
+  （原点不在世界原点时，到枢轴的距离保持刚性）。
 
 ### 阶段 2：静态 / 动态分离
 

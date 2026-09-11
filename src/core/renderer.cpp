@@ -54,16 +54,57 @@ bool Renderer::write_render_graph(const std::filesystem::path& path) const
 bool Renderer::init(App& app)
 {
     app_ = &app;
+
+    // Output formats. These are the ones every pass and the graph were built
+    // against; they are not configurable because the pass pipelines hardcode them.
     state_.color_format = VK_FORMAT_R16G16B16A16_SFLOAT;
     state_.depth_format = VK_FORMAT_D32_SFLOAT;
     state_.velocity_format = VK_FORMAT_R16G16_SFLOAT;
-    state_.samples = VK_SAMPLE_COUNT_4_BIT;
-    state_.bloom_intensity = 0.26f;
-    state_.contrast = 1.04f;
-    state_.saturation = 1.05f;
-    state_.sharpen = 0.08f;
-    // exposure is set once in create_descriptors(); keeping a second default here
-    // only obscured which value actually shipped.
+    state_.ao_format = VK_FORMAT_R8_UNORM;
+
+    // Presentation state comes from the configuration, so "run this scene at a
+    // different exposure / shadow resolution" is a config change, not a recompile.
+    state_.samples = static_cast<VkSampleCountFlagBits>(config_.samples);
+    state_.bloom_intensity = config_.bloom_intensity;
+    state_.contrast = config_.contrast;
+    state_.saturation = config_.saturation;
+    state_.sharpen = config_.sharpen;
+
+    Camera::Params camera_params{};
+    camera_params.yaw = config_.camera_yaw;
+    camera_params.pitch = config_.camera_pitch;
+    camera_params.distance = config_.camera_distance;
+    camera_params.target = config_.camera_target;
+    camera_params.fov_degrees = config_.camera_fov_degrees;
+    camera_params.near_plane = config_.camera_near;
+    camera_params.far_plane = config_.camera_far;
+    camera_.configure(camera_params);
+
+    // How many cascades the shading path assumes. Fixed: the scene shader samples a
+    // three-cascade chain and blends by the split depths, so the map has to be treated
+    // as fully written. RendererConfig::validate() rejects any other value.
+    active_shadow_cascades_ = kMaxShadowCascades;
+    // How many are actually rendered. Equal to the above unless the diagnostic override
+    // asks for fewer, in which case the skipped layers keep stale depth: the frame is
+    // knowingly wrong and the per-cascade cost is what the run is measuring. This is
+    // the override that produced the "shadow cost is linear in cascade count" numbers
+    // in README.
+    rendered_shadow_cascades_ = active_shadow_cascades_;
+    const std::string cascade_override = read_env("VKENGINE_SHADOW_CASCADES");
+    if (!cascade_override.empty())
+    {
+        const int requested = std::atoi(cascade_override.c_str());
+        rendered_shadow_cascades_ =
+            static_cast<uint32_t>(std::clamp(requested, 0, static_cast<int>(kMaxShadowCascades)));
+        spdlog::info("Shadow cascades rendered overridden to {} by VKENGINE_SHADOW_CASCADES (the image is wrong by "
+                     "design; the pass timing is the measurement)",
+                     rendered_shadow_cascades_);
+    }
+
+    state_.cull_view_count = 1 + active_shadow_cascades_;
+    state_.shadow_cascade_count = active_shadow_cascades_;
+    state_.rendered_shadow_cascades = rendered_shadow_cascades_;
+
     if (!create_swapchain())
         return false;
     create_present_semaphores();
@@ -80,13 +121,17 @@ bool Renderer::init(App& app)
     stream_job_id_ = asset_loader_.enqueue((asset_directory() / "sphere.glb").string());
     ibl_.init(ctx_);
     create_shadow_map();
+
+    // Turn the scene description into the runtime representation before anything
+    // sizes itself against the instance list.
+    if (!apply_scene_data())
+    {
+        return false;
+    }
+
     create_descriptors();
     create_cluster_buffers();
     create_dynamic_buffers();
-    if (stress_objects_ > 0)
-        scene_.build_stress_scene(model_, stress_objects_, stress_lights_);
-    else
-        scene_.build_demo_scene(model_);
     stream_async_meshes();
     build_geometry();
     build_mesh_data();
@@ -95,6 +140,111 @@ bool Renderer::init(App& app)
     create_frames();
     init_im_gui();
     return true;
+}
+
+SceneContentInfo Renderer::content_info() const
+{
+    SceneContentInfo info;
+    info.procedural_textures = static_cast<uint32_t>(scene_.texture_count());
+    info.model_textures.resize(model_.textures().size());
+    // The model decodes an albedo as sRGB and data (normal) maps as linear; the
+    // scene description only needs to know which, so a file could describe the same
+    // model without loading it.
+    for (size_t i = 0; i < info.model_textures.size(); ++i)
+    {
+        info.model_textures[i].role = SceneContentInfo::ModelTexture::Role::Color;
+    }
+    for (const Material& material : model_.materials())
+    {
+        if (material.base_color_tex >= 0.0f)
+        {
+            info.model_base_color_texture = static_cast<int32_t>(material.base_color_tex);
+            break;
+        }
+    }
+    info.model_meshes = static_cast<uint32_t>(model_.meshes().size());
+    return info;
+}
+
+bool Renderer::set_scene(SceneData scene)
+{
+    scene_data_ = std::move(scene);
+    return true;
+}
+
+bool Renderer::apply_scene_data()
+{
+    // The content info describes what the backend can supply, which is what the
+    // builders that produced scene_data_ were given. It is rebuilt here rather than
+    // stored so that a scene loaded from a file is checked against the backend that
+    // will actually render it.
+    const SceneContentInfo content = content_info();
+    if (scene_data_.meshes.empty() && scene_data_.instances.empty())
+    {
+        // A caller that never set a scene gets the curated gallery, which is what
+        // running the binary with no arguments has always done.
+        scene_data_ = build_demo_scene_data(content);
+    }
+
+    std::vector<std::string> errors;
+    if (!scene_manager_.apply(scene_data_, [this](const TextureRef& ref) { return resolve_texture_slot(ref); },
+                              errors))
+    {
+        for (const std::string& error : errors)
+        {
+            spdlog::error("Scene rejected: {}", error);
+        }
+        // A scene that cannot be represented is a startup failure, not something to
+        // continue from with a partial scene: the renderer would then draw a world
+        // that does not match the file it was given.
+        last_error_ = errors.empty() ? "scene rejected" : errors.front();
+        return false;
+    }
+    spdlog::info("Scene applied: {} instances, {} lights, {} meshes, {} materials", scene_manager_.instance_count(),
+                 scene_manager_.light_count(), scene_manager_.mesh_count(), scene_data_.materials.size());
+    return true;
+}
+
+int32_t Renderer::resolve_texture_slot(const TextureRef& ref) const
+{
+    switch (ref.source)
+    {
+    case TextureRef::Source::Procedural:
+        if (ref.index >= ProceduralTexture::Count)
+        {
+            return -1;
+        }
+        return procedural_texture_slot(static_cast<ProceduralTexture::Id>(ref.index));
+    case TextureRef::Source::Model:
+        if (ref.index >= model_.textures().size())
+        {
+            return -1;
+        }
+        // The renderer binds the procedural set first and the model's textures after
+        // it, so this is the model texture's position in that array.
+        return static_cast<int32_t>(model_tex_base_ + ref.index);
+    case TextureRef::Source::File:
+        // A file-supplied texture would have to be decoded and inserted into the
+        // descriptor array; the format can describe one but this build cannot supply
+        // it, and returning -1 says so instead of sampling the wrong image.
+        return -1;
+    }
+    return -1;
+}
+
+void Renderer::update_instance_bounds()
+{
+    const std::vector<SceneManager::RuntimeInstance>& instances = scene_manager_.instances();
+    instance_bounds_.resize(instances.size());
+    for (size_t i = 0; i < instances.size(); ++i)
+    {
+        const SceneManager::RuntimeInstance& instance = instances[i];
+        const MeshData& mesh = meshes_[instance.mesh_id];
+        const glm::mat4& model = instance.transform;
+        const float radius = instance.radius_scale * mesh.bounds.w;
+        const glm::vec3 center = glm::vec3(model * glm::vec4(glm::vec3(mesh.bounds), 1.0f));
+        instance_bounds_[i] = glm::vec4(center, radius);
+    }
 }
 
 void Renderer::destroy()
@@ -128,21 +278,23 @@ void Renderer::destroy()
 void Renderer::create_shadow_map()
 {
     VkDevice device = ctx_.device();
-    // 2D array of kShadowCascades layers: one depth shadow per directional cascade.
-    VkImageCreateInfo image_info = image_ci(state_.depth_format, {kShadowMapSize, kShadowMapSize},
+    // 2D array of shadow cascades: one depth shadow per directional cascade. The
+    // array is allocated for the maximum, so raising the cascade count is a config
+    // change rather than a new image.
+    VkImageCreateInfo image_info = image_ci(state_.depth_format, {config_.shadow_map_size, config_.shadow_map_size},
                                            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                                           VK_SAMPLE_COUNT_1_BIT, 1, kShadowCascades);
+                                           VK_SAMPLE_COUNT_1_BIT, 1, kMaxShadowCascades);
     VmaAllocationCreateInfo alloc_info{};
     alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     VK_CHECK(
         vmaCreateImage(ctx_.allocator(), &image_info, &alloc_info, &state_.shadow_image, &state_.shadow_alloc, nullptr));
 
     VkImageViewCreateInfo view_info = image_view_ci(state_.shadow_image, state_.depth_format, VK_IMAGE_ASPECT_DEPTH_BIT,
-                                                    VK_IMAGE_VIEW_TYPE_2D_ARRAY, 1, kShadowCascades);
+                                                    VK_IMAGE_VIEW_TYPE_2D_ARRAY, 1, kMaxShadowCascades);
     VK_CHECK(vkCreateImageView(device, &view_info, nullptr, &state_.shadow_view));
 
     // One 2D view per cascade layer, used as the shadow render target.
-    for (uint32_t c = 0; c < kShadowCascades; ++c)
+    for (uint32_t c = 0; c < kMaxShadowCascades; ++c)
     {
         VkImageViewCreateInfo cv{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         cv.image = state_.shadow_image;
@@ -157,7 +309,7 @@ void Renderer::create_shadow_map()
     sampler_info.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     sampler_info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
     VK_CHECK(vkCreateSampler(device, &sampler_info, nullptr, &state_.shadow_sampler));
-    spdlog::info("Shadow map created ({}x{} {} cascades {})", kShadowMapSize, kShadowMapSize, kShadowCascades,
+    spdlog::info("Shadow map created ({}x{} {} cascades {})", config_.shadow_map_size, config_.shadow_map_size, active_shadow_cascades_,
                  static_cast<int>(state_.depth_format));
 }
 
@@ -356,7 +508,7 @@ void Renderer::begin_im_gui_frame()
     }
     ImGui::Separator();
     ImGui::Text("Draw objects: %u", object_count());
-    ImGui::Text("Point lights: %zu", scene_.lights().size());
+    ImGui::Text("Point lights: %u", scene_manager_.light_count());
     if (ImGui::CollapsingHeader("Image quality"))
     {
         ImGui::SliderFloat("Exposure", &state_.exposure, 0.1f, 2.0f, "%.2f");
@@ -623,7 +775,7 @@ void Renderer::create_object_buffers()
         // One indirect/count pair per shadow cascade. These are GPU-written and
         // reset by vkCmdFillBuffer at the start of every cull dispatch, so their
         // initial contents never need to be defined on the CPU.
-        for (uint32_t cascade = 0; cascade < kShadowCascades; ++cascade)
+        for (uint32_t cascade = 0; cascade < active_shadow_cascades_; ++cascade)
         {
             VkBufferCreateInfo cascade_indirect_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
             cascade_indirect_ci.size = object_capacity_ * sizeof(VkDrawIndexedIndirectCommand);
@@ -646,14 +798,14 @@ void Renderer::create_object_buffers()
         }
 
         // Binding 0/1 are single buffers; bindings 2/3 are arrays indexed by the
-        // cull view (0 = camera, 1..kShadowCascades = cascades).
+        // cull view (0 = camera, 1..active_shadow_cascades_ = cascades).
         VkDescriptorBufferInfo objects_info{frame.object_buffer, 0, VK_WHOLE_SIZE};
         VkDescriptorBufferInfo meshes_info{mesh_data_buffer_, 0, VK_WHOLE_SIZE};
         VkDescriptorBufferInfo indirect_infos[kCullViewCount]{};
         VkDescriptorBufferInfo count_infos[kCullViewCount]{};
         indirect_infos[kVkCameraCullView] = {frame.indirect_buffer, 0, VK_WHOLE_SIZE};
         count_infos[kVkCameraCullView] = {frame.draw_count_buffer, 0, VK_WHOLE_SIZE};
-        for (uint32_t cascade = 0; cascade < kShadowCascades; ++cascade)
+        for (uint32_t cascade = 0; cascade < active_shadow_cascades_; ++cascade)
         {
             const uint32_t view = 1 + cascade;
             indirect_infos[view] = {frame.cascade_indirect_buffer[cascade], 0, VK_WHOLE_SIZE};
@@ -678,7 +830,7 @@ void Renderer::destroy_object_buffers()
 {
     for (Frame& frame : frames_)
     {
-        for (uint32_t cascade = 0; cascade < kShadowCascades; ++cascade)
+        for (uint32_t cascade = 0; cascade < active_shadow_cascades_; ++cascade)
         {
             if (frame.cascade_count_buffer[cascade])
             {
@@ -754,7 +906,7 @@ void Renderer::create_descriptors()
     state_.exposure = 1.55f;
 
     // Point-light SSBO must exist before the set-3 descriptor below is written.
-    create_host_buffer(ctx_, kMaxPointLights * sizeof(PointLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+    create_host_buffer(ctx_, kMaxPointLights * sizeof(RuntimePointLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                      lights_buffer_, lights_alloc_, lights_mapped_);
     // Tiled-light cluster SSBOs (GPU-written): per-tile light list + grid header.
     // These are sized from the current extent in create_cluster_buffers() so the
@@ -1154,24 +1306,19 @@ void Renderer::update_camera(const App::Input& input)
 
 void Renderer::fill_objects(Frame& frame, float time)
 {
-    ObjectData* out = static_cast<ObjectData*>(frame.object_mapped);
-    auto write_object = [&](uint32_t idx, const glm::mat4& model, const glm::mat4& prevModel, const glm::vec4& color,
-                            const glm::vec4& params, const glm::vec4& material, uint32_t mesh_id)
-    {
-        float max_scale = std::max(
-            {glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])), glm::length(glm::vec3(model[2]))});
-        const MeshData& mesh = meshes_[mesh_id];
-        const float radius = max_scale * mesh.bounds.w;
-        const glm::vec3 center = glm::vec3(model * glm::vec4(glm::vec3(mesh.bounds), 1.0f));
-        out[idx] = {model, prevModel, color, params, material, glm::vec4(center, radius), mesh_id};
-    };
+    // Advance the driven instances first: the scene manager owns the motion, and this
+    // is the one place per frame where time enters it.
+    scene_manager_.update(time);
+    update_instance_bounds();
+    const std::vector<SceneManager::RuntimeInstance>& instances = scene_manager_.instances();
 
+    ObjectData* out = static_cast<ObjectData*>(frame.object_mapped);
     // Point lights are static; copy them into the host-visible SSBO each frame.
-    const std::vector<PointLight>& lights = scene_.lights();
-    uint32_t light_count = static_cast<uint32_t>(lights.size());
+    const std::vector<RuntimePointLight>& lights = scene_manager_.lights();
+    const uint32_t light_count = std::min(static_cast<uint32_t>(lights.size()), kMaxPointLights);
     for (uint32_t i = 0; i < kMaxPointLights; ++i)
     {
-        PointLight& dst = static_cast<PointLight*>(lights_mapped_)[i];
+        RuntimePointLight& dst = static_cast<RuntimePointLight*>(lights_mapped_)[i];
         if (i < light_count)
         {
             dst = lights[i];
@@ -1183,28 +1330,17 @@ void Renderer::fill_objects(Frame& frame, float time)
         }
     }
 
-    const std::vector<SceneObject>& scene_objects = scene_.objects();
-    if (prev_models_.size() != scene_objects.size())
+    if (prev_models_.size() != instances.size())
     {
-        prev_models_.assign(scene_objects.size(), glm::mat4(1.0f));
+        prev_models_.assign(instances.size(), glm::mat4(1.0f));
     }
 
-    const glm::mat4 orbit_rotation =
-        glm::rotate(glm::mat4(1.0f), time * 0.16f, glm::vec3(0.0f, 1.0f, 0.0f));
-
-    uint32_t idx = 0;
-    for (size_t i = 0; i < scene_objects.size(); ++i)
+    for (size_t i = 0; i < instances.size(); ++i)
     {
-        const SceneObject& o = scene_objects[i];
-        const float local_yaw = o.rot.y + (o.group == 0 ? time * 0.22f : 0.0f);
-        glm::mat4 model = glm::translate(glm::mat4(1.0f), o.pos) *
-            glm::rotate(glm::mat4(1.0f), local_yaw, glm::vec3(0.0f, 1.0f, 0.0f)) *
-            glm::scale(glm::mat4(1.0f), o.scale);
-        if (o.group == 1)
-            model = orbit_rotation * model;
-        write_object(idx++, model, prev_models_[i], o.color,
-                     glm::vec4(static_cast<float>(o.tex_index), o.metallic, o.roughness, o.emissive),
-                     glm::vec4(o.normal_strength, 0.0f, 0.0f, 0.0f), o.mesh_id);
+        const SceneManager::RuntimeInstance& instance = instances[i];
+        const glm::mat4& model = instance.transform;
+        out[i] = {model, prev_models_[i], instance.color, instance.params, instance.material_params, instance_bounds_[i],
+                  instance.mesh_id};
         prev_models_[i] = model;
     }
 
@@ -1214,12 +1350,11 @@ void Renderer::fill_objects(Frame& frame, float time)
     // opaque pass with alpha blending enabled.
     const glm::vec3 eye = camera_.eye();
     std::vector<std::pair<float, uint32_t>> transparent;
-    for (size_t i = 0; i < scene_objects.size(); ++i)
+    for (size_t i = 0; i < instances.size(); ++i)
     {
-        const SceneObject& o = scene_objects[i];
-        if (o.color.a < 1.0f)
+        if (instances[i].color.a < 1.0f)
         {
-            const glm::vec3 d = o.pos - eye;
+            const glm::vec3 d = instances[i].position - eye;
             transparent.emplace_back(glm::dot(d, d), static_cast<uint32_t>(i));
         }
     }
@@ -1231,12 +1366,13 @@ void Renderer::fill_objects(Frame& frame, float time)
     uint32_t t = 0;
     for (const auto& [dist, object_index] : transparent)
     {
-        const SceneObject& o = scene_objects[object_index];
-        const glm::vec3 delta = o.pos - eye;
-        const float angular_radius = meshes_[o.mesh_id].bounds.w * std::max({o.scale.x, o.scale.y, o.scale.z}) /
-            std::max(glm::length(delta), 0.001f);
-        const uint32_t lod = meshes_[o.mesh_id].counts.w;
-        const MeshData& mesh = meshes_[lod != UINT32_MAX && angular_radius < 0.045f ? lod : o.mesh_id];
+        const SceneManager::RuntimeInstance& instance = instances[object_index];
+        const uint32_t mesh_id = instance.mesh_id;
+        const glm::vec3 delta = instance.position - eye;
+        const float angular_radius =
+            meshes_[mesh_id].bounds.w * instance.radius_scale / std::max(glm::length(delta), 0.001f);
+        const uint32_t lod = meshes_[mesh_id].counts.w;
+        const MeshData& mesh = meshes_[lod != UINT32_MAX && angular_radius < 0.045f ? lod : mesh_id];
         cmds[t++] = {mesh.counts.x, 1, mesh.counts.y, static_cast<int32_t>(mesh.counts.z), object_index};
     }
     frame.transparent_count = static_cast<uint32_t>(transparent.size());
@@ -1256,25 +1392,37 @@ uint32_t Renderer::stream_async_meshes()
     {
         const uint64_t vert_count = mesh.vertices.size();
         const uint64_t index_count = mesh.indices.size();
-        const uint32_t streamed_index = scene_.add_mesh(std::move(mesh.vertices), std::move(mesh.indices));
+        const uint32_t streamed_index = scene_.add_mesh(mesh.vertices, mesh.indices);
         const uint32_t mesh_id =
             kModelMeshBaseId + static_cast<uint32_t>(model_.meshes().size()) + streamed_index;
+
+        // The streamed mesh becomes a scene mesh, declared as a model primitive
+        // because that is what it is: geometry loaded from a file at runtime. Its
+        // bounds are the ones the backend measured while appending it.
+        MeshDesc mesh_desc{};
+        mesh_desc.source = MeshDesc::Source::Model;
+        mesh_desc.model_mesh = mesh_id - kModelMeshBaseId;
+        mesh_desc.bounds_radius = scene_.streamed_meshes()[streamed_index].bounds.w;
+
+        MaterialDesc material{};
+        material.base_color = glm::vec4(0.42f, 0.82f, 0.92f, 1.0f);
+        material.metallic = 0.78f;
+        material.roughness = 0.18f;
+        material.base_color_texture = procedural_ref(ProceduralTexture::Checker);
+
         // Place streamed geometry in the outer crown: visibly asynchronous, but
         // subordinate to the central hero and material studies.
         constexpr int k_streamed = 4;
         for (int i = 0; i < k_streamed; ++i)
         {
-            float a = 2.0f * 3.14159265f * static_cast<float>(i) / static_cast<float>(k_streamed) + 0.3f;
-            SceneObject o;
-            o.pos = glm::vec3(std::cos(a) * 5.1f, 4.7f + 0.35f * std::sin(a * 2.0f), std::sin(a) * 5.1f);
-            o.scale = glm::vec3(0.44f);
-            o.color = glm::vec4(0.42f, 0.82f, 0.92f, 1.0f);
-            o.tex_index = 0;
-            o.metallic = 0.78f;
-            o.roughness = 0.18f;
-            o.mesh_id = mesh_id;
-            o.group = 1;
-            scene_.add_object(o);
+            const float a = 2.0f * 3.14159265f * static_cast<float>(i) / static_cast<float>(k_streamed) + 0.3f;
+            InstanceDesc instance{};
+            instance.position = glm::vec3(std::cos(a) * 5.1f, 4.7f + 0.35f * std::sin(a * 2.0f), std::sin(a) * 5.1f);
+            instance.scale = glm::vec3(0.44f);
+            // Driven, so dynamic: the manager adds the orbit driver for it.
+            instance.is_static = false;
+            scene_manager_.add_streamed_instance(mesh_desc, material, instance,
+                                                [this](const TextureRef& ref) { return resolve_texture_slot(ref); });
         }
         spdlog::info("Streamed async mesh {} ({} verts, {} indices)", id, vert_count, index_count);
     }
@@ -1460,13 +1608,13 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
         // Quantizing the radius to a whole number of texels fixes the grid, and
         // snapping the centre to that grid fixes the phase. The quantization rounds
         // up so coverage never shrinks.
-        const float texel_size = (2.0f * slice_radius) / static_cast<float>(kShadowMapSize);
+        const float texel_size = (2.0f * slice_radius) / static_cast<float>(config_.shadow_map_size);
         float half_extent = slice_radius;
         if (texel_size > 0.0f)
         {
             half_extent = std::ceil((2.0f * slice_radius) / texel_size) * texel_size * 0.5f;
         }
-        const float quantized_texel = (2.0f * half_extent) / static_cast<float>(kShadowMapSize);
+        const float quantized_texel = (2.0f * half_extent) / static_cast<float>(config_.shadow_map_size);
         float center_x = slice_center_light.x;
         float center_y = slice_center_light.y;
         if (quantized_texel > 0.0f)
@@ -1488,7 +1636,7 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     // outside the camera frustum still reach the shadow map.
     state_.cull_views[kVkCameraCullView].count = frame.draw_count_buffer;
     state_.cull_views[kVkCameraCullView].indirect = frame.indirect_buffer;
-    for (uint32_t cascade = 0; cascade < kShadowCascades; ++cascade)
+    for (uint32_t cascade = 0; cascade < active_shadow_cascades_; ++cascade)
     {
         CullView& view = state_.cull_views[1 + cascade];
         view.view_proj = cascade_vps[cascade];
@@ -1528,7 +1676,7 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     ubo->light_vp1 = cascade_vps[1];
     ubo->light_vp2 = cascade_vps[2];
     ubo->cascade_splits = glm::vec4(cascade_splits_arr[0], cascade_splits_arr[1], cascade_splits_arr[2],
-                                     1.0f / static_cast<float>(kShadowMapSize)); // w = PCF texel size
+                                     1.0f / static_cast<float>(config_.shadow_map_size)); // w = PCF texel size
     ubo->camera_pos = glm::vec4(eye, 1.0f);
     ubo->light_dir = glm::vec4(light_dir, 0.0f);
     ubo->light_color = glm::vec4(1.6f, 1.35f, 1.05f, 1.0f); // HDR intensity (warm sunlight)
@@ -1536,7 +1684,7 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     // misc: x = object count, y = point light count, z = tile size px, w = tiles_x
     constexpr uint32_t tile_px = 16;
     const uint32_t tiles_x = (swap_.extent().width + tile_px - 1) / tile_px;
-    ubo->misc = glm::vec4(static_cast<float>(object_count()), static_cast<float>(scene_.lights().size()),
+    ubo->misc = glm::vec4(static_cast<float>(object_count()), static_cast<float>(scene_manager_.light_count()),
                           static_cast<float>(tile_px), static_cast<float>(tiles_x));
 
     prev_view_proj_ = ubo->view_proj;
@@ -1642,7 +1790,9 @@ void Renderer::draw_frame()
     state_.object_count = object_count();
     state_.object_capacity = object_capacity_;
     state_.frame_index = frame_index_;
-    state_.cull_view_count = kCullViewCount;
+    state_.cull_view_count = 1 + active_shadow_cascades_;
+    state_.shadow_cascade_count = active_shadow_cascades_;
+    state_.rendered_shadow_cascades = rendered_shadow_cascades_;
 
     ResourceHandle present = build_graph(swap_.images()[image_index_], swap_.views()[image_index_]);
     graph_.set_timestamp_pool(timestamp_pool_, frame_index_ * kMaxPasses * 2);

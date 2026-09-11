@@ -37,8 +37,15 @@ target_link_libraries(imgui PUBLIC glfw Vulkan::Headers VulkanLoader)
 add_library(cgltf INTERFACE)
 target_include_directories(cgltf INTERFACE "${CMAKE_SOURCE_DIR}/third_party/cgltf")
 
+# nlohmann/json: vendored single header (MIT). Several targets need it (the engine
+# and the device-free scene tests), and the header is self-contained, so it is an
+# INTERFACE target rather than a FetchContent dependency -- which also keeps the
+# build offline, like stb and ImGui.
+add_library(nlohmann_json INTERFACE)
+target_include_directories(nlohmann_json INTERFACE "${CMAKE_SOURCE_DIR}/third_party/nlohmann")
+
 # third-party headers are treated as system so their warnings stay out of /W4
-foreach(_dep Vulkan::Headers VulkanLoader ShaderCompiler glfw VulkanMemoryAllocator glm::glm spdlog::spdlog stb imgui cgltf)
+foreach(_dep Vulkan::Headers VulkanLoader ShaderCompiler glfw VulkanMemoryAllocator glm::glm spdlog::spdlog stb imgui cgltf nlohmann_json)
   vkengine_mark_system(${_dep})
 endforeach()
 
@@ -54,7 +61,10 @@ add_executable(vkengine
   src/graph/render_graph.cpp
   src/scene/scene_data.cpp
   src/scene/scene_builder.cpp
+  src/scene/scene_file.cpp
+  src/scene/scene_manager.cpp
   src/backend/pipeline.cpp
+  src/backend/camera.cpp
   src/backend/scene.cpp
   src/backend/model.cpp
   src/backend/ibl.cpp
@@ -87,6 +97,7 @@ target_link_libraries(vkengine PRIVATE
   stb
   imgui
   cgltf
+  nlohmann_json
 )
 
 vkengine_enable_warnings(vkengine)
@@ -163,6 +174,20 @@ target_include_directories(test_scene_builder PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_link_libraries(test_scene_builder PRIVATE glm::glm)
 vkengine_enable_warnings(test_scene_builder)
 add_test(NAME scene_builder COMMAND test_scene_builder)
+
+# Scene files and the runtime representation, also device-free: JSON in, SceneData
+# out, SceneData in, runtime instance list out.
+add_executable(test_scene_file
+  tests/test_scene_file.cpp
+  src/scene/scene_data.cpp
+  src/scene/scene_builder.cpp
+  src/scene/scene_file.cpp
+  src/scene/scene_manager.cpp
+)
+target_include_directories(test_scene_file PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(test_scene_file PRIVATE glm::glm nlohmann_json)
+vkengine_enable_warnings(test_scene_file)
+add_test(NAME scene_file COMMAND test_scene_file)
 
 if(VKENGINE_ENABLE_GPU_TESTS)
   add_test(NAME validation_smoke COMMAND vkengine --smoke-test)

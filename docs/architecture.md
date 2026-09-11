@@ -57,16 +57,37 @@ code that decomposes it back; and it holds no camera, environment or quality
 settings, because those belong to the renderer and mixing them in makes "load a
 different scene" silently reset the image quality.
 
-It runs in parallel with the runtime's own `SceneObject` arrays rather than replacing
-them: `tests/test_scene_builder.cpp` reproduces the handwritten builders and
-compares every field of every instance and light against the IR equivalents
-(maximum deviation 0 across 1423 fields for the gallery and 140359 for the stress
-scene at 5005 objects). Only once that holds does the runtime switch over.
+The description has two producers -- the in-code builders and a JSON scene file
+(`scene_file.hpp`) -- and both yield the same `SceneData`, so the renderer cannot
+tell them apart. `--dump-scene` exports whatever the run built and `--scene` loads
+one back; they are exact inverses, and the test checks that field by field rather
+than trusting it. Diagnostics name the offending field as a JSON path
+(`instances[3].mesh`), because a semantic error -- an out-of-range reference, an
+unknown enum name -- is detected after parsing, where a line number is no longer
+available, and the field is what the reader needs anyway.
+
+`SceneManager` is the runtime representation: the same content laid out the way the
+renderer consumes it. It preserves instance order exactly (motion vectors and the
+transparent sort address instances by index), attaches each instance's material
+parameters and resolved texture slot, and owns the motion drivers -- so `is_static`
+is derived from the motion list rather than set by hand, and the validator refuses a
+scene where the two disagree.
+
+The device-side mapping from a `TextureRef` to a descriptor slot is a lookup the
+renderer supplies (`Renderer::resolve_texture_slot`), not something this layer knows:
+which slot a texture lands in is binding policy, and the layer stays testable without
+a device because of it.
 
 The builders take a `SceneContentInfo` describing what the backend can supply
 (procedural texture count, where the loaded model's textures and meshes land)
-instead of reaching for the backend, which is what keeps the whole layer testable
-without a device.
+instead of reaching for the backend, for the same reason.
+
+`tests/test_scene_builder.cpp` compares the ported builders against a transcription
+of the handwritten scenes they replaced -- every field of every instance and light,
+maximum deviation 0 across 1423 fields for the gallery and 140359 for the stress
+scene at 5005 objects. That transcription is what makes "the port changed nothing" a
+measurement rather than a claim, and it is kept as the independent reference for the
+file round trip as well.
 
 ## Renderer data flow
 

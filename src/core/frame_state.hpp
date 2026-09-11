@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/vk_types.hpp"
+#include "backend/camera.hpp"
 #include "backend/scene.hpp"
 #include "graph/render_graph.hpp"
 
@@ -166,6 +167,15 @@ struct RenderState
     // shadow cascade c) draws from its own pair.
     CullView cull_views[kVkCullViewCount];
     uint32_t cull_view_count = 0;
+    // How many shadow cascades the *shading* path assumes: the scene shader samples
+    // this many layers and blends by the split depths. It is deliberately not the same
+    // as how many are rendered -- see Renderer::rendered_shadow_cascades() -- because
+    // the diagnostic override skips layers to measure what they cost, while the shading
+    // path still has to treat the map as fully written.
+    uint32_t shadow_cascade_count = 0;
+    // How many cascades this frame actually renders. Equal to shadow_cascade_count
+    // except under the diagnostic override.
+    uint32_t rendered_shadow_cascades = 0;
 
     // Cross-pass graph wiring: each pass writes its outputs here in its declare()
     // and downstream passes read the inputs they need. storage is indexed by

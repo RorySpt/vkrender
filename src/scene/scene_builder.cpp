@@ -95,24 +95,6 @@ void add_light(SceneData& scene, const glm::vec3& position, float radius, const 
     scene.lights.push_back(light);
 }
 
-// Texture references are named by kind, so the scene bodies stay readable and a
-// literal index cannot silently mean a different texture after an edit.
-TextureRef procedural_ref(uint32_t kind)
-{
-    TextureRef ref{};
-    ref.source = TextureRef::Source::Procedural;
-    ref.index = kind;
-    return ref;
-}
-
-TextureRef model_texture_ref(uint32_t slot)
-{
-    TextureRef ref{};
-    ref.source = TextureRef::Source::Model;
-    ref.index = slot;
-    return ref;
-}
-
 // ---------------------------------------------------------------------------
 // Comparison helpers for the equivalence check
 // ---------------------------------------------------------------------------
@@ -247,13 +229,32 @@ int32_t legacy_texture_slot(const SceneContentInfo& content, const TextureRef& r
 
 } // namespace
 
+// The rate at which an instance orbits the scene centre lives in scene_data.hpp:
+// the runtime needs the same value, and a builder with its own copy would animate
+// the same scene differently from the runtime that plays it back.
+
+// Texture references are named by kind, so the scene bodies stay readable and a
+// literal index cannot silently mean a different texture after an edit. Declared in
+// the header because the streaming path in the renderer builds references too.
+TextureRef procedural_ref(uint32_t kind)
+{
+    TextureRef ref{};
+    ref.source = TextureRef::Source::Procedural;
+    ref.index = kind;
+    return ref;
+}
+
+TextureRef model_texture_ref(uint32_t slot)
+{
+    TextureRef ref{};
+    ref.source = TextureRef::Source::Model;
+    ref.index = slot;
+    return ref;
+}
+
 // ---------------------------------------------------------------------------
 // Demo scene
 // ---------------------------------------------------------------------------
-
-// Radians per second for instances that orbit the scene centre. Shared by both
-// builders so the two scenes cannot drift apart on it.
-constexpr float kOrbitRadiansPerSecond = 0.16f;
 
 SceneData build_demo_scene_data(const SceneContentInfo& content)
 {
@@ -275,19 +276,19 @@ SceneData build_demo_scene_data(const SceneContentInfo& content)
     // was used by the hero and the second swatch. Both bindings are reproduced here.
     // Which texture each surface *should* use is a content question for stage 1, not
     // something to change while porting the definition.
-    const TextureRef checker = procedural_ref(SceneTextureSlot::Checker);
-    const TextureRef stripes = procedural_ref(SceneTextureSlot::Stripes);
-    const TextureRef rings = procedural_ref(SceneTextureSlot::Rings);
-    const TextureRef noise = procedural_ref(SceneTextureSlot::Noise);
-    const TextureRef ground = procedural_ref(SceneTextureSlot::Ground);
-    const TextureRef neutral = procedural_ref(SceneTextureSlot::Checker);
+    const TextureRef checker = procedural_ref(ProceduralTexture::Checker);
+    const TextureRef stripes = procedural_ref(ProceduralTexture::Stripes);
+    const TextureRef rings = procedural_ref(ProceduralTexture::Rings);
+    const TextureRef noise = procedural_ref(ProceduralTexture::Noise);
+    const TextureRef ground = procedural_ref(ProceduralTexture::Ground);
+    const TextureRef neutral = procedural_ref(ProceduralTexture::Checker);
     const bool has_model_base_color = content.model_base_color_texture >= 0 &&
         static_cast<size_t>(content.model_base_color_texture) < content.model_textures.size();
     // The hero's and the second swatch's texture. Falls back to the neutral albedo so
     // every reference resolves even for a model without a base-colour map.
     const TextureRef sphere_texture = has_model_base_color
         ? model_texture_ref(static_cast<uint32_t>(content.model_base_color_texture))
-        : procedural_ref(SceneTextureSlot::Neutral);
+        : procedural_ref(ProceduralTexture::Neutral);
 
     enum class Span
     {

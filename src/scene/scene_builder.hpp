@@ -19,33 +19,6 @@
 namespace vkengine
 {
 
-// The procedural texture ids the backend generates.
-//
-// These are the ids the gallery's materials were authored against, and they are not
-// sequential in meaning: slot 0 is the checkerboard and slot 6 the neutral albedo,
-// while the demo scene's "neutral" material actually reaches for slot 0 and its metal
-// crown for slot 6. The names below follow the backend, not the gallery's variable
-// names, so that the mismatch is visible in one place instead of hidden in six.
-namespace SceneTextureSlot
-{
-enum Id : uint32_t
-{
-    Checker = 0,   // warm cream / slate checkerboard
-    Stripes = 1,   // sage / light gray vertical stripes
-    Rings = 2,     // terracotta / sand concentric rings
-    Noise = 3,     // neutral grayscale value noise
-    Ground = 4,    // low-contrast warm gray tiles with a faint grid
-    NormalMap = 5, // tangent-space brick bump (linear, never colour-decoded)
-    Neutral = 6,   // clean neutral albedo for smooth material studies
-    Last = Neutral,
-    // The texture table puts the loaded model's textures after the procedural ones.
-    // The gallery's hero and one swatch reach for the model's base-colour map; slot 7
-    // is also where an unreferenced backend texture lands, because the table index of
-    // a procedural texture is its first-reference order, not its slot id.
-    ModelBaseColor = 7,
-};
-} // namespace SceneTextureSlot
-
 struct SceneContentInfo
 {
     // Number of procedural textures the backend generates. They occupy the low
@@ -70,6 +43,11 @@ struct SceneContentInfo
     // Number of primitives in the loaded model.
     uint32_t model_meshes = 0;
 };
+
+// Texture references by kind, so a scene body names the surface it wants rather
+// than an index whose meaning depends on table order.
+TextureRef procedural_ref(uint32_t kind);
+TextureRef model_texture_ref(uint32_t slot);
 
 // The curated material-and-lighting showcase, ported from the handwritten scene.
 SceneData build_demo_scene_data(const SceneContentInfo& content);

@@ -31,6 +31,29 @@ namespace vkengine
 // Geometry and textures
 // ---------------------------------------------------------------------------
 
+// The procedural textures the backend knows how to generate, by id.
+//
+// These ids are the contract between "what a scene asks for" and "what the backend
+// makes": a TextureRef of source Procedural with index N means the N-th pattern in
+// this list, and the backend generates exactly one texture per id in this order.
+// The ids are semantic rather than sequential -- slot 0 is the checkerboard and
+// slot 6 the neutral albedo -- which is why a SceneContentInfo carries the count
+// and the backend asserts the order.
+namespace ProceduralTexture
+{
+enum Id : uint32_t
+{
+    Checker = 0,   // warm cream / slate checkerboard
+    Stripes = 1,   // sage / light gray vertical stripes
+    Rings = 2,     // terracotta / sand concentric rings
+    Noise = 3,     // neutral grayscale value noise
+    Ground = 4,    // low-contrast warm gray tiles with a faint grid
+    NormalMap = 5, // tangent-space brick bump (linear, never colour-decoded)
+    Neutral = 6,   // clean neutral albedo for smooth material studies
+    Count = 7,
+};
+} // namespace ProceduralTexture
+
 struct MeshDesc
 {
     // Where the geometry comes from. Builtin meshes are the engine's own cube and
@@ -169,6 +192,12 @@ struct MotionDesc
     glm::vec3 origin{0.0f};
     float radians_per_second = 0.0f;
 };
+
+// The rate at which an instance orbits the scene centre. It sits with the format
+// rather than with a builder, because the builders and the runtime both need to
+// agree on it: motion is content, and a runtime using its own value would animate
+// the same scene differently from the one that authored it.
+inline constexpr float kOrbitRadiansPerSecond = 0.16f;
 
 // ---------------------------------------------------------------------------
 // The scene

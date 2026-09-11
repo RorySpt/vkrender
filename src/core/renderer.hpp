@@ -3,15 +3,20 @@
 #include "core/app.hpp"
 #include "core/swapchain.hpp"
 #include "core/frame_state.hpp"
+#include "core/renderer_config.hpp"
 #include "graph/render_graph.hpp"
 #include "graph/pass.hpp"
 #include "rhi/resource_pool.hpp"
 #include "backend/pipeline.hpp"
+#include "backend/camera.hpp"
 #include "backend/scene.hpp"
 #include "backend/model.hpp"
 #include "backend/ibl.hpp"
 #include "backend/asset_job.hpp"
 #include "passes/passes.hpp"
+#include "scene/scene_data.hpp"
+#include "scene/scene_manager.hpp"
+#include "scene/scene_builder.hpp"
 
 #include <array>
 #include <filesystem>
@@ -40,15 +45,21 @@ public:
     void draw_frame();
     bool write_render_graph(const std::filesystem::path& path) const;
 
-    // Requests a stress scene instead of the curated demo scene. Call before
-    // init(); 0 objects keeps the demo scene. The point of the stress scene is to
-    // put enough instances in front of the culling / lighting / sorting paths that
-    // their cost is measurable rather than lost in noise - see README.
-    void configure_stress_scene(uint32_t object_count, uint32_t light_count)
-    {
-        stress_objects_ = object_count;
-        stress_lights_ = light_count;
-    }
+    // The renderer's configuration (camera, sun, shadow quality, presentation).
+    // Applying it before init() is what lets a file or a command line change how the
+    // frame is rendered without a rebuild.
+    void set_config(const RendererConfig& config) { config_ = config; }
+    const RendererConfig& config() const { return config_; }
+
+    // Replaces the scene. Must be called before init(); a scene set afterwards would
+    // have to rebuild the geometry buffers, descriptors and mesh table, which the
+    // streaming path already does incrementally.
+    bool set_scene(SceneData scene);
+    const SceneData& scene_data() const { return scene_data_; }
+
+    // Why init() failed, when it did. Empty on success.
+    const std::string& last_error() const { return last_error_; }
+
     // Per-frame CPU time samples, printed as a distribution when the run ends.
     void print_frame_statistics() const;
 
@@ -86,11 +97,13 @@ private:
     static_assert(sizeof(ObjectData) == 208);
 
     static constexpr uint32_t kBindlessTextureCount = 16;
-    static constexpr uint32_t kShadowMapSize = 2048;
-    static constexpr uint32_t kShadowCascades = 3;
     // One cull view per shadow cascade plus the camera view; see frame_state.hpp.
     static constexpr uint32_t kCullViewCount = kVkCullViewCount;
-    static_assert(kCullViewCount == 1 + kShadowCascades, "cull view table must match the cascade count");
+    // The cull view table and the shadow map array are sized for the maximum cascade
+    // count; how many are actually rendered is config_.shadow_cascades, so that
+    // "1024 vs 2048 shadow map, 1 vs 3 cascades" is a config change. See
+    // active_shadow_cascades().
+    static constexpr uint32_t kMaxShadowCascades = kVkCullViewCount - 1;
     static constexpr uint32_t kMaxPasses = static_cast<uint32_t>(PassId::Count);
     // The ui pass is last in PassId. If a pass is appended to the enum without
     // being registered in build_graph() (or vice versa), the timestamp table and the
@@ -100,13 +113,34 @@ private:
     static constexpr uint32_t kCullWorkgroup = 64;
     static constexpr uint32_t kMaxPointLights = 64;
     static constexpr uint32_t kClusterTileSize = 16;    // px per tile (x and y)
-    static constexpr uint32_t kMaxLightsPerTile = 32;  // cap per-tile light count
+    static constexpr uint32_t kMaxLightsPerTile = 32;   // cap per-tile light count
     // Headroom over the current object count so streamed mesh injection can grow
     // the scene without reallocating (and therefore without re-writing the
     // descriptors that reference these buffers).
     static constexpr uint32_t kObjectCapacitySlack = 64;
 
-    uint32_t object_count() const { return static_cast<uint32_t>(scene_.objects().size()); }
+    uint32_t object_count() const { return scene_manager_.instance_count(); }
+    // How many shadow cascades the shading path assumes. Fixed at the maximum: the
+    // scene shader samples a three-cascade chain and blends by the split depths.
+    uint32_t active_shadow_cascades() const { return active_shadow_cascades_; }
+    // How many this run actually renders. Lower only under VKENGINE_SHADOW_CASCADES,
+    // which exists to measure the per-cascade cost.
+    uint32_t rendered_shadow_cascades() const { return rendered_shadow_cascades_; }
+
+    // Turns scene_data_ into the runtime representation. Returns false when the
+    // scene cannot be represented, leaving the reason in last_error_.
+    bool apply_scene_data();
+
+    // Resolves a scene texture reference to a bindless descriptor slot, or -1 when
+    // the backend cannot supply it. This is the one place binding policy lives.
+    int32_t resolve_texture_slot(const TextureRef& ref) const;
+    // Recomputes each instance's world-space bounding radius from its transform and
+    // mesh bounds. Needed whenever the instance transforms change (a frame, or a
+    // streamed arrival).
+    void update_instance_bounds();
+    // The SceneContentInfo describing what this backend can supply, assembled from
+    // the loaded model and the backend's procedural textures.
+    SceneContentInfo content_info() const;
 
     // Returns false when the surface cannot produce a swapchain (zero extent or a
     // create failure); init() then fails and recreate_swapchain() idles instead.
@@ -149,9 +183,18 @@ private:
     Context& ctx_;
     App* app_ = nullptr;
     Swapchain swap_;
-    // Stress-scene request, set by configure_stress_scene() before init().
-    uint32_t stress_objects_ = 0;
-    uint32_t stress_lights_ = 0;
+    RendererConfig config_{};
+    // Cascades the shading path assumes, and cascades actually rendered this run. The
+    // two differ only under the VKENGINE_SHADOW_CASCADES diagnostic.
+    uint32_t active_shadow_cascades_ = 0;
+    uint32_t rendered_shadow_cascades_ = 0;
+    // Why the last init() failed. Reported by the caller instead of aborting here,
+    // so a bad scene file is a message and an exit code rather than a crash.
+    std::string last_error_;
+    // The scene's content. Held by the renderer so it can be re-applied and so the
+    // runtime representation can be rebuilt if it ever needs to be; the per-frame
+    // path reads SceneManager, not this.
+    SceneData scene_data_;
     // CPU frame-time samples for the end-of-run distribution. Only the p95 and the
     // max are interesting for the optimizations this exists to justify: they are
     // what a stall shows up in, while the mean hides it.
@@ -159,6 +202,7 @@ private:
     ResourcePool pool_;
     RenderGraph graph_;
     Scene scene_;
+    SceneManager scene_manager_;
     Model model_;
     Ibl ibl_;
     uint32_t model_tex_base_ = 0;
@@ -181,6 +225,10 @@ private:
     glm::mat4 prev_view_proj_ = glm::mat4(1.0f); // TAA: previous frame's view-proj
     glm::vec2 prev_jitter_{0.0f, 0.0f};
     std::vector<glm::mat4> prev_models_; // per-object previous model (TAA velocity)
+    // Per-instance world-space bounding spheres, rebuilt when the transforms change.
+    // Kept beside the instance list rather than recomputed per frame because the
+    // stress scene has 50000 of them.
+    std::vector<glm::vec4> instance_bounds_;
     // Camera view direction last frame and a smoothed angular speed, used to
     // attenuate motion-amplifying post effects.
     glm::vec3 prev_view_dir_{0.0f, 0.0f, -1.0f};

@@ -204,6 +204,26 @@ SceneValidationResult validate_scene_data(const SceneData& scene)
         }
     }
 
+    // The converse of the check above: an instance marked dynamic that nothing
+    // drives would be re-uploaded every frame for no reason. It costs nothing to
+    // catch here and it is exactly the kind of tag that drifts once a scene is
+    // hand-edited.
+    std::vector<bool> driven(scene.instances.size(), false);
+    for (const MotionDesc& motion : scene.motions)
+    {
+        if (motion.instance < driven.size())
+        {
+            driven[motion.instance] = true;
+        }
+    }
+    for (size_t i = 0; i < scene.instances.size(); ++i)
+    {
+        if (!scene.instances[i].is_static && !driven[i])
+        {
+            sink.add(at("instances", i) + ": marked dynamic, but no motion drives it");
+        }
+    }
+
     return sink.finish();
 }
 
