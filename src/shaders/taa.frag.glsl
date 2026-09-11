@@ -35,23 +35,33 @@ void main() {
     // A newly created or resized history has undefined contents. Bypass all
     // history reads for that first frame and seed it from the current image.
     if (pc.params.x > 0.0) {
-        // Neighborhood clamp: reprojected history is clamped to the min/max of
-        // the current 3x3 so stale/ghosted pixels are rejected on disocclusion.
-        vec3 mn = cur;
-        vec3 mx = cur;
+        // Neighborhood statistics for the history clamp. A plain min/max box is
+        // fitted to the extremes of the 3x3, so on a high-contrast edge it accepts
+        // a stale history value that happens to sit anywhere inside a very wide
+        // range (ghosting), while on flat but noisy areas it clips valid history to
+        // the observed extremes (detail loss). Variance clipping instead bounds the
+        // history to mean +/- k standard deviations, which is the current standard
+        // for this stage and needs no extra taps: the same loop accumulates the
+        // first and second moments.
+        vec3 sum = vec3(0.0);
+        vec3 sum_sq = vec3(0.0);
+        const float kNeighborhoodSize = 9.0;
         for (int y = -1; y <= 1; ++y) {
             for (int x = -1; x <= 1; ++x) {
                 vec3 c = currentSample(inUv + vec2(float(x), float(y)) * texel);
-                mn = min(mn, c);
-                mx = max(mx, c);
+                sum += c;
+                sum_sq += c * c;
             }
         }
-
-        // A tiny expansion prevents the hard neighborhood bounds themselves
-        // from following the jitter sample and producing a one-pixel pulse.
-        vec3 extent = max(mx - mn, vec3(0.002));
-        mn -= extent * 0.08;
-        mx += extent * 0.08;
+        vec3 mean = sum / kNeighborhoodSize;
+        vec3 variance = max(sum_sq / kNeighborhoodSize - mean * mean, vec3(0.0));
+        // A small floor keeps the bounds from collapsing to a single value on a
+        // perfectly flat neighborhood, where the history would otherwise be
+        // replaced by the current frame every pixel.
+        vec3 sigma = max(sqrt(variance), vec3(0.002));
+        const float kSigmaScale = 1.5;
+        vec3 lower_bound = mean - sigma * kSigmaScale;
+        vec3 upper_bound = mean + sigma * kSigmaScale;
 
         vec2 vel = texture(uVelocity, inUv).xy;
         vec2 historyUv = inUv - vel;
@@ -60,7 +70,7 @@ void main() {
         // to the border pulls the previous frame's edge pixels inward - that is
         // what smears the outer band of the image while the camera moves.
         vec3 hist = texture(uHistory, clamp(historyUv, vec2(0.0), vec2(1.0))).rgb;
-        vec3 clamped = clamp(hist, mn, mx);
+        vec3 clamped = clamp(hist, lower_bound, upper_bound);
 
         // Remove the known projection-jitter component before classifying
         // motion. Static pixels retain more history; genuinely moving content
