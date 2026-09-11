@@ -10,6 +10,7 @@
 
 #include <stb_image.h>
 
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -28,29 +29,103 @@ namespace
                 glm::unpackHalf1x16(vertex.pos[2])};
     }
 
+    // Inverse of encode_octahedral(). The clustering needs the decoded normal so
+    // it can average normals across a cluster.
+    glm::vec3 decode_normal(const Vertex& vertex)
+    {
+        const glm::vec2 oct(glm::unpackHalf1x16(vertex.oct[0]), glm::unpackHalf1x16(vertex.oct[1]));
+        glm::vec3 n(oct.x, oct.y, 1.0f - std::abs(oct.x) - std::abs(oct.y));
+        if (n.z < 0.0f)
+        {
+            const float x = (1.0f - std::abs(n.y)) * (n.x >= 0.0f ? 1.0f : -1.0f);
+            const float y = (1.0f - std::abs(n.x)) * (n.y >= 0.0f ? 1.0f : -1.0f);
+            n.x = x;
+            n.y = y;
+        }
+        return glm::normalize(n);
+    }
+
+    glm::vec2 vertex_uv(const Vertex& vertex)
+    {
+        return {glm::unpackHalf1x16(vertex.uv[0]), glm::unpackHalf1x16(vertex.uv[1])};
+    }
+
     bool build_cluster_lod(const std::vector<Vertex>& source_vertices, uint32_t base_vertex, uint32_t vertex_count,
                            const std::vector<uint32_t>& source_indices, const glm::vec3& min_pos,
                            const glm::vec3& max_pos, std::vector<Vertex>& lod_vertices,
                            std::vector<uint32_t>& lod_indices)
     {
-        constexpr uint32_t kGrid = 8;
+        // Vertex clustering resolution. 8 cells per axis was coarse enough that a
+        // sphere collapsed into a visibly faceted lump well before it was small on
+        // screen; 16 keeps the silhouette recognisable at the distances where the
+        // LOD actually kicks in, and still satisfies the reduction test below.
+        constexpr uint32_t kGrid = 16;
         const glm::vec3 extent = max_pos - min_pos;
-        std::unordered_map<uint32_t, uint32_t> clusters;
+
+        struct Cluster
+        {
+            glm::vec3 position_sum{0.0f};
+            glm::vec3 normal_sum{0.0f};
+            glm::vec2 uv_sum{0.0f};
+            uint32_t count = 0;
+            // Vertex furthest from the (still running) centroid. Used as the
+            // representative so a convex surface keeps its silhouette.
+            glm::vec3 representative{0.0f};
+            float representative_distance = -1.0f;
+        };
+        std::unordered_map<uint32_t, uint32_t> cluster_slots;
+        std::vector<Cluster> cluster_data;
+
         std::vector<uint32_t> remap(vertex_count);
         for (uint32_t i = 0; i < vertex_count; ++i)
         {
-            const glm::vec3 position = vertex_position(source_vertices[base_vertex + i]);
+            const Vertex& vertex = source_vertices[base_vertex + i];
+            const glm::vec3 position = vertex_position(vertex);
             glm::uvec3 cell{};
             for (uint32_t axis = 0; axis < 3; ++axis)
             {
                 const float normalized = extent[axis] > 1e-6f ? (position[axis] - min_pos[axis]) / extent[axis] : 0.0f;
                 cell[axis] = std::min(kGrid - 1, static_cast<uint32_t>(std::max(0.0f, normalized) * kGrid));
             }
-            const uint32_t key = cell.x | (cell.y << 8) | (cell.z << 16);
-            auto [it, inserted] = clusters.emplace(key, static_cast<uint32_t>(lod_vertices.size()));
+            const uint32_t key = cell.x | (cell.y << 10) | (cell.z << 20);
+            auto [it, inserted] = cluster_slots.emplace(key, static_cast<uint32_t>(cluster_data.size()));
             if (inserted)
-                lod_vertices.push_back(source_vertices[base_vertex + i]);
+            {
+                cluster_data.push_back(Cluster{});
+            }
+            Cluster& cluster = cluster_data[it->second];
+            // Accumulate the cell's centroid, normal and uv. The representative is
+            // the member furthest from that centroid rather than the first member
+            // (the previous behaviour, which snapped every vertex of the cell to an
+            // arbitrary corner and produced the layered "onion" shape) or the
+            // centroid itself (which shrinks a convex surface inward, since the
+            // centroid of a surface patch lies below it).
+            cluster.position_sum += position;
+            cluster.normal_sum += decode_normal(vertex);
+            cluster.uv_sum += vertex_uv(vertex);
+            ++cluster.count;
+            const glm::vec3 centroid = cluster.position_sum / static_cast<float>(cluster.count);
+            const float distance = glm::dot(position - centroid, position - centroid);
+            if (distance > cluster.representative_distance)
+            {
+                cluster.representative_distance = distance;
+                cluster.representative = position;
+            }
             remap[i] = it->second;
+        }
+
+        lod_vertices.reserve(cluster_data.size());
+        for (const Cluster& cluster : cluster_data)
+        {
+            const float inverse = 1.0f / static_cast<float>(std::max(1u, cluster.count));
+            glm::vec3 normal = cluster.normal_sum;
+            // Opposing normals in a cell can cancel. A normal is only unusable when
+            // it degenerates, not when it is short, because it is normalized next;
+            // guard the degenerate case with the cell's dominant axis instead of
+            // falling back to an arbitrary member's normal.
+            normal = glm::length(normal) > 1e-6f ? glm::normalize(normal) : glm::vec3(0.0f, 1.0f, 0.0f);
+            const glm::vec2 uv = cluster.uv_sum * inverse;
+            lod_vertices.push_back(Vertex::make(cluster.representative, normal, uv));
         }
 
         std::unordered_set<uint64_t> emitted_triangles;

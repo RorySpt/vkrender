@@ -28,7 +28,13 @@ public:
         glm::vec4 planes[6];      // world space: xyz = inward normal, w = distance
         glm::vec4 camera_pos{0.0f}; // xyz = eye position (LOD distance origin)
         int32_t use_lod = 1;      // 1 = pick LOD by angular size; 0 = force LOD0
-        float lod_threshold = 0.045f;
+        // Angular radius (radius / distance, i.e. radians) below which the reduced
+        // mesh is used. With a 60 degree vertical fov over ~1000 px, 1 rad maps to
+        // roughly 1000 px of radius, so 0.018 switches at about an 18 px radius.
+        // The previous value, 0.045, swapped in a heavily decimated mesh while the
+        // object still covered ~45 px of radius, which is where the small decorative
+        // spheres turned into faceted lumps.
+        float lod_threshold = 0.018f;
         int32_t view_index = 0;
         int32_t pad = 0;
     };

@@ -8,6 +8,7 @@
 #include <imgui_impl_vulkan.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 
 namespace vkengine
@@ -174,6 +175,13 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
         // Only the camera view may substitute a lower-detail mesh: the shadow
         // cascades must always rasterize the full-resolution geometry.
         pc.use_lod = (view == kVkCameraCullView) ? 1 : 0;
+        // Debug override: VKENGINE_LOD_THRESHOLD lets a run force the reduced mesh
+        // everywhere (e.g. 99) or disable it entirely (0), without rebuilding.
+        // Handy for judging LOD quality and for bisecting a suspected LOD artifact.
+        if (const char* override_value = std::getenv("VKENGINE_LOD_THRESHOLD"))
+        {
+            pc.lod_threshold = static_cast<float>(std::atof(override_value));
+        }
         pc.view_index = static_cast<int32_t>(view);
         vkCmdPushConstants(cmd, pipeline_.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
 
