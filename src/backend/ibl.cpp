@@ -51,7 +51,13 @@ namespace
 bool Ibl::init(Context& ctx)
 {
     create_image(ctx, VK_FORMAT_R16G16B16A16_SFLOAT, {1024, 512}, 1, 1, sky_);
-    create_image(ctx, VK_FORMAT_R16G16B16A16_SFLOAT, {1024, 1024}, 1, 6, env_);
+    // Full mip chain: the specular prefilter samples this at an angle-dependent
+    // LOD, so a single-level environment would have every high-roughness sample
+    // read one full-resolution texel and the sun disc would flicker in and out of
+    // the result.
+    const uint32_t env_mips = static_cast<uint32_t>(std::floor(std::log2(1024.0))) + 1;
+    create_image(ctx, VK_FORMAT_R16G16B16A16_SFLOAT, {1024, 1024}, env_mips, 6, env_,
+                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     create_image(ctx, VK_FORMAT_R16G16B16A16_SFLOAT, {32, 32}, 1, 6, irr_);
     create_image(ctx, VK_FORMAT_R16G16B16A16_SFLOAT, {256, 256}, 8, 6, prefilter_);
     create_image(ctx, VK_FORMAT_R16G16_SFLOAT, {512, 512}, 1, 1, brdf_);
@@ -156,25 +162,28 @@ bool Ibl::init(Context& ctx)
 
     generate_sky(ctx);
     generate_cube(ctx);
+    generate_env_mips(ctx);
     generate_irradiance(ctx);
     generate_prefilter(ctx);
     generate_brdf(ctx);
-    spdlog::info("IBL generated (sky {}x{}, env {}x{} cube, irradiance {}x{}, prefilter {}x{}x{}, brdf lut {}x{})",
-                 sky_.extent.width, sky_.extent.height, env_.extent.width, env_.extent.height, irr_.extent.width,
-                 irr_.extent.height, prefilter_.extent.width, prefilter_.extent.height, prefilter_.mips,
-                 brdf_.extent.width, brdf_.extent.height);
+    spdlog::info("IBL generated (sky {}x{}, env {}x{} cube x{} mips, irradiance {}x{}, prefilter {}x{}x{}, brdf lut "
+                 "{}x{})",
+                 sky_.extent.width, sky_.extent.height, env_.extent.width, env_.extent.height, env_.mips,
+                 irr_.extent.width, irr_.extent.height, prefilter_.extent.width, prefilter_.extent.height,
+                 prefilter_.mips, brdf_.extent.width, brdf_.extent.height);
     return true;
 }
 
 bool Ibl::create_image(Context& ctx, VkFormat format, VkExtent2D extent, uint32_t mips, uint32_t layers,
-                       OwnedImage& out)
+                       OwnedImage& out, VkImageUsageFlags extra_usage)
 {
     out.format = format;
     out.extent = extent;
     out.mips = mips;
     out.layers = layers;
 
-    VkImageCreateInfo ci = image_ci(format, extent, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+    VkImageCreateInfo ci = image_ci(format, extent,
+                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | extra_usage,
                                    VK_SAMPLE_COUNT_1_BIT, mips, layers);
     if (layers == 6)
         ci.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
@@ -266,7 +275,12 @@ void Ibl::generate_sky(Context& ctx)
 
 void Ibl::generate_cube(Context& ctx)
 {
-    const VkImageSubresourceRange range = full_range(VK_IMAGE_ASPECT_COLOR_BIT, 1, 6);
+    // The storage view spans every mip level, so the barrier has to as well: the
+    // descriptor is written with VK_IMAGE_LAYOUT_GENERAL and validation requires
+    // all subresources it identifies to actually be in that layout. Covering only
+    // mip 0 (as this did before the environment gained a mip chain) leaves levels
+    // 1+ in UNDEFINED while the compute shader's descriptor declares GENERAL.
+    const VkImageSubresourceRange range = full_range(VK_IMAGE_ASPECT_COLOR_BIT, env_.mips, 6);
     ctx.immediate_submit(
         [&](VkCommandBuffer cmd)
         {
@@ -280,6 +294,59 @@ void Ibl::generate_cube(Context& ctx)
             emit_barrier(cmd, env_.image, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                         VK_IMAGE_LAYOUT_GENERAL, kSampledReadStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
+        });
+}
+
+void Ibl::generate_env_mips(Context& ctx)
+{
+    if (env_.mips <= 1)
+        return;
+    ctx.immediate_submit(
+        [&](VkCommandBuffer cmd)
+        {
+            int32_t src_size = static_cast<int32_t>(env_.extent.width);
+            for (uint32_t mip = 1; mip < env_.mips; ++mip)
+            {
+                const int32_t dst_size = std::max(1, src_size / 2);
+
+                // Mip 0 was left in SHADER_READ_ONLY by generate_cube; it has to
+                // become a transfer source to be read by the first blit.
+                if (mip == 1)
+                {
+                    emit_barrier(cmd, env_.image, kSampledReadStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                                 VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                 {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 6});
+                }
+                emit_barrier(cmd, env_.image, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+                             VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, {VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, 0, 6});
+
+                // One blit per cube face: a single blit cannot address the six
+                // array layers separately.
+                for (uint32_t face = 0; face < 6; ++face)
+                {
+                    VkImageBlit blit{};
+                    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip - 1, face, 1};
+                    blit.srcOffsets[1] = {src_size, src_size, 1};
+                    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip, face, 1};
+                    blit.dstOffsets[1] = {dst_size, dst_size, 1};
+                    vkCmdBlitImage(cmd, env_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, env_.image,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+                }
+
+                // The level just written becomes the source for the next one.
+                emit_barrier(cmd, env_.image, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                             VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                             {VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, 0, 6});
+                src_size = dst_size;
+            }
+
+            // Every level is readable by the shaders that follow.
+            emit_barrier(cmd, env_.image, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, kSampledReadStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, {VK_IMAGE_ASPECT_COLOR_BIT, 0, env_.mips, 0, 6});
         });
 }
 

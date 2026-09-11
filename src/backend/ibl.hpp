@@ -42,12 +42,16 @@ private:
     };
 
     bool create_image(Context& ctx, VkFormat format, VkExtent2D extent, uint32_t mips, uint32_t layers,
-                      OwnedImage& out);
+                      OwnedImage& out, VkImageUsageFlags extra_usage = 0);
     void destroy_image(Context& ctx, OwnedImage& img);
     void make_pipeline(Context& ctx, const char* file, const std::vector<VkDescriptorSetLayout>& layouts,
                        VkPushConstantRange* pc, Pipeline& out);
     void generate_sky(Context& ctx);
     void generate_cube(Context& ctx);
+    // Builds the environment cubemap's mip chain by blitting each face down.
+    // The prefilter stage samples this chain to keep high-roughness lookups from
+    // point-sampling one texel of the full-resolution environment.
+    void generate_env_mips(Context& ctx);
     void generate_irradiance(Context& ctx);
     void generate_prefilter(Context& ctx);
     void generate_brdf(Context& ctx);
