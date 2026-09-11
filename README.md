@@ -134,6 +134,13 @@ Render Graph compilation, transient memory and verification details.
 - The pipeline cache is written next to the executable
   (`vkengine_pipelines.cache`) on clean shutdown.
 - Only Windows and Linux are supported; there is no macOS/MoltenVK path.
+- The Debug link can intermittently fail on Windows with `failed to load
+  reference '...\shadercd.pdb'`. The Vulkan SDK's prebuilt `shaderc_combinedd.lib`
+  embeds absolute PDB paths from the machine that built it, and `lld-link`
+  sometimes tries to follow them. Re-running the build works; the Release
+  configuration is unaffected. If it becomes persistent, add
+  `/ignore:4099` to the link options (it does not reproduce reliably enough here
+  to be verified as a fix).
 
 ## Environment variables
 
