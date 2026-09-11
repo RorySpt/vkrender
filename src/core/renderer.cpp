@@ -208,6 +208,10 @@ bool Renderer::apply_scene_data()
                  scene_manager_.light_count(), scene_manager_.mesh_count(), scene_data_.materials.size());
     static_instance_count_ = scene_manager_.static_count();
     dynamic_instance_count_ = scene_manager_.dynamic_count();
+    // The spatial split is reported once per scene rather than per frame: whether it is
+    // useful depends on how the content is distributed, not on what a frame does.
+    spdlog::info("STAT_CHUNKS {}", scene_manager_.chunk_histogram());
+
     return true;
 }
 
@@ -1556,7 +1560,19 @@ void Renderer::build_mesh_data()
     }
     mesh_data_buffer_ = create_device_buffer(ctx_, meshes_.size() * sizeof(MeshData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                           meshes_.data(), mesh_data_alloc_);
+    // The scene's spatial grid is built from these bounds, and for a mesh that came
+    // from a file the loader is the only thing that knows them: a builder records a
+    // placeholder radius, and a placeholder radius puts every instance in a box of the
+    // wrong size, which collapses or explodes the grid.
+    std::vector<glm::vec4> mesh_bounds;
+    mesh_bounds.reserve(meshes_.size());
+    for (const MeshData& mesh : meshes_)
+    {
+        mesh_bounds.push_back(mesh.bounds);
+    }
+    scene_manager_.set_mesh_bounds(mesh_bounds);
     spdlog::info("{} mesh records in SSBO", meshes_.size());
+
 }
 
 void Renderer::destroy_geometry()

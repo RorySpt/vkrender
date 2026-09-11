@@ -97,12 +97,86 @@ public:
     const std::vector<MeshDesc>& meshes() const { return meshes_; }
     const std::vector<MaterialDesc>& materials() const { return materials_; }
 
+    // Sets the local-space bounding sphere of each mesh, indexed the same way as the
+    // renderer's mesh records. The scene description carries bounds for meshes it
+    // *defines*, but a mesh loaded from a file is measured by the loader, which is
+    // where the real numbers are -- a builder cannot know them, and a placeholder
+    // radius silently produces a spatial grid where every cell holds a copy of the
+    // same oversized box. Rebuilds the spatial grid, since the grid is derived from
+    // these bounds.
+    void set_mesh_bounds(const std::vector<glm::vec4>& bounds);
+
+    // ---------------------------------------------------------------------
+    // Spatial chunks
+    // ---------------------------------------------------------------------
+    //
+    // The scene is divided into a regular grid of world-space cells, and every
+    // instance is registered in each cell its bounding volume overlaps. This exists
+    // for two reasons, and streaming is neither of them:
+    //
+    //  * A coarse culling level. Testing one box per cell rejects a whole region at
+    //    once, which is a granularity the per-object test cannot provide.
+    //  * An incremental-update unit: a cell whose contents did not change is a unit
+    //    that can be left alone.
+    //
+    // Registration is conservative -- an instance large enough to span cells appears in
+    // all of them -- because a coarse level that culls something it should not puts a
+    // hole in the image, while a redundant test costs a few cycles.
+    struct Chunk
+    {
+        // World-space bounds of everything registered here. A chunk with no instances
+        // is not recorded at all.
+        glm::vec3 bounds_min{0.0f};
+        glm::vec3 bounds_max{0.0f};
+        // Storage slots into instances(), split the way the storage is: static first.
+        // The split is per chunk because the dynamic instances are not spatially
+        // uniform, and slots rather than content indices because a chunk describes the
+        // runtime list, which is in storage order.
+        std::vector<uint32_t> static_instances;
+        std::vector<uint32_t> dynamic_instances;
+        int32_t cell_x = 0;
+        int32_t cell_y = 0;
+        int32_t cell_z = 0;
+
+        uint32_t instance_count() const
+        {
+            return static_cast<uint32_t>(static_instances.size() + dynamic_instances.size());
+        }
+    };
+
+    // Instances too large to belong to a cell: a ground plane spans the whole scene, so
+    // registering it in every cell makes each cell's bounds the scene's bounds and the
+    // coarse test useless. They are excluded from the grid and tested individually.
+    // This is the standard split -- "spatially indexed" versus "always individually
+    // considered" -- and the count is reported so a scene where everything is oversized
+    // is visible rather than looking like a working grid. Storage slots, like the chunk
+    // member lists.
+    const std::vector<uint32_t>& oversized_instances() const { return oversized_instances_; }
+
+    const std::vector<Chunk>& chunks() const { return chunks_; }
+    // Edge length of a chunk cell in world units.
+    float chunk_size() const { return chunk_size_; }
+    // The grid extent including empty cells, so a report can tell "empty cell" from
+    // "no cell".
+    glm::ivec3 chunk_grid() const { return chunk_grid_; }
+    // Cell count, size distribution and occupancy. A spatial split is only useful if it
+    // is not degenerate: one cell holding everything is no split at all, and reporting
+    // the distribution is how that gets noticed instead of assumed.
+    std::string chunk_histogram() const;
+
 private:
     RuntimeInstance make_runtime(const MeshDesc& mesh, const MaterialDesc& material, const InstanceDesc& instance,
                                  int32_t texture_slot) const;
+    // Rebuilds the spatial grid from the current instance list. Called after every
+    // change to that list (apply, streamed arrival).
+    void rebuild_chunks();
 
     std::vector<MeshDesc> meshes_;
     std::vector<MaterialDesc> materials_;
+    // Local-space bounding spheres, indexed by mesh record id. Supplied by the renderer
+    // rather than read from MeshDesc: for a mesh that came from a file only the loader
+    // knows the real extent.
+    std::vector<glm::vec4> mesh_bounds_;
     // Instances in storage order: the static ones first, then the dynamic ones. The
     // renderer's per-object buffers are written in this order, so an instance's slot
     // is not its index -- slots_ is the mapping in the other direction.
@@ -127,6 +201,17 @@ private:
     std::vector<Driver> drivers_;
 
     std::vector<RuntimePointLight> lights_;
+
+    // Spatial grid. `chunk_size_` is a property of the scene rather than a constant
+    // because the useful cell size depends on how large the objects are relative to
+    // the world: a cell much smaller than an object makes every object span many cells,
+    // and one much larger makes the coarse test useless.
+    std::vector<Chunk> chunks_;
+    // Instances excluded from the grid because they are larger than a useful fraction
+    // of the scene; see oversized_instances().
+    std::vector<uint32_t> oversized_instances_;
+    float chunk_size_ = 16.0f;
+    glm::ivec3 chunk_grid_{0};
 };
 
 } // namespace vkengine

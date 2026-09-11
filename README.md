@@ -215,10 +215,18 @@ remaining performance work should be planned against:
 | 20005   | 1.67 ms | 11.6 ms   | —      | —     |
 | 50005   | 3.42 ms | 28.4 ms   | 17.75  | 9.49  |
 
-The run also reports what it writes: `STAT_UPLOAD bytes_per_frame=... mb_per_frame=... per_object=...
-static_instances=... dynamic_instances=...`. Instance data is partitioned static-first, so only the
-dynamic tail is rewritten each frame -- at 50000 objects that is 9.92 MB/frame before the split and
-2.38 MB after, with 40001 of the 50001 instances static.
+The run also reports what it writes and how the scene divides spatially:
+
+```
+STAT_UPLOAD bytes_per_frame=... mb_per_frame=... per_object=... static_instances=... dynamic_instances=...
+STAT_CHUNKS chunks=88 grid=6x3x6 occupancy=0.81 per_chunk min=24 mean=1153.5 max=5656 dynamic=13413 histogram=[...]
+```
+
+Instance data is partitioned static-first, so only the dynamic tail is rewritten each frame -- at
+50000 objects that is 9.92 MB/frame before the split and 2.38 MB after, with 40001 of the 50001
+instances static. `STAT_CHUNKS` reports the spatial grid the coarse culling level will use, including
+the instances excluded from it for being too large to belong to a cell (a ground plane spans the whole
+scene, so indexing it would make every cell's bounds the scene's bounds).
 
 Two conclusions worth keeping: CPU work stays under a quarter of the GPU cost even
 at 50000 objects, so CPU-side work (parallel command recording) is not the

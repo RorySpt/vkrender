@@ -666,6 +666,161 @@ void test_motion_driver_orbits_around_its_origin()
     CHECK(std::abs(glm::length(at_one - pivot) - 2.0f) < 1e-4f);
 }
 
+// The coarse level's bounds have to contain what they claim: a chunk box that does not
+// enclose its instances is a chunk that will cull something visible. This is checked
+// against each instance's own world-space box, computed independently here.
+void test_chunk_bounds_contain_their_instances()
+{
+    const SceneData scene = build_stress_scene_data(demo_content(), 2000, 4);
+    SceneManager manager;
+    std::vector<std::string> errors;
+    CHECK(manager.apply(scene, demo_resolver, errors));
+    // The renderer supplies the real mesh bounds; without them the grid falls back to
+    // the description's placeholder radius, which is not what this test is about.
+    std::vector<glm::vec4> mesh_bounds;
+    for (const MeshDesc& mesh : scene.meshes)
+    {
+        mesh_bounds.push_back(glm::vec4(mesh.bounds_center, mesh.bounds_radius));
+    }
+    manager.set_mesh_bounds(mesh_bounds);
+    if (!errors.empty())
+    {
+        return;
+    }
+
+    CHECK(!manager.chunks().empty());
+    // Chunk bounds accumulate the same AABBs this test recomputes, but in float and in a
+    // different order, so an instance's bound can differ from the chunk's in the last
+    // bits. The tolerance has to be applied in the direction that makes containment
+    // easier, or a bound that matches exactly would be reported as outside.
+    const float epsilon = 1e-3f;
+    size_t checked = 0;
+    for (const SceneManager::Chunk& chunk : manager.chunks())
+    {
+        // A chunk with nothing in it would have inverted bounds; the builder does not
+        // create those.
+        CHECK(chunk.instance_count() > 0);
+        CHECK(chunk.bounds_min.x <= chunk.bounds_max.x);
+        CHECK(chunk.bounds_min.y <= chunk.bounds_max.y);
+        CHECK(chunk.bounds_min.z <= chunk.bounds_max.z);
+
+        const auto contains = [&](uint32_t instance_index)
+        {
+            // Chunk members are storage slots into the runtime list.
+            const SceneManager::RuntimeInstance& runtime = manager.instances()[instance_index];
+            const MeshDesc& mesh = scene.meshes[runtime.mesh];
+            const float radius = mesh.bounds_radius * runtime.radius_scale;
+            const glm::vec3 center = glm::vec3(runtime.transform * glm::vec4(mesh.bounds_center, 1.0f));
+            const glm::vec3 lo = center - glm::vec3(radius);
+            const glm::vec3 hi = center + glm::vec3(radius);
+            return glm::all(glm::greaterThanEqual(lo + glm::vec3(epsilon), chunk.bounds_min)) &&
+                glm::all(glm::lessThanEqual(hi - glm::vec3(epsilon), chunk.bounds_max));
+        };
+        for (uint32_t instance_index : chunk.static_instances)
+        {
+            ++checked;
+            if (!contains(instance_index))
+            {
+                ++failures;
+                const SceneManager::RuntimeInstance& runtime = manager.instances()[instance_index];
+                const MeshDesc& mesh = scene.meshes[runtime.mesh];
+                const float radius = mesh.bounds_radius * runtime.radius_scale;
+                const glm::vec3 center = glm::vec3(runtime.transform * glm::vec4(mesh.bounds_center, 1.0f));
+                std::printf("FAIL chunk(%d,%d,%d) does not contain static instance %u\n", chunk.cell_x, chunk.cell_y,
+                            chunk.cell_z, instance_index);
+                std::printf("     chunk  [%.2f %.2f %.2f] .. [%.2f %.2f %.2f]\n", chunk.bounds_min.x,
+                            chunk.bounds_min.y, chunk.bounds_min.z, chunk.bounds_max.x, chunk.bounds_max.y,
+                            chunk.bounds_max.z);
+                std::printf("     inst   [%.2f %.2f %.2f] .. [%.2f %.2f %.2f]  (mesh %u radius %.3f scale %.3f)\n",
+                            center.x - radius, center.y - radius, center.z - radius, center.x + radius,
+                            center.y + radius, center.z + radius, runtime.mesh,
+                            static_cast<double>(mesh.bounds_radius), static_cast<double>(runtime.radius_scale));
+                return;
+            }
+        }
+        for (uint32_t instance_index : chunk.dynamic_instances)
+        {
+            ++checked;
+            if (!contains(instance_index))
+            {
+                ++failures;
+                std::printf("FAIL chunk(%d,%d,%d) does not contain dynamic instance %u\n", chunk.cell_x, chunk.cell_y,
+                            chunk.cell_z, instance_index);
+                return;
+            }
+        }
+    }
+    std::printf("  chunks: %zu bounds enclose %zu placements\n", manager.chunks().size(), checked);
+}
+
+// A grid where one cell holds everything is no grid at all, and one where every cell
+// holds a single instance is not a coarse level either. Both failure modes are silent
+// without a distribution.
+void test_chunk_distribution_is_not_degenerate()
+{
+    const SceneData scene = build_stress_scene_data(demo_content(), 50000, 8);
+    SceneManager manager;
+    std::vector<std::string> errors;
+    CHECK(manager.apply(scene, demo_resolver, errors));
+    if (!errors.empty())
+    {
+        return;
+    }
+    CHECK(!manager.chunks().empty());
+    CHECK(manager.chunks().size() > 1);
+
+    // Every indexed instance appears at least once, and no instance count is absurd.
+    size_t placements = 0;
+    size_t largest = 0;
+    for (const SceneManager::Chunk& chunk : manager.chunks())
+    {
+        placements += chunk.instance_count();
+        largest = std::max<size_t>(largest, chunk.instance_count());
+    }
+    const size_t indexed = scene.instances.size() - manager.oversized_instances().size();
+    // Conservative registration means an instance may appear in several chunks, but
+    // never fewer than one.
+    CHECK(placements >= indexed);
+    // The ground plane is the scene's oversized instance; if it were in the grid, every
+    // chunk would hold it and `largest` would include it everywhere.
+    CHECK(!manager.oversized_instances().empty());
+    CHECK(largest < indexed);
+    CHECK(manager.chunk_size() > 0.0f);
+
+    const std::string histogram = manager.chunk_histogram();
+    CHECK(histogram.find("histogram=[") != std::string::npos);
+    std::printf("  %s\n", histogram.c_str());
+}
+
+// A scene whose instances all move has nothing to put in a static prefix, and one where
+// everything is oversized has no grid -- neither may crash or divide by zero.
+void test_chunk_edge_cases()
+{
+    {
+        SceneData scene = build_stress_scene_data(demo_content(), 1, 1);
+        SceneManager manager;
+        std::vector<std::string> errors;
+        CHECK(manager.apply(scene, demo_resolver, errors));
+        CHECK(!manager.chunks().empty() || !manager.oversized_instances().empty());
+        CHECK(!manager.chunk_histogram().empty());
+    }
+    {
+        // An empty scene: no instances at all.
+        SceneData scene;
+        MeshDesc mesh{};
+        mesh.bounds_radius = 1.0f;
+        scene.meshes.push_back(mesh);
+        scene.materials.push_back(MaterialDesc{});
+        SceneManager manager;
+        std::vector<std::string> errors;
+        CHECK(manager.apply(scene, demo_resolver, errors));
+        CHECK(manager.chunks().empty());
+        CHECK(manager.oversized_instances().empty());
+        CHECK(manager.chunk_histogram() == "no chunks");
+    }
+}
+
+
 void test_manager_reports_an_unresolvable_texture()
 {
     const SceneData scene = build_demo_scene_data(demo_content());
@@ -737,6 +892,9 @@ int main()
     test_manager_rejects_a_dynamic_instance_with_no_motion();
     test_motion_driver_advances_by_the_authored_rate();
     test_motion_driver_orbits_around_its_origin();
+    test_chunk_bounds_contain_their_instances();
+    test_chunk_distribution_is_not_degenerate();
+    test_chunk_edge_cases();
     test_manager_reports_an_unresolvable_texture();
     test_manager_streamed_instance_appends();
 
