@@ -142,6 +142,38 @@ Render Graph compilation, transient memory and verification details.
   `/ignore:4099` to the link options (it does not reproduce reliably enough here
   to be verified as a fix).
 
+## Stress testing
+
+`--stress N` replaces the curated scene with N synthetic instances (plus a ground
+plane) and `--stress-lights N` overrides the point-light count. Geometry is reused
+so the load lands on instancing, culling, lighting and the transparent sort rather
+than on vertex data. A run prints its measurements at the end:
+
+```bash
+vkengine --smoke-test --frames 300 --stress 10000 --stress-lights 64
+# STAT frames=300 objects=10005 cpu_ms mean=1.177 p50=1.133 p95=1.256 max=9.861 gpu_ms=5.610
+# STAT_GPU cull=0.020 cluster=0.041 shadow=... scene=... ssao=... taa=... bloom=... post=... ui=...
+```
+
+`cpu_ms` is CPU work only: the timer starts after `vkAcquireNextImageKHR`, which
+blocks on the FIFO swapchain and would otherwise report the refresh interval.
+
+Measured on an RTX 4070 Ti (Release, 200 frames, validation on), which is what the
+remaining performance work should be planned against:
+
+| objects | cpu p50 | gpu total | shadow | scene |
+|---------|---------|-----------|--------|-------|
+| 1005    | 0.64 ms | 4.7 ms    | 0.38   | 1.15  |
+| 5005    | 0.86 ms | 6.1 ms    | —      | —     |
+| 20005   | 1.67 ms | 11.6 ms   | —      | —     |
+| 50005   | 3.42 ms | 28.4 ms   | 17.75  | 9.49  |
+
+Two conclusions worth keeping: CPU work stays under a quarter of the GPU cost even
+at 50000 objects, so CPU-side work (parallel command recording) is not the
+constraint; and the shadow pass dominates (63% of the GPU frame at 50000 objects)
+while raising the light count from 21 to 256 leaves it unchanged and only moves
+`cluster` (0.008 → 0.041 ms). The cost is geometry in the cascades, not shading.
+
 ## Environment variables
 
 Diagnostics and tuning, all read once per run unless noted. They exist to isolate
