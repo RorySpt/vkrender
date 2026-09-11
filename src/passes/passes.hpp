@@ -25,9 +25,9 @@ public:
     // block is padded the way it is.
     //
     // The padding is explicit because the C++ layout and the std430 block have to agree
-    // exactly: a mismatch is silently wrong values, not an error. The specification only
-    // guarantees maxPushConstantsSize >= 128 and this block is 192, so Renderer::init()
-    // checks the device limit rather than discovering it as a pipeline-creation failure.
+    // exactly: a mismatch is silently wrong values, not an error. Everything per *view*
+    // (the planes, the view-projection, the viewport) lives in binding 8 instead, which
+    // is what keeps this block at 48 bytes -- well inside the guaranteed 128.
     struct CullPC
     {
         glm::vec4 camera_pos{0.0f}; // xyz = eye position (LOD distance origin)
@@ -49,16 +49,57 @@ public:
 private:
     Pipeline pipeline_;
     static constexpr uint32_t kWorkgroup = 64;
-    // Set 1 holds the previous frame's depth for the occlusion measurement. A separate set
-    // because set 0 is the per-frame geometry data (which the frames in flight rotate
-    // through), while the depth image is rebuilt every frame by the graph.
+    // Set 1: this frame's depth copy, which the cull pass is the only reader of. A
+    // separate set because the image is external and its view/layout are resolved per
+    // frame from the graph, while set 0 is the renderer's per-frame geometry data.
+    //
+    // One set per frame in flight, like the TAA/SSAO sets: a set that a submitted
+    // command buffer may still be executing cannot be written, and the same set bound by
+    // three frames in flight is exactly that. Frames sharing a slot are serialized by the
+    // slot's fence, so rewriting the slot's own set is safe.
     VkDescriptorSetLayout depth_layout_ = VK_NULL_HANDLE;
-    VkDescriptorSet depth_set_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kMaxFramesInFlight> depth_sets_{};
     VkDescriptorPool depth_pool_ = VK_NULL_HANDLE;
     VkSampler depth_sampler_ = VK_NULL_HANDLE;
-    // RecordContext exposes the command buffer and graph resources but not the device,
-    // and the depth set is rewritten during record().
+    // See TaaPass::cached_views_: skip the write when the slot's view and layout are
+    // unchanged, which after the first frame per slot is always.
+    std::array<VkImageView, kMaxFramesInFlight> cached_depth_views_{};
+    std::array<VkImageLayout, kMaxFramesInFlight> cached_depth_layouts_{};
+    // RecordContext exposes the command buffer and graph resources but not the device, and
+    // the depth set is rewritten during record().
     Context* ctx_ = nullptr;
+};
+
+// Copies the resolved scene depth into a persistent image once per frame.
+//
+// This exists so the cull pass can estimate occlusion. Cull runs before the scene pass, so
+// it cannot read the depth the scene pass is about to write -- that is a cycle in the graph
+// -- and a previous frame's depth living in a transient image cannot be relied on either,
+// because transient memory is reused within the frame. A persistent copy, written after the
+// scene pass and read by the *next* frame's cull, is the resource that breaks the cycle.
+// The renderer owns one copy per frame in flight, so the frames that read and write a copy
+// are the ones that share a frame slot, which the slot's fence already serializes.
+class DepthCopyPass : public Pass
+{
+public:
+    void create(Context& ctx, RenderState& state) override;
+    void destroy(Context& ctx) override;
+    void declare(ResourceBuilder& b, RenderState& state) override;
+    void record(RecordContext& ctx, RenderState& state) override;
+    const char* name() const override { return "depthCopy"; }
+
+private:
+    Context* ctx_ = nullptr;
+    Pipeline pipeline_;
+    VkSampler sampler_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    // Per frame in flight: the source is a transient whose view can change when the pool
+    // reallocates, so the set is written whenever the view moves -- but never while the
+    // slot's own command buffer may still be reading it.
+    std::array<VkDescriptorSet, kMaxFramesInFlight> sets_{};
+    std::array<VkImageView, kMaxFramesInFlight> cached_views_{};
+    std::array<VkImageLayout, kMaxFramesInFlight> cached_layouts_{};
 };
 
 // Tiled forward lighting: assign point lights to screen-space tiles via compute,

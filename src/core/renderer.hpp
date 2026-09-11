@@ -151,9 +151,6 @@ private:
     // Pushes the spatial grid (chunk bounds and slot -> chunk) into every frame's
     // buffers. Same lifetime as the slot mapping: rewritten when the grid changes.
     void upload_chunks();
-    // Pushes the per-view cull data (planes, projection, viewport) into every frame
-    // buffer. Per frame rather than per scene: the camera moves.
-    void upload_cull_views();
     // The SceneContentInfo describing what this backend can supply, assembled from
     // the loaded model and the backend's procedural textures.
     SceneContentInfo content_info() const;
@@ -178,6 +175,10 @@ private:
     void destroy_passes();
     void create_shadow_map();
     void destroy_shadow_map();
+    // The per-frame-in-flight copies of the resolved depth that the cull pass reads for
+    // its occlusion estimate. Extent-sized, so they are recreated with the swapchain.
+    void create_depth_copy();
+    void destroy_depth_copy();
     void update_camera(const App::Input& input);
     void fill_objects(Frame& frame, float time);
     // Polls the async loader; returns the number of meshes injected this call.
@@ -291,11 +292,17 @@ private:
     ClusterPass cluster_pass_;
     ShadowPass shadow_pass_;
     ScenePass scene_pass_;
+    DepthCopyPass depth_copy_pass_;
     SsaoPass ssao_pass_;
     TaaPass taa_pass_;
     BloomPass bloom_pass_;
     PostPass post_pass_;
     UiPass ui_pass_;
+
+    // One depth copy per frame in flight; see RenderState::depth_copy_image.
+    VkImage depth_copy_images_[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VmaAllocation depth_copy_allocs_[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkImageView depth_copy_views_[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
 
     std::array<Frame, kMaxFramesInFlight> frames_;
     // One "rendering finished" semaphore per swapchain image: a semaphore is only

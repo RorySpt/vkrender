@@ -53,18 +53,22 @@ layout(set = 0, binding = 6) readonly buffer InstanceChunkBuffer { uint instance
 // Diagnostic counters, written only when pc.collect_stats is set. Layout:
 //   [0] slots considered   [1] rejected by the coarse chunk test
 //   [2] rejected by the per-object sphere test   [3] rejected as transparent   [4] emitted
-// A sixth counter, for instances whose centre is occluded, is not implemented: it would
-// need a depth copy independent of the scene pass's depth, which the graph sees as a cycle.
+//   [5] occluded, by the depth estimate below (camera view only)
 layout(set = 0, binding = 7) buffer StatsBuffer { uint cullStats[]; };
-// Per-view cull data: the six frustum planes, the projection and the viewport extent,
-// one record per cull view (0 = camera, then the cascades). A storage buffer rather than
-// a push constant so the block stays inside the guaranteed 128-byte limit.
+// Per-view cull data: the six frustum planes, the view-projection and the viewport
+// extent, one record per cull view (0 = camera, then the cascades). A storage buffer
+// rather than a push constant so the block stays inside the guaranteed 128-byte limit.
 struct CullViewData {
     vec4 planes[6];   // world space, xyz = inward normal, w = distance
-    mat4 proj;        // projection, for the occlusion measurement
-    vec4 viewport;    // xy = extent in pixels, z = 1 to sample occlusion
+    mat4 view_proj;   // the matrix the planes came from, for the occlusion estimate
+    mat4 proj;        // the projection alone: its Z coefficients turn depth into distance
+    vec4 viewport;    // xy = extent in pixels, z = 1 to run the occlusion estimate
 };
 layout(set = 0, binding = 8) readonly buffer CullViewBuffer { CullViewData views[]; };
+// The previous frame's resolved depth (one copy per frame in flight, so the copy read
+// here is the one this frame slot wrote last time it was used). Depth is 0 at the near
+// plane and 1 at the far plane, matching the projection; the sky leaves the clear value.
+layout(set = 1, binding = 0) uniform sampler2D prevDepth;
 
 // One dispatch culls the scene against a single view. The planes are extracted on
 // the CPU so the shader does not have to redo it per invocation, and so the
@@ -76,8 +80,10 @@ layout(push_constant, std430) uniform CullPC {
     int  view_index;  // which indirect/count buffer this dispatch writes
     int  collect_stats; // 1 = accumulate the diagnostic counters
     int  use_chunk_cull; // 1 = test the spatial cell before the object
-    // projected to a screen position, whose depth is then compared with what the
-    // previous frame left in the depth buffer -- that comparison is what the "how much
+    // Written out because std430 rounds the block up to 48 and the C++ side has to
+    // agree byte for byte -- an implicit tail is how the two layouts drifted apart
+    // before (the driver read 140 bytes where C++ said 48).
+    int pad[3];
 } pc;
 
 bool sphereVisible(vec3 center, float radius) {
@@ -102,6 +108,57 @@ bool boxVisible(vec3 lo, vec3 hi) {
         }
     }
     return true;
+}
+
+// Turns a depth value back into the axial distance it stands for. Under a right-handed
+// zero-to-one perspective projection clip.z = a * z_view + b and clip.w = -z_view, with
+// a = proj[2][2] and b = proj[3][2], so a depth d = clip.z / clip.w satisfies
+// d = -a + b / distance and therefore distance = b / (d + a).
+//
+// a and b have to come from the projection itself, not from view_proj: the product's
+// element [3][2] is a * view[3][2] + b, so reading it there folds the camera's own
+// translation into the constant. Comparing depths directly is not an option either: an
+// instance's extent is a world-space length, and the same NDC offset is a different
+// length at every distance.
+float depthToDistance(float depth, float a, float b) {
+    return b / (depth + a);
+}
+
+// Occlusion estimate for one instance, camera view only.
+//
+// The instance is counted as occluded when the previous frame's depth at its projected
+// centre is nearer than the front of its bounding sphere. That is an *upper bound* on how
+// many instances a real occlusion test could remove: an instance that is completely
+// hidden necessarily has its centre pixel behind something nearer than its own front
+// surface, so it is always counted, while a partially visible instance whose centre
+// happens to be covered is counted too. Single-point sampling over-counts, deliberately:
+// the question this measurement answers is whether the prize is big enough to justify a
+// Hi-Z pyramid, and for that an over-estimate is the honest direction to err in.
+//
+// Two things make this an estimate rather than the truth, both documented with the
+// measured numbers: the depth is the previous frame's (the current one does not exist
+// yet, and the camera moves), and outside the viewport there is nothing to compare
+// against, so an instance whose centre projects off-screen is not counted.
+bool centreOccluded(vec3 centre, float radius, out float centre_distance) {
+    mat4 vp = views[pc.view_index].view_proj;
+    vec4 clip = vp * vec4(centre, 1.0);
+    centre_distance = clip.w;
+    if (clip.w <= 0.0) {
+        return false; // behind the eye: the sphere test would have rejected it
+    }
+    vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+        return false;
+    }
+    float front = centre_distance - radius;
+    // A relative bias (viewport.w, default 1%), so it scales with the depth precision the
+    // projection gives at that range instead of being an absolute length that is far too
+    // large up close and far too small far away. The measurement's sensitivity to it is
+    // in the docs: VKENGINE_OCCLUSION_BIAS reruns it at another value.
+    float bias = views[pc.view_index].viewport.w * centre_distance;
+    float stored = depthToDistance(textureLod(prevDepth, uv, 0.0).r, views[pc.view_index].proj[2][2],
+                                   views[pc.view_index].proj[3][2]);
+    return stored < front - bias;
 }
 
 void main() {
@@ -143,6 +200,16 @@ void main() {
             atomicAdd(cullStats[2], 1u);
         }
         return;
+    }
+
+    // The occlusion measurement, after the exact frustum test so its denominator is the
+    // instance that reach the draw list. It counts and does not reject: deciding whether
+    // to spend a Hi-Z pyramid on this is the point of measuring first.
+    if (pc.collect_stats != 0 && views[pc.view_index].viewport.z > 0.5) {
+        float centre_distance;
+        if (centreOccluded(obj.bounds.xyz, obj.bounds.w, centre_distance)) {
+            atomicAdd(cullStats[5], 1u);
+        }
     }
 
     uint slot = atomicAdd(counts[nonuniformEXT(pc.view_index)].drawCount, 1);

@@ -199,7 +199,7 @@ than on vertex data. A run prints its measurements at the end:
 ```bash
 vkengine --smoke-test --frames 300 --stress 10000 --stress-lights 64
 # STAT frames=300 objects=10005 cpu_ms mean=1.177 p50=1.133 p95=1.256 max=9.861 gpu_ms=5.610
-# STAT_GPU cull=0.020 cluster=0.041 shadow=... scene=... ssao=... taa=... bloom=... post=... ui=...
+# STAT_GPU cull=0.020 cluster=0.041 shadow=... scene=... depthCopy=... ssao=... taa=... bloom=... post=... ui=...
 ```
 
 `cpu_ms` is CPU work only: the timer starts after `vkAcquireNextImageKHR`, which
@@ -220,6 +220,7 @@ The run also reports what it writes and how the scene divides spatially:
 ```
 STAT_UPLOAD bytes_per_frame=... mb_per_frame=... per_object=... static_instances=... dynamic_instances=...
 STAT_CHUNKS chunks=88 grid=6x3x6 occupancy=0.81 per_chunk min=24 mean=1153.5 max=5656 dynamic=13413 histogram=[...]
+STAT_CULL slots=... chunk_rejected=... sphere_rejected=... transparent=... emitted=... occluded=... (VKENGINE_CULL_STATS)
 ```
 
 Instance data is partitioned static-first, so only the dynamic tail is rewritten each frame -- at
@@ -229,10 +230,22 @@ from it for being too large to belong to a cell (a ground plane spans the whole 
 would make every cell's bounds the scene's bounds).
 
 With `VKENGINE_CULL_STATS`, a run also reports where culling actually stands (camera view, 50000
-objects): the coarse level rejects 0.1% of instances, the per-object frustum test 5.9%, and 84.8% of
-instances are inside the frustum. The coarse level is therefore infrastructure rather than a win at
-this scene's scale, and the interesting quantity -- how many of those 84.8% are *occluded* -- is not
-measured yet. See `docs/scene_architecture.md` stage 4.
+objects): the coarse level rejects 0.1%, the per-object frustum test 5.9%, and 39509 instances are
+drawn. The coarse level is therefore infrastructure rather than a win at this scene's scale. The
+quantity that decides whether a Hi-Z pyramid would pay is `occluded`: instances whose bounding-sphere
+centre is behind the *previous* frame's depth, sampled from a persistent depth copy. It is an upper
+bound (a covered centre does not prove the whole instance is hidden) and it rejects nothing.
+
+| Scene | Drawn | `occluded` |
+|---|---|---|
+| curated demo | 45 | 3 (6.7%) |
+| `--stress 1000` | 786 | 707 (89.9%) |
+| `--stress 50000` | 39509 | 38221 (96.7%) |
+
+The stress scene's number is its own composition, not a property of the renderer: 5% of its instances
+are radius-3-to-5 opaque spheres ringing the scene centre at distance 6, and they hide most of what is
+inside. That is why 1000 instances score as high as 50000. See `docs/scene_architecture.md` stage 4
+for the sensitivity to the depth bias and for the three defects this measurement exposed.
 
 Two conclusions worth keeping: CPU work stays under a quarter of the GPU cost even
 at 50000 objects, so CPU-side work (parallel command recording) is not the
@@ -253,7 +266,8 @@ a rendering artifact or judge a tradeoff without rebuilding:
 | `VKENGINE_NO_SSAO` | Set to anything to make the SSAO pass emit an unoccluded buffer, isolating it from the rest of the chain. |
 | `VKENGINE_LOD_THRESHOLD` | Overrides the angular radius at which the reduced mesh is used. `99` forces the LOD everywhere; `0` disables it. |
 | `VKENGINE_SHARPEN_MOTION` | Constant in the motion attenuation of the unsharp mask (`1.0` default, `0` disables the attenuation). |
-| `VKENGINE_CULL_STATS` | Prints `STAT_CULL` for the camera view: how many instances the coarse (chunk) test rejected, how many the per-object sphere test rejected, and how many were emitted. This is the cull breakdown behind the "the coarse level rejects 0.1%, the frustum test 5.9%, and 84.8% of instances are inside the frustum" measurement. Does not measure occlusion -- see docs/scene_architecture.md stage 4. |
+| `VKENGINE_CULL_STATS` | Prints `STAT_CULL` for the camera view: how many instances the coarse (chunk) test rejected, how many the per-object sphere test rejected, how many were emitted, and how many have their centre occluded in the previous frame's depth (an upper bound on how many are completely hidden; nothing is rejected on that basis). Waiting for the GPU before the readback is part of this: the counters live in host-visible memory, so reading them while frames are still in flight reports whichever frame happened to have finished. |
+| `VKENGINE_OCCLUSION_BIAS` | The relative depth bias of that occlusion test, as a fraction of the instance's centre distance (default `0.01`). The measured rate is an upper bound whose value depends on this, so the dependence is reported rather than fixed: at 50000 objects 96.7% (0.01), 89.8% (0.15), 67.3% (0.5). |
 | `VKENGINE_NO_CHUNK_CULL` | Runs the per-object test only. Comparing the emitted count against a two-level run is how the coarse level is checked for rejecting something it should not; the two agree exactly. |
 | `VKENGINE_SHADOW_CASCADES` | How many cascade layers the shadow pass actually renders, out of the three the shading path assumes. Exists to split the shadow cost per cascade; the image is deliberately wrong, so the pass timing is the measurement (`3` → 17.25 ms, `1` → 5.19 ms, `0` → 0.00 ms at 50000 objects). |
 
@@ -267,7 +281,7 @@ src/scene/    scene content: engine-independent IR, builders, file format, runti
 src/graph/    render graph (DAG, barriers, timestamps)
 src/rhi/      transient resource pool, texture
 src/backend/  pipelines, camera, geometry+textures, model, IBL, shaderc compilation
-src/passes/   nine passes (cull/cluster/shadow/scene/ssao/taa/bloom/post/ui)
+src/passes/   ten passes (cull/cluster/shadow/scene/depthCopy/ssao/taa/bloom/post/ui)
 src/shaders/  GLSL sources (hot-reloadable)
 third_party/  vendored + cached dependencies
 ```

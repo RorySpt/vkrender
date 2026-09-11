@@ -105,6 +105,8 @@ namespace
 
 void CullPass::create(Context& ctx, RenderState& state)
 {
+    ctx_ = &ctx;
+
     auto cs = compile_glsl(load_shader_file("cull.comp.glsl"), VK_SHADER_STAGE_COMPUTE_BIT, "cull.comp.glsl");
     if (cs.empty())
     {
@@ -112,14 +114,66 @@ void CullPass::create(Context& ctx, RenderState& state)
         std::abort();
     }
 
-    // The frustum planes, the projection and the viewport are per *view* and arrive
-    // through binding 8 of the object set, so the only descriptor set here is the
-    // per-frame geometry data.
+    // Set 1 holds the previous frame's depth copy, the one input the occlusion estimate
+    // needs that is not per-instance data. It is a separate set because it is an
+    // external image whose view and layout change per frame, while set 0 is the
+    // per-frame geometry data the renderer owns.
+    VkDescriptorSetLayoutBinding depth_binding =
+        desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT);
+    VkDescriptorSetLayoutCreateInfo depth_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    depth_layout_ci.bindingCount = 1;
+    depth_layout_ci.pBindings = &depth_binding;
+    VK_CHECK(vkCreateDescriptorSetLayout(ctx.device(), &depth_layout_ci, nullptr, &depth_layout_));
+
+    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxFramesInFlight};
+    VkDescriptorPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pool_ci.maxSets = kMaxFramesInFlight;
+    pool_ci.poolSizeCount = 1;
+    pool_ci.pPoolSizes = &pool_size;
+    VK_CHECK(vkCreateDescriptorPool(ctx.device(), &pool_ci, nullptr, &depth_pool_));
+    VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    alloc.descriptorPool = depth_pool_;
+    alloc.descriptorSetCount = 1;
+    alloc.pSetLayouts = &depth_layout_;
+    for (VkDescriptorSet& set : depth_sets_)
+    {
+        VK_CHECK(vkAllocateDescriptorSets(ctx.device(), &alloc, &set));
+    }
+
+    // Nearest, and clamped: the sample is one exact pixel -- the instance centre -- and
+    // the uv is already inside [0,1]. Clamping only matters for a uv that lands exactly
+    // on the edge.
+    VkSamplerCreateInfo sampler_info = sampler_ci(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 1.0f);
+    VK_CHECK(vkCreateSampler(ctx.device(), &sampler_info, nullptr, &depth_sampler_));
+
+    // The frustum planes and the view-projection are per *view* and arrive through
+    // binding 8 of the object set, so the descriptor sets here are the per-frame
+    // geometry data and the depth copy.
     VkPushConstantRange push_constant{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CullPC)};
-    pipeline_ = Pipeline::create_compute(ctx, cs, {state.scene_object_layout}, &push_constant, 1);
+    pipeline_ = Pipeline::create_compute(ctx, cs, {state.scene_object_layout, depth_layout_}, &push_constant, 1);
 }
 
-void CullPass::destroy(Context& ctx) { pipeline_.destroy(ctx.device()); }
+void CullPass::destroy(Context& ctx)
+{
+    pipeline_.destroy(ctx.device());
+    VkDevice device = ctx.device();
+    if (depth_sampler_)
+    {
+        vkDestroySampler(device, depth_sampler_, nullptr);
+        depth_sampler_ = VK_NULL_HANDLE;
+    }
+    if (depth_pool_)
+    {
+        vkDestroyDescriptorPool(device, depth_pool_, nullptr);
+        depth_pool_ = VK_NULL_HANDLE;
+        depth_sets_ = {};
+    }
+    if (depth_layout_)
+    {
+        vkDestroyDescriptorSetLayout(device, depth_layout_, nullptr);
+        depth_layout_ = VK_NULL_HANDLE;
+    }
+}
 
 void CullPass::declare(ResourceBuilder& b, RenderState& state)
 {
@@ -140,6 +194,21 @@ void CullPass::declare(ResourceBuilder& b, RenderState& state)
     // The per-view cull data is filled by this pass from RenderState and read by its own
     // dispatch, so declaring the write is what orders the host write against it.
     b.write_buffer(frame.cull_view_buffer, BufferUsage::StorageWrite);
+
+    // The depth copy is declared here rather than in the pass that writes it because the
+    // graph tracks a resource's layout from its first use in the frame, and this pass is
+    // that first use: the copy is entered in COLOR_ATTACHMENT, where the previous frame
+    // with this slot left it (the depth copy pass writes it as a color attachment). The
+    // write side reuses this handle through OutputSlot::DepthCopy. The usage list is the
+    // renderer's own, copy for copy, down to the TRANSFER_DST the creation-time clear
+    // needs: a descriptor that disagrees with the image it names is the kind of mismatch
+    // that only surfaces later, as a validation error somewhere else.
+    ImageDesc desc{VK_FORMAT_R32_SFLOAT, state.extent,
+                   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                   VK_SAMPLE_COUNT_1_BIT};
+    ResourceHandle depth_copy = b.add_external_image("depthCopy", state.depth_copy_image, state.depth_copy_view, desc,
+                                                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, ResourceUsage::ShaderRead);
+    pass_output(state, OutputSlot::DepthCopy) = depth_copy;
 }
 
 void CullPass::record(RecordContext& ctx, RenderState& state)
@@ -154,7 +223,7 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
     const bool no_chunk_cull = std::getenv("VKENGINE_NO_CHUNK_CULL") != nullptr;
     const bool collect_stats = std::getenv("VKENGINE_CULL_STATS") != nullptr;
 
-    // Upload the per-view cull data. The planes and the projection change whenever the
+    // Upload the per-view cull data. The planes and the matrix change whenever the
     // camera does, so this is per frame; the pass fills what it consumes rather than
     // asking the renderer to.
     if (frame.cull_view_mapped != nullptr)
@@ -167,14 +236,26 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
             {
                 views[view].planes[plane] = state.cull_views[view].planes[plane];
             }
+            views[view].view_proj = state.cull_views[view].view_proj;
+            // The projection is a separate field, and the occlusion estimate reads its Z
+            // coefficients: leaving it unwritten makes every distance come out as zero,
+            // which reads as "everything is occluded".
             views[view].proj = state.cull_views[view].proj;
             views[view].viewport = state.cull_views[view].viewport;
         }
     }
 
+    // Point the depth-copy binding at this frame's copy, in the layout the graph just
+    // transitioned it to. Slot-indexed like every other per-frame descriptor write here.
+    const ResourceHandle depth_copy = pass_output(state, OutputSlot::DepthCopy);
+    VkDescriptorSet depth_set = depth_sets_[state.frame_index];
+    VkDescriptorImageInfo depth_info{depth_sampler_, ctx.image_view(depth_copy), ctx.layout(depth_copy)};
+    update_set_if_changed(ctx_->device(), depth_set, &depth_info, 1, &cached_depth_views_[state.frame_index],
+                          &cached_depth_layouts_[state.frame_index]);
+
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.pipeline());
-    VkDescriptorSet set = frame.object_set;
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.layout(), 0, 1, &set, 0, nullptr);
+    VkDescriptorSet sets[2] = {frame.object_set, depth_set};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.layout(), 0, 2, sets, 0, nullptr);
 
     for (uint32_t view = 0; view < state.cull_view_count; ++view)
     {
@@ -241,6 +322,109 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
         if (groups > 0)
             vkCmdDispatch(cmd, groups, 1, 1);
     }
+}
+
+// ---------------------------------------------------------------------------
+// DepthCopyPass
+// ---------------------------------------------------------------------------
+
+void DepthCopyPass::create(Context& ctx, RenderState& state)
+{
+    ctx_ = &ctx;
+
+    VkDescriptorSetLayoutBinding depth_binding =
+        desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
+    VkDescriptorSetLayoutCreateInfo layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    layout_ci.bindingCount = 1;
+    layout_ci.pBindings = &depth_binding;
+    VK_CHECK(vkCreateDescriptorSetLayout(ctx.device(), &layout_ci, nullptr, &layout_));
+
+    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxFramesInFlight};
+    VkDescriptorPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pool_ci.maxSets = kMaxFramesInFlight;
+    pool_ci.poolSizeCount = 1;
+    pool_ci.pPoolSizes = &pool_size;
+    VK_CHECK(vkCreateDescriptorPool(ctx.device(), &pool_ci, nullptr, &pool_));
+    VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    alloc.descriptorPool = pool_;
+    alloc.descriptorSetCount = 1;
+    alloc.pSetLayouts = &layout_;
+    for (VkDescriptorSet& set : sets_)
+    {
+        VK_CHECK(vkAllocateDescriptorSets(ctx.device(), &alloc, &set));
+    }
+
+    VkSamplerCreateInfo sampler_info = sampler_ci(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 1.0f);
+    VK_CHECK(vkCreateSampler(ctx.device(), &sampler_info, nullptr, &sampler_));
+
+    auto vs = compile_glsl(load_shader_file("taa.vert.glsl"), VK_SHADER_STAGE_VERTEX_BIT, "taa.vert.glsl");
+    auto fs = compile_glsl(load_shader_file("depth_copy.frag.glsl"), VK_SHADER_STAGE_FRAGMENT_BIT,
+                           "depth_copy.frag.glsl");
+    if (vs.empty() || fs.empty())
+    {
+        spdlog::critical("Failed to compile depth copy shaders");
+        std::abort();
+    }
+    // The destination is a colour image holding one float per pixel, so the pipeline's
+    // colour format is R32_SFLOAT rather than the depth format. No depth attachment: this
+    // is a copy, not a render.
+    pipeline_ = Pipeline::create(ctx, vs, fs, VertexLayout{}, {layout_}, nullptr, 0, {VK_FORMAT_R32_SFLOAT},
+                                 VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT, 0.0f, 0.0f, /*depthTest=*/false,
+                                 /*blend=*/false);
+}
+
+void DepthCopyPass::destroy(Context& ctx)
+{
+    pipeline_.destroy(ctx.device());
+    if (sampler_)
+    {
+        vkDestroySampler(ctx.device(), sampler_, nullptr);
+        sampler_ = VK_NULL_HANDLE;
+    }
+    if (pool_)
+    {
+        vkDestroyDescriptorPool(ctx.device(), pool_, nullptr);
+        pool_ = VK_NULL_HANDLE;
+        sets_ = {};
+    }
+    if (layout_)
+    {
+        vkDestroyDescriptorSetLayout(ctx.device(), layout_, nullptr);
+        layout_ = VK_NULL_HANDLE;
+    }
+}
+
+void DepthCopyPass::declare(ResourceBuilder& b, RenderState& state)
+{
+    b.read_image(pass_output(state, OutputSlot::SceneDepth), ResourceUsage::DepthRead);
+    // The destination is this frame's persistent copy, whose handle (and therefore whose
+    // tracked layout) the cull pass created earlier in the frame: it entered the frame in
+    // COLOR_ATTACHMENT and was read as a shader resource, so this write transitions it
+    // back. Declaring the same resource from two passes is what lets the graph see the
+    // read-then-write within the frame instead of the two looking like separate images.
+    b.write_image(pass_output(state, OutputSlot::DepthCopy), ResourceUsage::ColorWrite);
+}
+
+void DepthCopyPass::record(RecordContext& ctx, RenderState& state)
+{
+    const ResourceHandle destination = pass_output(state, OutputSlot::DepthCopy);
+    VkDescriptorSet set = sets_[state.frame_index];
+    VkDescriptorImageInfo depth_info{sampler_, ctx.image_view(pass_output(state, OutputSlot::SceneDepth)),
+                                     ctx.layout(pass_output(state, OutputSlot::SceneDepth))};
+    update_set_if_changed(ctx_->device(), set, &depth_info, 1, &cached_views_[state.frame_index],
+                          &cached_layouts_[state.frame_index]);
+
+    VkClearValue clear{};
+    VkRenderingAttachmentInfo color_att =
+        rendering_attachment(ctx.image_view(destination), ctx.layout(destination), VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                             VK_ATTACHMENT_STORE_OP_STORE, clear);
+    VkRenderingInfo rendering_info = rendering_ci(ctx.extent(destination), &color_att, 1, nullptr);
+    vkCmdBeginRendering(ctx.cmd(), &rendering_info);
+    set_viewport_and_scissor(ctx.cmd(), ctx.extent(destination));
+    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.pipeline());
+    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.layout(), 0, 1, &set, 0, nullptr);
+    vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
+    vkCmdEndRendering(ctx.cmd());
 }
 
 // ---------------------------------------------------------------------------
@@ -469,7 +653,8 @@ void ScenePass::declare(ResourceBuilder& b, RenderState& state)
     depth_resolve_handle_ = b.add_image(
         "sceneDepthResolve",
         {state.depth_format, state.extent,
-         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT},
+         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+         VK_SAMPLE_COUNT_1_BIT},
         ResourceUsage::DepthWrite);
     b.read_image(pass_output(state, OutputSlot::ShadowMap), ResourceUsage::DepthRead);
     // SSBO / indirect buffers consumed by the draws; all graph-barriered.

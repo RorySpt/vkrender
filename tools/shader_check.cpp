@@ -43,6 +43,8 @@ constexpr ShaderSource kShaders[] = {
     {"sky.comp.glsl", shaderc_compute_shader},
     {"taa.vert.glsl", shaderc_vertex_shader},
     {"taa.frag.glsl", shaderc_fragment_shader},
+    // Reuses taa.vert.glsl as its vertex stage, so only the fragment half is listed.
+    {"depth_copy.frag.glsl", shaderc_fragment_shader},
     {"ssao.frag.glsl", shaderc_fragment_shader},
     {"ssao_blur.frag.glsl", shaderc_fragment_shader},
     {"bloom_down.frag.glsl", shaderc_fragment_shader},

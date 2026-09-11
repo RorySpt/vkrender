@@ -18,7 +18,8 @@
 #include <filesystem>
 #include <fstream>
 
-constexpr const char* kPassNames[] = {"cull", "cluster", "shadow", "scene", "ssao", "taa", "bloom", "post", "ui"};
+constexpr const char* kPassNames[] = {"cull",  "cluster", "shadow", "scene", "depthCopy",
+                                      "ssao",  "taa",     "bloom",  "post",  "ui"};
 
 // The overlay indexes kPassNames by the pass's timestamp slot, which follows
 // build_graph()'s registration order and therefore PassId. Pin the mapping at
@@ -28,6 +29,7 @@ static_assert(std::size(kPassNames) == static_cast<size_t>(vkengine::PassId::Cou
               "kPassNames must list every PassId");
 static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Shadow)]) == "shadow");
 static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Scene)]) == "scene");
+static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::DepthCopy)]) == "depthCopy");
 static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Taa)]) == "taa");
 static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Ui)]) == "ui");
 
@@ -35,7 +37,7 @@ constexpr const char* kShaderFiles[] = {"scene.vert.glsl", "scene.frag.glsl", "s
                                         "post.vert.glsl",  "post.frag.glsl",  "cull.comp.glsl",   "cluster.comp.glsl",
                                         "sky.vert.glsl",   "sky.frag.glsl",   "taa.vert.glsl",    "taa.frag.glsl",
                                         "ssao.frag.glsl",  "ssao_blur.frag.glsl", "bloom_down.frag.glsl",
-                                        "bloom_up.frag.glsl"};
+                                        "bloom_up.frag.glsl", "depth_copy.frag.glsl"};
 
 namespace vkengine
 {
@@ -138,6 +140,7 @@ bool Renderer::init(App& app)
     stream_job_id_ = asset_loader_.enqueue((asset_directory() / "sphere.glb").string());
     ibl_.init(ctx_);
     create_shadow_map();
+    create_depth_copy();
 
     // Turn the scene description into the runtime representation before anything
     // sizes itself against the instance list.
@@ -290,6 +293,7 @@ void Renderer::destroy()
     pool_.destroy();
     destroy_present_semaphores();
     destroy_shadow_map();
+    destroy_depth_copy();
     if (timestamp_pool_)
     {
         vkDestroyQueryPool(ctx_.device(), timestamp_pool_, nullptr);
@@ -297,6 +301,94 @@ void Renderer::destroy()
     }
     swap_.destroy(ctx_);
     app_ = nullptr;
+}
+
+// The cull pass has to test occlusion against a depth buffer, but it runs before the
+// pass that produces one. It therefore reads a copy of the *previous* frame's resolved
+// depth, and that copy cannot be a transient graph image: transient memory is reused
+// within the frame, so a transient's contents never survive to the next one. Hence a
+// persistent image, one per frame in flight: only frames sharing a slot touch that
+// slot's copy, and those are already serialized by the slot's fence, so no extra
+// synchronization is needed across frames.
+void Renderer::create_depth_copy()
+{
+    VkDevice device = ctx_.device();
+    for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
+    {
+        VkImageCreateInfo image_info =
+            image_ci(VK_FORMAT_R32_SFLOAT, state_.extent,
+                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                     VK_SAMPLE_COUNT_1_BIT);
+        VmaAllocationCreateInfo alloc_info{};
+        alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        VK_CHECK(vmaCreateImage(ctx_.allocator(), &image_info, &alloc_info, &depth_copy_images_[i],
+                                &depth_copy_allocs_[i], nullptr));
+        VkImageViewCreateInfo view_info =
+            image_view_ci(depth_copy_images_[i], VK_FORMAT_R32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT);
+        VK_CHECK(vkCreateImageView(device, &view_info, nullptr, &depth_copy_views_[i]));
+
+        // Cleared to 1 (the far plane): the copy's contents are undefined until the
+        // first depth copy run writes them, and zeros would read as "something is right
+        // in front of the camera", i.e. as everything being occluded. Far means "nothing
+        // occludes anything", the honest starting state for a measurement.
+        ctx_.immediate_submit(
+            [&](VkCommandBuffer cmd)
+            {
+                VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+                barrier.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+                barrier.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+                barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barrier.image = depth_copy_images_[i];
+                barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                dep.imageMemoryBarrierCount = 1;
+                dep.pImageMemoryBarriers = &barrier;
+                vkCmdPipelineBarrier2(cmd, &dep);
+
+                VkClearColorValue clear{};
+                clear.float32[0] = 1.0f;
+                vkCmdClearColorImage(cmd, depth_copy_images_[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1,
+                                     &barrier.subresourceRange);
+
+                // The cull pass declares COLOR_ATTACHMENT as the copy's first layout of
+                // the frame, so that is where the clear leaves it.
+                barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+                barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+                barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                VkDependencyInfo clear_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                clear_dep.imageMemoryBarrierCount = 1;
+                clear_dep.pImageMemoryBarriers = &barrier;
+                vkCmdPipelineBarrier2(cmd, &clear_dep);
+            });
+    }
+    spdlog::info("Depth copy images created ({}x{} R32_SFLOAT, {} frames in flight)", state_.extent.width,
+                 state_.extent.height, kMaxFramesInFlight);
+}
+
+void Renderer::destroy_depth_copy()
+{
+    VkDevice device = ctx_.device();
+    for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
+    {
+        if (depth_copy_views_[i])
+        {
+            vkDestroyImageView(device, depth_copy_views_[i], nullptr);
+            depth_copy_views_[i] = VK_NULL_HANDLE;
+        }
+        if (depth_copy_images_[i])
+        {
+            vkDestroyImage(device, depth_copy_images_[i], nullptr);
+            vmaFreeMemory(ctx_.allocator(), depth_copy_allocs_[i]);
+            depth_copy_images_[i] = VK_NULL_HANDLE;
+            depth_copy_allocs_[i] = VK_NULL_HANDLE;
+        }
+    }
 }
 
 void Renderer::create_shadow_map()
@@ -390,6 +482,7 @@ void Renderer::recreate_swapchain()
     }
     pool_.reset(); // old-size transient attachments no longer needed
     destroy_passes(); // rebuild pipelines + swapchain-sized TAA history
+    destroy_depth_copy(); // extent-sized, like the TAA history
     destroy_cluster_buffers(); // tile grid is sized from the old extent
     destroy_present_semaphores();
     swap_.destroy(ctx_);
@@ -401,6 +494,7 @@ void Renderer::recreate_swapchain()
         return;
     }
     create_cluster_buffers();
+    create_depth_copy();
     create_passes();
     create_present_semaphores();
     spdlog::info("Swapchain recreated: {}x{}", swap_.extent().width, swap_.extent().height);
@@ -820,8 +914,11 @@ void Renderer::create_object_buffers()
                            frame.cull_view_buffer, frame.cull_view_alloc, frame.cull_view_mapped);
         frame.cull_view_capacity = kCullViewCount;
         // Cull diagnostics: six counters per cull view. Reset by vkCmdFillBuffer before
-        // each camera-view dispatch, like the draw counts.
-        create_host_buffer(ctx_, kCullViewCount * kCullStatCount * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        // each camera-view dispatch, so the buffer needs TRANSFER_DST as well: without it
+        // the fill is a validation error, and the counters silently keep accumulating
+        // across frames instead of being per-frame.
+        create_host_buffer(ctx_, kCullViewCount * kCullStatCount * sizeof(uint32_t),
+                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                            frame.cull_stats_buffer, frame.cull_stats_alloc, frame.cull_stats_mapped);
         frame.cull_stats_capacity = kCullViewCount * kCullStatCount;
 
@@ -929,30 +1026,6 @@ void Renderer::upload_chunks()
         std::memcpy(frame.instance_chunk_mapped, instance_chunk.data(), slots * sizeof(uint32_t));
         // Slots past the live list keep whatever was there; the dispatch never reaches
         // them because object_count is the live count.
-    }
-}
-
-void Renderer::upload_cull_views()
-{
-    // Per-frame, unlike the slot and chunk tables: the planes and the projection change
-    // whenever the camera does.
-    for (Frame& frame : frames_)
-    {
-        if (!frame.cull_view_mapped)
-        {
-            continue;
-        }
-        auto* views = static_cast<CullViewData*>(frame.cull_view_mapped);
-        const uint32_t count = std::min(state_.cull_view_count, frame.cull_view_capacity);
-        for (uint32_t view = 0; view < count; ++view)
-        {
-            for (uint32_t plane = 0; plane < 6; ++plane)
-            {
-                views[view].planes[plane] = state_.cull_views[view].planes[plane];
-            }
-            views[view].proj = state_.cull_views[view].proj;
-            views[view].viewport = state_.cull_views[view].viewport;
-        }
     }
 }
 
@@ -1448,6 +1521,7 @@ void Renderer::create_passes()
     cluster_pass_.create(ctx_, state_);
     shadow_pass_.create(ctx_, state_);
     scene_pass_.create(ctx_, state_);
+    depth_copy_pass_.create(ctx_, state_);
     ssao_pass_.create(ctx_, state_);
     taa_pass_.create(ctx_, state_);
     bloom_pass_.create(ctx_, state_);
@@ -1462,6 +1536,7 @@ void Renderer::destroy_passes()
     bloom_pass_.destroy(ctx_);
     taa_pass_.destroy(ctx_);
     ssao_pass_.destroy(ctx_);
+    depth_copy_pass_.destroy(ctx_);
     scene_pass_.destroy(ctx_);
     shadow_pass_.destroy(ctx_);
     cluster_pass_.destroy(ctx_);
@@ -1911,9 +1986,22 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     // The camera view's planes come from the same jittered matrix the vertex
     // shader uses, so a culled object can never be one the rasterizer would draw.
     state_.cull_views[kVkCameraCullView].view_proj = ubo->view_proj;
+    // The projection, for turning a sampled depth back into a distance. The TAA jitter
+    // that Camera::proj folds in lands in the matrix's x and y rows, not in the Z
+    // coefficients this is read for, so the jittered matrix is the right one to hand over.
     state_.cull_views[kVkCameraCullView].proj = camera_.proj(aspect);
+    // z = 1 enables the occlusion estimate for this view; w is the relative depth bias it
+    // applies. The bias is a diagnostic knob (VKENGINE_OCCLUSION_BIAS) because the
+    // measured rate is an upper bound whose size depends on how much slack the test is
+    // given, and reporting that dependence is more honest than fixing it silently.
+    float occlusion_bias = 0.01f;
+    if (const char* override_value = std::getenv("VKENGINE_OCCLUSION_BIAS"))
+    {
+        occlusion_bias = static_cast<float>(std::atof(override_value));
+    }
     state_.cull_views[kVkCameraCullView].viewport =
-        glm::vec4(static_cast<float>(state_.extent.width), static_cast<float>(state_.extent.height), 1.0f, 0.0f);
+        glm::vec4(static_cast<float>(state_.extent.width), static_cast<float>(state_.extent.height), 1.0f,
+                  occlusion_bias);
     extract_frustum_planes(ubo->view_proj, state_.cull_views[kVkCameraCullView].planes);
     ubo->jitter = glm::vec4(jitter_ndc, 0.0f, 0.0f);
     ubo->prev_jitter = glm::vec4(prev_jitter_, 0.0f, 0.0f);
@@ -2035,6 +2123,11 @@ void Renderer::draw_frame()
     state_.object_count = object_count();
     state_.object_capacity = object_capacity_;
     state_.frame_index = frame_index_;
+    // The cull pass reads this slot's copy of the previous frame's depth; the depth copy
+    // pass overwrites it later in the same frame, after the scene pass has produced a
+    // depth buffer to copy.
+    state_.depth_copy_image = depth_copy_images_[frame_index_];
+    state_.depth_copy_view = depth_copy_views_[frame_index_];
     state_.cull_view_count = 1 + active_shadow_cascades_;
     state_.shadow_cascade_count = active_shadow_cascades_;
     state_.rendered_shadow_cascades = rendered_shadow_cascades_;
@@ -2156,11 +2249,21 @@ void Renderer::print_frame_statistics() const
                  dynamic_instance_count_);
 
     // Cull diagnostics: the reject reasons for the camera view, printed when
-    // VKENGINE_CULL_STATS is set. This is the occlusion-rate measurement the plan asks
-    // for before investing in Hi-Z: "in the frustum" versus "actually visible".
+    // VKENGINE_CULL_STATS is set. `occluded` is the occlusion-rate measurement the plan
+    // asks for before investing in Hi-Z: instances the frustum test kept whose centre is
+    // behind the previous frame's depth, i.e. an upper bound on how many an occlusion
+    // test could remove. Nothing is rejected on that basis; emitted is unchanged.
     if (read_env("VKENGINE_CULL_STATS").length() > 0 && frames_.size() > 0)
     {
-        const auto* stats = static_cast<const uint32_t*>(frames_[frame_index_].cull_stats_mapped);
+        // The counters live in host-visible memory the GPU writes, so reading them needs
+        // the GPU to be done: without this wait the read lands on whichever frame
+        // happened to have finished, which silently reported a zero occlusion rate for
+        // any run short enough that the last frames were still in flight. The wait also
+        // makes "the last frame's counters" a defined thing: the slot that frame used is
+        // the one before the next slot the loop would have taken.
+        VK_CHECK(vkDeviceWaitIdle(ctx_.device()));
+        const uint32_t last_frame_slot = (frame_index_ + kMaxFramesInFlight - 1) % kMaxFramesInFlight;
+        const auto* stats = static_cast<const uint32_t*>(frames_[last_frame_slot].cull_stats_mapped);
         if (stats != nullptr)
         {
             const uint32_t considered = stats[0];
@@ -2168,14 +2271,18 @@ void Renderer::print_frame_statistics() const
             const uint32_t sphere_rejected = stats[2];
             const uint32_t transparent = stats[3];
             const uint32_t emitted = stats[4];
-            const uint32_t visible = considered - chunk_rejected - transparent;
-            const float in_frustum = considered > 0 ? 100.0f * static_cast<float>(visible) / considered : 0.0f;
+            const uint32_t occluded = stats[5];
             const float chunk_share =
                 considered > 0 ? 100.0f * static_cast<float>(chunk_rejected) / considered : 0.0f;
-            spdlog::info("STAT_CULL slots={} chunk_rejected={} ({:.1f}%) sphere_rejected={} transparent={} emitted={} "
-                         "in_frustum={} ({:.1f}%)",
+            // The occlusion rate's denominator is `emitted`: nothing filters between the
+            // exact frustum test and the draw command, so the instance that pass the test
+            // are exactly the ones that emit.
+            const float occluded_share =
+                emitted > 0 ? 100.0f * static_cast<float>(occluded) / emitted : 0.0f;
+                        spdlog::info("STAT_CULL slots={} chunk_rejected={} ({:.1f}%) sphere_rejected={} transparent={} emitted={} "
+                         "occluded={} ({:.1f}% of emitted)",
                          considered, chunk_rejected, static_cast<double>(chunk_share), sphere_rejected, transparent,
-                         emitted, visible, static_cast<double>(in_frustum));
+                         emitted, occluded, static_cast<double>(occluded_share));
         }
     }
 
@@ -2209,6 +2316,9 @@ ResourceHandle Renderer::build_graph(VkImage swapImage, VkImageView swapView)
     add(cluster_pass_);
     add(shadow_pass_);
     add(scene_pass_);
+    // Immediately after the scene pass: it copies the depth the scene pass just wrote, so
+    // the next frame's cull can read it. It is not a consumer of anything downstream.
+    add(depth_copy_pass_);
     add(ssao_pass_);
     add(taa_pass_);
     add(bloom_pass_);

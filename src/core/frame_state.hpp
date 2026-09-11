@@ -12,13 +12,22 @@ namespace vkengine
 inline constexpr uint32_t kVkShadowCascades = 3;
 
 // Per-view cull data, as the shader sees it. A storage buffer rather than a push
-// constant: the six planes plus the projection are per *view* and there are four views, so
+// constant: the six planes plus the matrix are per *view* and there are four views, so
 // they do not fit in the guaranteed 128-byte push-constant block.
 struct CullViewData
 {
     glm::vec4 planes[6]{};
+    // The same matrix the planes were extracted from, so the occlusion estimate projects
+    // an instance centre into the same screen space the depth buffer was rendered in.
+    glm::mat4 view_proj{1.0f};
+    // The projection alone. Turning a sampled depth back into a distance needs the
+    // projection's Z coefficients, and they cannot be read off view_proj: the element
+    // view_proj[3][2] is a*view[3][2] + b, i.e. the projection constant plus a term with
+    // the camera's own translation in it. Comparing depths directly is not an option
+    // either: an instance's extent is a world-space length, and the same NDC offset means
+    // a different length at every distance.
     glm::mat4 proj{1.0f};
-    // xy = viewport extent in pixels, z = 1 to run the occlusion measurement.
+    // xy = viewport extent in pixels, z = 1 to run the occlusion estimate.
     glm::vec4 viewport{0.0f};
 };
 
@@ -41,6 +50,7 @@ enum class PassId : uint32_t
     Cluster,
     Shadow,
     Scene,
+    DepthCopy,
     Ssao,
     Taa,
     Bloom,
@@ -56,10 +66,12 @@ enum class PassId : uint32_t
 // the pass that fills it.
 enum class OutputSlot : uint32_t
 {
-    ShadowMap = 0, // ShadowPass
+    DepthCopy = 0, // CullPass publishes it (it is the frame's first user of the copy);
+                   // DepthCopyPass writes it after the scene pass
+    ShadowMap,     // ShadowPass
     SceneColor,    // ScenePass, resolved (TAA, AO composition)
     SceneVelocity, // ScenePass, resolved (TAA)
-    SceneDepth,    // ScenePass, resolved single-sample (SSAO, TAA)
+    SceneDepth,    // ScenePass, resolved single-sample (SSAO, TAA, depth copy)
     Ao,            // SsaoPass, blurred factor (TAA)
     TaaOutput,     // TaaPass (Bloom)
     Bloom,         // BloomPass, half-res (Post)
@@ -77,12 +89,13 @@ inline constexpr uint32_t kVkCameraCullView = 0;
 
 struct CullView
 {
-    glm::vec4 planes[6]{};    // world space: xyz = inward normal, w = distance
+    glm::vec4 planes[6]{};     // world space: xyz = inward normal, w = distance
     glm::mat4 view_proj{1.0f}; // the matrix those planes were derived from
-    // The projection alone. The occlusion measurement projects an instance centre to a
-    // screen position, which needs the projection without the view.
+    // The projection alone; only the camera view needs it (see CullViewData::proj).
     glm::mat4 proj{1.0f};
-    // xy = viewport extent in pixels, z = 1 to run the occlusion measurement.
+    // xy = viewport extent in pixels, z = 1 to run the occlusion estimate, w = the
+    // estimate's relative depth bias. The estimate needs the previous frame's depth,
+    // which only the camera view has.
     glm::vec4 viewport{0.0f};
     VkBuffer indirect = VK_NULL_HANDLE;
     VkBuffer count = VK_NULL_HANDLE;
@@ -194,6 +207,14 @@ struct RenderState
     VkImageView shadow_view = VK_NULL_HANDLE; // full 2D array view (sampling)
     VkImageView shadow_cascade_views[kVkShadowCascades] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkSampler shadow_sampler = VK_NULL_HANDLE;
+
+    // This frame's copy of the resolved scene depth, for the occlusion estimate. Cull
+    // runs first and needs depth, the scene pass writes it later in the same frame, so
+    // the cull pass reads the copy the *previous* frame with this frame slot wrote. One
+    // image per frame in flight, because only frames sharing a slot touch that slot's
+    // copy and those are already serialized by the slot's fence.
+    VkImage depth_copy_image = VK_NULL_HANDLE;
+    VkImageView depth_copy_view = VK_NULL_HANDLE;
 
     // per-frame
     Frame* frame = nullptr;

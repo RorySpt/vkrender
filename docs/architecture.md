@@ -107,6 +107,17 @@ view per shadow cascade, which culls against the light frustum and always uses
 full-detail geometry. Tiled light lists are built by compute and consumed by the
 scene fragment shader.
 
+The camera view also carries an **occlusion estimate** (`VKENGINE_CULL_STATS`): it
+projects each surviving instance's bounding-sphere centre, samples the previous frame's
+depth there, and counts the instance when that depth is nearer than the sphere's front.
+The depth it reads is a persistent per-frame-slot copy that `DepthCopyPass` writes after
+the scene pass, because cull runs first and reading the scene pass's own depth would be a
+cycle in the graph. The count is an upper bound on how many instances are completely
+hidden (a centre that is covered is necessary but not sufficient), and it does not reject
+anything: it is the measurement that says whether a Hi-Z pyramid would pay. Measured:
+6.7% of the drawn instances in the curated demo scene, 96.7% at `--stress 50000`, whose
+50 large opaque spheres ring the scene centre and hide most of what is inside.
+
 HDR scene color flows through SSAO, TAA, bloom and ACES tonemapping. Exposure,
 bloom, AO, contrast, saturation and sharpening are adjustable in the debug UI.
 Albedo textures are sampled through sRGB formats (the normal map stays linear), and
