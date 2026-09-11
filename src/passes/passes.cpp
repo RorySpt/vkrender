@@ -500,17 +500,19 @@ void TaaPass::create(Context& ctx, RenderState& state)
     VkDevice device = ctx.device();
     ctx_ = &ctx;
 
-    VkDescriptorSetLayoutBinding bindings[4] = {
+    VkDescriptorSetLayoutBinding bindings[5] = {
         desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
         desc_set_layout_binding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
         desc_set_layout_binding(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
         desc_set_layout_binding(3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+        // Resolved scene depth, used to reject history across depth edges.
+        desc_set_layout_binding(4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
     };
     VkDescriptorSetLayoutCreateInfo layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layout_ci.bindingCount = 4;
+    layout_ci.bindingCount = 5;
     layout_ci.pBindings = bindings;
     VK_CHECK(vkCreateDescriptorSetLayout(device, &layout_ci, nullptr, &set_layout_));
-    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxFramesInFlight * 4};
+    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxFramesInFlight * 5};
     VkDescriptorPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool_ci.maxSets = kMaxFramesInFlight;
     pool_ci.poolSizeCount = 1;
@@ -533,7 +535,7 @@ void TaaPass::create(Context& ctx, RenderState& state)
         std::abort();
     }
     VertexLayout empty_layout;
-    VkPushConstantRange taa_push_constant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::vec4)};
+    VkPushConstantRange taa_push_constant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 2 * sizeof(glm::vec4)};
     pipeline_ = Pipeline::create(ctx, vs, fs, empty_layout, {set_layout_}, &taa_push_constant, 1,
                                  std::vector<VkFormat>{state.color_format, state.color_format}, VK_FORMAT_UNDEFINED,
                                  VK_SAMPLE_COUNT_1_BIT);
@@ -610,6 +612,9 @@ void TaaPass::declare(ResourceBuilder& b, RenderState& state)
     b.read_image(state.scene_resolve_handle, ResourceUsage::ShaderRead);
     b.read_image(state.scene_velocity_handle, ResourceUsage::ShaderRead);
     b.read_image(state.ao_handle, ResourceUsage::ShaderRead);
+    // Depth drives the disocclusion test: the history is only valid where the
+    // reprojected pixel was on the same surface.
+    b.read_image(state.scene_depth_resolve_handle, ResourceUsage::DepthRead);
     ImageDesc history_desc{state.color_format, state.extent,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
     history_read_ =
@@ -634,8 +639,10 @@ void TaaPass::record(RecordContext& ctx, RenderState& state)
                                         ctx.layout(state.scene_velocity_handle)};
     VkDescriptorImageInfo history_info{sampler_, ctx.image_view(history_read_), ctx.layout(history_read_)};
     VkDescriptorImageInfo ao_info{sampler_, ctx.image_view(state.ao_handle), ctx.layout(state.ao_handle)};
-    VkDescriptorImageInfo image_infos[4] = {current_info, velocity_info, history_info, ao_info};
-    update_set_if_changed(ctx_->device(), sets_[state.frame_index], image_infos, 4,
+    VkDescriptorImageInfo depth_info{sampler_, ctx.image_view(state.scene_depth_resolve_handle),
+                                     ctx.layout(state.scene_depth_resolve_handle)};
+    VkDescriptorImageInfo image_infos[5] = {current_info, velocity_info, history_info, ao_info, depth_info};
+    update_set_if_changed(ctx_->device(), sets_[state.frame_index], image_infos, 5,
                           cached_views_[state.frame_index].data(), cached_layouts_[state.frame_index].data());
 
     VkClearValue clear_color;
@@ -659,8 +666,18 @@ void TaaPass::record(RecordContext& ctx, RenderState& state)
     {
         feedback = static_cast<float>(std::atof(override_value));
     }
-    const glm::vec4 taa_params(history_valid_ ? feedback : 0.0f, state.ao_strength, state.jitter_velocity.x,
-                               state.jitter_velocity.y);
+    // Mirrors the push_constant block in taa.frag.glsl: the feedback/AO/jitter
+    // vector plus the near/far planes the shader needs to linearize the depth it
+    // uses for the disocclusion test.
+    struct TaaParams
+    {
+        glm::vec4 params;
+        glm::vec4 proj;
+    };
+    TaaParams taa_params{};
+    taa_params.params = glm::vec4(history_valid_ ? feedback : 0.0f, state.ao_strength, state.jitter_velocity.x,
+                                  state.jitter_velocity.y);
+    taa_params.proj = glm::vec4(state.camera->near_plane(), state.camera->far_plane(), 0.0f, 0.0f);
     vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(taa_params), &taa_params);
     vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.layout(), 0, 1,
                             &sets_[state.frame_index], 0, nullptr);

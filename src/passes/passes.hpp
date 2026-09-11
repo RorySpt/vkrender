@@ -151,8 +151,8 @@ private:
     // because the set being written is per-frame (sets_[frame_index]); a single
     // shared cache would let frame 0's write suppress frame 1's, leaving
     // sets_[1] never initialized.
-    std::array<std::array<VkImageView, 4>, kMaxFramesInFlight> cached_views_{};
-    std::array<std::array<VkImageLayout, 4>, kMaxFramesInFlight> cached_layouts_{};
+    std::array<std::array<VkImageView, 5>, kMaxFramesInFlight> cached_views_{};
+    std::array<std::array<VkImageLayout, 5>, kMaxFramesInFlight> cached_layouts_{};
 };
 
 // Multi-stage bloom: the HDR input is downsampled through half / quarter /

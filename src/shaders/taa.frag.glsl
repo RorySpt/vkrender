@@ -8,10 +8,19 @@ layout(set = 0, binding = 0) uniform sampler2D uCurrent;  // resolved HDR color
 layout(set = 0, binding = 1) uniform sampler2D uVelocity; // screen-space motion (UV)
 layout(set = 0, binding = 2) uniform sampler2D uHistory;  // previous TAA result
 layout(set = 0, binding = 3) uniform sampler2D uAo;       // current-frame ambient occlusion
+layout(set = 0, binding = 4) uniform sampler2D uDepth;    // resolved (single-sample) scene depth
 
 layout(push_constant) uniform PushConstants {
     vec4 params; // x = static feedback, y = AO strength, zw = static-pixel jitter velocity (UV)
+    vec4 proj;   // x = near plane, y = far plane, zw = unused
 } pc;
+
+// Window depth -> positive view distance (reverse-Z, zero-to-one depth range).
+float linearDepth(float d) {
+    float near = pc.proj.x;
+    float far = pc.proj.y;
+    return (near * far) / max(far - d * (far - near), 1e-6);
+}
 
 vec3 currentSample(vec2 uv) {
     float ao = mix(1.0, texture(uAo, uv).r, pc.params.y);
@@ -68,6 +77,23 @@ void main() {
         float feedback = mix(pc.params.x, 0.72, smoothstep(0.3, 6.0, motionPixels));
         if (any(lessThan(historyUv, vec2(0.0))) || any(greaterThan(historyUv, vec2(1.0))))
             feedback = 0.0;
+
+        // Disocclusion test. The motion vector is derived from the previous
+        // transforms, so it is only meaningful for geometry that was already
+        // visible: where the reprojected position was a different surface (a
+        // moving object uncovering the background, a thin silhouette, or a
+        // rotating view whose screen-space motion the vector does not fully
+        // describe), the history holds unrelated color and the neighborhood clamp
+        // can only bake it in. Compare the current depth against the depth at the
+        // reprojected position and drop the history when they disagree.
+        float current_linear = linearDepth(texture(uDepth, inUv).r);
+        float history_linear = linearDepth(texture(uDepth, clamp(historyUv, vec2(0.0), vec2(1.0))).r);
+        // Scale the tolerance with distance: a fixed world-space epsilon is too
+        // tight close up and too loose far away.
+        float depth_tolerance = max(0.05 * current_linear, 0.02);
+        if (abs(history_linear - current_linear) > depth_tolerance)
+            feedback = 0.0;
+
         result = mix(cur, clamped, feedback);
     }
     outColor = vec4(result, 1.0);
