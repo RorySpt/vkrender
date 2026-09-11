@@ -301,7 +301,19 @@ void ShadowPass::record(RecordContext& ctx, RenderState& state)
 
     // Render one depth layer per cascade, each with its own light view-projection
     // and its own culled draw list.
-    for (uint32_t c = 0; c < kVkShadowCascades; ++c)
+    //
+    // VKENGINE_SHADOW_CASCADES limits how many layers are drawn. It is a diagnostic
+    // for splitting the shadow cost: comparing 3 cascades against 1, and against a
+    // run where the cull views are empty, separates "the cascades rasterize a lot of
+    // geometry" from "the 2048x2048 depth targets cost a lot to clear and write".
+    // The skipped layers keep whatever the previous frame wrote, so the image is
+    // wrong - that is fine, the pass timing is what is being read.
+    uint32_t cascade_count = kVkShadowCascades;
+    if (const char* override_value = std::getenv("VKENGINE_SHADOW_CASCADES"))
+    {
+        cascade_count = std::min(kVkShadowCascades, static_cast<uint32_t>(std::max(0, std::atoi(override_value))));
+    }
+    for (uint32_t c = 0; c < cascade_count; ++c)
     {
         VkRenderingAttachmentInfo depth_att = rendering_attachment(
             state.shadow_cascade_views[c], ctx.layout(shadow_handle_), VK_ATTACHMENT_LOAD_OP_CLEAR,
