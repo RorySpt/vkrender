@@ -140,6 +140,13 @@ add_executable(test_subresource
 target_include_directories(test_subresource PRIVATE "${CMAKE_SOURCE_DIR}/src")
 vkengine_enable_warnings(test_subresource)
 add_test(NAME subresource COMMAND test_subresource)
+add_executable(test_barrier_rules
+  tests/test_barrier_rules.cpp
+)
+target_include_directories(test_barrier_rules PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(test_barrier_rules PRIVATE Vulkan::Headers VulkanMemoryAllocator glm::glm)
+vkengine_enable_warnings(test_barrier_rules)
+add_test(NAME barrier_rules COMMAND test_barrier_rules)
 
 if(VKENGINE_ENABLE_GPU_TESTS)
   add_test(NAME validation_smoke COMMAND vkengine --smoke-test)

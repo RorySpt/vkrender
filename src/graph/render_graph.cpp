@@ -4,6 +4,7 @@
 #include "core/vk_context.hpp"
 #include "core/vk_helpers.hpp"
 #include "graph/aliasing.hpp"
+#include "graph/barrier_rules.hpp"
 #include "graph/graph_compiler.hpp"
 
 #include <algorithm>
@@ -140,7 +141,7 @@ ResourceHandle RenderGraph::create_image(std::string_view name, const ImageDesc&
     r.image = image;
     r.view = view;
     r.states.resize(static_cast<size_t>(desc.mips) * desc.layers);
-    for (ResourceRecord::SubresourceState& state : r.states)
+    for (ImageState& state : r.states)
         state.layout = initialLayout;
     resources_.push_back(std::move(r));
     return static_cast<ResourceHandle>(resources_.size() - 1);
@@ -499,27 +500,15 @@ void RenderGraph::insert_barriers(const PassRecord& pass, VkCommandBuffer cmd)
         if (use.is_buffer)
         {
             BufferRecord& r = buffers_[use.index];
-            VkPipelineStageFlags2 src_stage = r.last_stage;
-            VkAccessFlags2 src_access = r.last_access;
-            bool needs_barrier = false;
-
-            if (r.last_stage == 0 && r.last_access == 0)
-            {
-                // First touch: nothing to wait for.
-            }
-            else if (r.last_stage != use.spec.stage || r.last_access != use.spec.access || r.last_was_write ||
-                     use.spec.is_write)
-            {
-                // Layout is irrelevant for buffers; a barrier is required on any
-                // stage/access change and whenever a write is involved (WAR/WAW).
-                needs_barrier = true;
-            }
+            // Buffers carry no layout, so the decision is stage/access plus the
+            // write flags; see graph/barrier_rules.hpp (unit tested).
+            const bool needs_barrier = decide_buffer_barrier(r.state, use.spec);
 
             if (needs_barrier)
             {
                 VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-                barrier.srcStageMask = src_stage;
-                barrier.srcAccessMask = src_access;
+                barrier.srcStageMask = r.state.stage;
+                barrier.srcAccessMask = r.state.access;
                 barrier.dstStageMask = use.spec.stage;
                 barrier.dstAccessMask = use.spec.access;
                 barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -530,58 +519,31 @@ void RenderGraph::insert_barriers(const PassRecord& pass, VkCommandBuffer cmd)
                 buffer_barriers.push_back(barrier);
             }
 
-            r.last_stage = use.spec.stage;
-            r.last_access = use.spec.access;
-            r.last_was_write = use.spec.is_write;
+            apply_buffer_use(r.state, use.spec);
         }
         else
         {
             ResourceRecord& r = resources_[use.index];
+            const bool has_alias_predecessor = !r.alias_predecessors.empty();
             for (uint32_t layer = use.range.base_layer; layer < use.range.base_layer + use.range.layer_count;
                  ++layer)
             {
                 for (uint32_t mip = use.range.base_mip; mip < use.range.base_mip + use.range.mip_count; ++mip)
                 {
-                    ResourceRecord::SubresourceState& state = r.states[layer * r.desc.mips + mip];
-                    VkPipelineStageFlags2 src_stage = state.last_stage;
-                    VkAccessFlags2 src_access = state.last_access;
-                    VkImageLayout old_layout = state.layout;
-                    bool needs_barrier = false;
+                    ImageState& state = r.states[layer * r.desc.mips + mip];
+                    // All of the hazard logic (first touch, alias handoff, layout or
+                    // access change, write-after-write, read-after-write) lives in
+                    // graph/barrier_rules.hpp, where tests can reach it.
+                    const ImageBarrierDecision decision = decide_image_barrier(state, use.spec, has_alias_predecessor);
 
-                    if (state.layout == VK_IMAGE_LAYOUT_UNDEFINED)
-                    {
-                        // A first touch normally only needs a layout transition. If
-                        // this range was occupied by an earlier transient, Vulkan also
-                        // requires a memory dependency between the alias lifetimes.
-                        if (!r.alias_predecessors.empty())
-                        {
-                            src_stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-                            src_access = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-                        }
-                        else
-                        {
-                            src_stage = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
-                            src_access = 0;
-                        }
-                        old_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-                        needs_barrier = true;
-                    }
-                    else if (state.layout != use.spec.layout || state.last_access != use.spec.access ||
-                             state.last_was_write || use.spec.is_write)
-                    {
-                        // Barrier on any layout/access change and on every write so that
-                        // write->write and read->write hazards are synchronized.
-                        needs_barrier = true;
-                    }
-
-                    if (needs_barrier)
+                    if (decision.needed)
                     {
                         VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-                        barrier.srcStageMask = src_stage;
-                        barrier.srcAccessMask = src_access;
+                        barrier.srcStageMask = decision.src_stage;
+                        barrier.srcAccessMask = decision.src_access;
                         barrier.dstStageMask = use.spec.stage;
                         barrier.dstAccessMask = use.spec.access;
-                        barrier.oldLayout = old_layout;
+                        barrier.oldLayout = decision.old_layout;
                         barrier.newLayout = use.spec.layout;
                         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -590,10 +552,7 @@ void RenderGraph::insert_barriers(const PassRecord& pass, VkCommandBuffer cmd)
                         image_barriers.push_back(barrier);
                     }
 
-                    state.layout = use.spec.layout;
-                    state.last_stage = use.spec.stage;
-                    state.last_access = use.spec.access;
-                    state.last_was_write = use.spec.is_write;
+                    apply_image_use(state, use.spec);
                 }
             }
         }
@@ -613,11 +572,11 @@ void RenderGraph::insert_barriers(const PassRecord& pass, VkCommandBuffer cmd)
 void RenderGraph::insert_present_barrier(VkCommandBuffer cmd, ResourceHandle handle)
 {
     ResourceRecord& r = resources_[handle];
-    ResourceRecord::SubresourceState& state = r.states[0];
+    ImageState& state = r.states[0];
 
     VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    barrier.srcStageMask = state.last_stage;
-    barrier.srcAccessMask = state.last_access;
+    barrier.srcStageMask = state.stage;
+    barrier.srcAccessMask = state.access;
     barrier.dstStageMask = VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT;
     barrier.dstAccessMask = 0;
     barrier.oldLayout = state.layout;

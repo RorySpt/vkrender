@@ -2,6 +2,7 @@
 
 #include "core/vk_types.hpp"
 #include "graph/access.hpp"
+#include "graph/barrier_rules.hpp"
 #include "graph/subresource.hpp"
 #include "rhi/resource_pool.hpp"
 
@@ -121,14 +122,6 @@ public:
 private:
     struct ResourceRecord
     {
-        struct SubresourceState
-        {
-            VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
-            VkPipelineStageFlags2 last_stage = 0;
-            VkAccessFlags2 last_access = 0;
-            bool last_was_write = false;
-        };
-
         std::string name;
         ImageDesc desc;
         bool external = false;
@@ -137,7 +130,7 @@ private:
         // pass indices (in declaration order) of every use
         std::vector<std::pair<uint32_t, UsageSpec>> used_by;
         // Recording-time state, independently tracked for every mip/layer.
-        std::vector<SubresourceState> states;
+        std::vector<ImageState> states;
         // Last-use passes of earlier images that reuse an overlapping range in
         // the same alias heap. Their accesses must happen before our first use.
         std::vector<uint32_t> alias_predecessors;
@@ -150,9 +143,7 @@ private:
         std::string name;
         VkBuffer buffer = VK_NULL_HANDLE;
         std::vector<std::pair<uint32_t, UsageSpec>> used_by;
-        VkPipelineStageFlags2 last_stage = 0;
-        VkAccessFlags2 last_access = 0;
-        bool last_was_write = false;
+        BufferState state;
     };
 
     struct Use
