@@ -1,5 +1,9 @@
 #version 450
 
+// Indexing a descriptor array (the per-view indirect/count buffers) with a
+// non-constant index requires the non-uniform qualifier.
+#extension GL_EXT_nonuniform_qualifier : require
+
 layout(local_size_x = 64) in;
 
 struct ObjectData {
@@ -28,48 +32,31 @@ struct DrawCommand {
     uint firstInstance;
 };
 
-layout(set = 0, binding = 0) uniform SceneUBO {
-    mat4 view_proj;
-    mat4 prev_view_proj;
-    vec4 jitter;       // xy = current NDC jitter (TAA)
-    vec4 prev_jitter;   // xy = previous frame's NDC jitter
-    mat4 light_vp;
-    vec4 camera_pos;
-    vec4 light_dir;
-    vec4 light_color;
-    vec4 ambient;
-    mat4 light_vp1;
-    mat4 light_vp2;
-    vec4 cascade_splits;
-    vec4 misc;  // x = object count, y = point light count
-} ubo;
+layout(set = 0, binding = 0) readonly buffer ObjectBuffer { ObjectData objects[]; };
+layout(set = 0, binding = 1) readonly buffer MeshBuffer { MeshData meshes[]; };
+// Per-view command buffers: one entry per cull view (0 = camera, 1..3 = shadow
+// cascades). The render graph declares a use for every element, so writes are
+// synchronized before any consumer reads them.
+layout(set = 0, binding = 2) writeonly buffer IndirectBuffer { DrawCommand commands[]; } indirects[];
+layout(set = 0, binding = 3) buffer CountBuffer { uint drawCount; } counts[];
 
-layout(set = 1, binding = 0) readonly buffer ObjectBuffer { ObjectData objects[]; };
-layout(set = 1, binding = 1) readonly buffer MeshBuffer { MeshData meshes[]; };
-layout(set = 1, binding = 2) writeonly buffer IndirectBuffer { DrawCommand commands[]; };
-layout(set = 1, binding = 3) buffer CountBuffer { uint drawCount; };
-
-// Frustum planes (inward normals) extracted from the clip matrix.
-vec4 planes[6];
-
-void extractPlanes(mat4 m) {
-    vec4 row0 = vec4(m[0].x, m[1].x, m[2].x, m[3].x);
-    vec4 row1 = vec4(m[0].y, m[1].y, m[2].y, m[3].y);
-    vec4 row2 = vec4(m[0].z, m[1].z, m[2].z, m[3].z);
-    vec4 row3 = vec4(m[0].w, m[1].w, m[2].w, m[3].w);
-    planes[0] = row3 + row0; // left:  clip.x + clip.w >= 0
-    planes[1] = row3 - row0; // right: clip.w - clip.x >= 0
-    planes[2] = row3 + row1; // bottom: clip.y + clip.w >= 0
-    planes[3] = row3 - row1; // top:    clip.w - clip.y >= 0
-    planes[4] = row2;        // near:   clip.z >= 0
-    planes[5] = row3 - row2; // far:    clip.w - clip.z >= 0
-}
+// One dispatch culls the scene against a single view. The planes are extracted on
+// the CPU so the shader does not have to redo it per invocation, and so the
+// camera view can use its jittered matrix while the cascades use the light ones.
+layout(push_constant, std430) uniform CullPC {
+    vec4 planes[6];   // world space, xyz = inward normal, w = distance
+    vec4 camera_pos;  // xyz = eye position, used for the LOD distance
+    int  use_lod;     // 1 = pick LOD from angular size; 0 = force mesh_id (LOD0)
+    float lod_threshold;
+    int  view_index;  // which indirect/count buffer this dispatch writes
+    int  pad;
+} pc;
 
 bool sphereVisible(vec3 center, float radius) {
     for (int i = 0; i < 6; ++i) {
         // Plane equation n.x + d = 0; inside when >= 0. Cull when the whole
         // sphere is on the outside (signed distance < -radius).
-        if (dot(planes[i].xyz, center) + planes[i].w < -radius) {
+        if (dot(pc.planes[i].xyz, center) + pc.planes[i].w < -radius) {
             return false;
         }
     }
@@ -78,25 +65,24 @@ bool sphereVisible(vec3 center, float radius) {
 
 void main() {
     uint i = gl_GlobalInvocationID.x;
-    if (i >= uint(ubo.misc.x)) return;
-    extractPlanes(ubo.view_proj);
-
     ObjectData obj = objects[i];
     // Skip transparent objects: they are drawn separately (alpha-blended,
     // back-to-front) in the transparent pass, not in the opaque indirect draw.
-    if (obj.color.a >= 1.0 && sphereVisible(obj.bounds.xyz, obj.bounds.w)) {
-        uint slot = atomicAdd(drawCount, 1);
-        MeshData mesh = meshes[obj.mesh_id];
-        float angularRadius = obj.bounds.w / max(length(ubo.camera_pos.xyz - obj.bounds.xyz), 0.001);
-        if (mesh.counts.w != 0xffffffffu && angularRadius < 0.045) {
+    if (obj.color.a < 1.0 || !sphereVisible(obj.bounds.xyz, obj.bounds.w)) return;
+
+    uint slot = atomicAdd(counts[nonuniformEXT(pc.view_index)].drawCount, 1);
+    MeshData mesh = meshes[obj.mesh_id];
+    if (pc.use_lod != 0 && mesh.counts.w != 0xffffffffu) {
+        float angularRadius = obj.bounds.w / max(length(pc.camera_pos.xyz - obj.bounds.xyz), 0.001);
+        if (angularRadius < pc.lod_threshold) {
             mesh = meshes[mesh.counts.w];
         }
-        DrawCommand cmd;
-        cmd.indexCount = mesh.counts.x;
-        cmd.instanceCount = 1;
-        cmd.firstIndex = mesh.counts.y;
-        cmd.vertexOffset = int(mesh.counts.z);
-        cmd.firstInstance = i;
-        commands[slot] = cmd;
     }
+    DrawCommand cmd;
+    cmd.indexCount = mesh.counts.x;
+    cmd.instanceCount = 1;
+    cmd.firstIndex = mesh.counts.y;
+    cmd.vertexOffset = int(mesh.counts.z);
+    cmd.firstInstance = i;
+    indirects[nonuniformEXT(pc.view_index)].commands[slot] = cmd;
 }

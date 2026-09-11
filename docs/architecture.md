@@ -33,10 +33,11 @@ vkengine --smoke-test --frames 3 --dump-render-graph render_graph.dot
 ## Renderer data flow
 
 Scene instances live in host-visible per-frame SSBOs. The cull compute pass tests
-bounding spheres, chooses an LOD from projected angular size and emits indexed
-indirect commands. The graphics passes consume the indirect/count buffers for
-shadow and PBR rendering. Tiled light lists are built by compute and consumed by
-the scene fragment shader.
+bounding spheres against one frustum per view and emits indexed indirect commands:
+the camera view (LOD-selecting, feeding the opaque and transparent draws) plus one
+view per shadow cascade, which culls against the light frustum and always uses
+full-detail geometry. Tiled light lists are built by compute and consumed by the
+scene fragment shader.
 
 HDR scene color flows through SSAO, TAA, bloom and ACES tonemapping. Exposure,
 bloom, AO, contrast, saturation and sharpening are adjustable in the debug UI.

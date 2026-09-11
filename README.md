@@ -133,8 +133,6 @@ Render Graph compilation, transient memory and verification details.
   next launch rather than at build time.
 - Set `VKENGINE_LOG=warn` (or `trace`/`info`/`error`/`off`) to change log
   verbosity without rebuilding; Release builds default to `info`.
-- Shadow rendering reuses the camera's cull result, so geometry outside the camera
-  frustum does not cast shadows and cascades inherit the camera's LOD selection.
 - The pipeline cache is written next to the executable
   (`vkengine_pipelines.cache`) on clean shutdown.
 

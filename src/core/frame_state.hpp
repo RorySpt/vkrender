@@ -10,6 +10,22 @@ namespace vkengine
 // Number of directional-light shadow cascades (matches renderer's kShadowCascades).
 inline constexpr uint32_t kVkShadowCascades = 3;
 
+// One frustum the GPU cull pass tests against. View 0 is the camera (drives the
+// opaque/transparent draw lists and LOD selection); views 1..kVkShadowCascades are
+// the light's cascades, which need their own draw lists: reusing the camera's
+// would both miss casters behind the camera and drag the camera's LOD choice into
+// the shadow map.
+inline constexpr uint32_t kVkCullViewCount = 1 + kVkShadowCascades;
+inline constexpr uint32_t kVkCameraCullView = 0;
+
+struct CullView
+{
+    glm::vec4 planes[6]{};    // world space: xyz = inward normal, w = distance
+    glm::mat4 view_proj{1.0f}; // the matrix those planes were derived from
+    VkBuffer indirect = VK_NULL_HANDLE;
+    VkBuffer count = VK_NULL_HANDLE;
+};
+
 // Per-frame GPU resources: command buffer, semaphores/fence, and the host-visible
 // UBO + object/indirect/draw-count buffers with their descriptor sets.
 struct Frame
@@ -33,6 +49,13 @@ struct Frame
     VmaAllocation transparent_indirect_alloc = VK_NULL_HANDLE;
     void* transparent_indirect_mapped = nullptr;
     uint32_t transparent_count = 0;
+    // Per-cascade cull output. The shadow pass draws from these instead of the
+    // camera's indirect_buffer: a cascade must see geometry the camera cannot
+    // (behind it) and must use full-detail geometry, not the camera's LOD pick.
+    VkBuffer cascade_indirect_buffer[kVkShadowCascades] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VmaAllocation cascade_indirect_alloc[kVkShadowCascades] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkBuffer cascade_count_buffer[kVkShadowCascades] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VmaAllocation cascade_count_alloc[kVkShadowCascades] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDescriptorSet object_set = VK_NULL_HANDLE; // set 2
 };
 
@@ -90,6 +113,12 @@ struct RenderState
     float sharpen = 0.25f;
     uint32_t object_count = 0;
     uint32_t frame_index = 0;
+
+    // Per-view cull inputs and outputs, filled by the renderer each frame. The
+    // cull pass writes one indirect/count pair per view; each consumer (scene,
+    // shadow cascade c) draws from its own pair.
+    CullView cull_views[kVkCullViewCount];
+    uint32_t cull_view_count = 0;
 
     // Cross-pass graph wiring: each pass writes its output handle here in its
     // declare() (add order), and downstream passes read the inputs they need.

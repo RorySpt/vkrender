@@ -8,7 +8,10 @@
 namespace vkengine
 {
 
-// Frustum-cull objects into the indirect draw buffer (compute).
+// Frustum-cull objects into per-view indirect draw buffers (compute). One dispatch
+// per cull view: the camera view (LOD-selecting, drives the opaque/transparent
+// draws) and one per shadow cascade (LOD0, so the shadow map never receives a
+// decimated mesh just because the camera is far away).
 class CullPass : public Pass
 {
 public:
@@ -17,6 +20,19 @@ public:
     void declare(ResourceBuilder& b, RenderState& state) override;
     void record(RecordContext& ctx, RenderState& state) override;
     const char* name() const override { return "cull"; }
+
+    // Mirrors the push_constant block in cull.comp.glsl. See the note there for
+    // why std430 is declared explicitly instead of relying on the default layout.
+    struct CullPC
+    {
+        glm::vec4 planes[6];      // world space: xyz = inward normal, w = distance
+        glm::vec4 camera_pos{0.0f}; // xyz = eye position (LOD distance origin)
+        int32_t use_lod = 1;      // 1 = pick LOD by angular size; 0 = force LOD0
+        float lod_threshold = 0.045f;
+        int32_t view_index = 0;
+        int32_t pad = 0;
+    };
+    static_assert(sizeof(CullPC) == 128);
 
 private:
     Pipeline pipeline_;

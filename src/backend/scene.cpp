@@ -43,7 +43,7 @@ glm::mat4 Camera::proj(float aspect) const
 {
     // Use Vulkan's zero-to-one depth range. The viewport has a downward Y axis,
     // so flip the projection's Y scale to keep an upright camera image.
-    glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(60.0f), aspect, 0.1f, 100.0f);
+    glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(fov_degrees_), aspect, near_plane_, far_plane_);
     proj[1][1] *= -1.0f;
     // TAA: subpixel jitter shifts the clip position (in NDC units).
     proj[2][0] += jitter_.x;

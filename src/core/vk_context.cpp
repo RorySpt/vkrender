@@ -219,8 +219,13 @@ void Context::pick_physical_device()
         v13.pNext = &v12;
         features2.pNext = &v13;
         vkGetPhysicalDeviceFeatures2(device, &features2);
+        // Everything create_device() enables must also be verified here, or a
+        // device that lacks one of them passes selection and then fails at
+        // vkCreateDevice (or silently misbehaves under validation).
         if (!v13.dynamicRendering || !v13.synchronization2 || !v12.timelineSemaphore || !v12.drawIndirectCount ||
-            !v12.shaderSampledImageArrayNonUniformIndexing || !features2.features.samplerAnisotropy)
+            !v12.shaderSampledImageArrayNonUniformIndexing || !v12.shaderStorageBufferArrayNonUniformIndexing ||
+            !v12.runtimeDescriptorArray || !v12.descriptorBindingPartiallyBound ||
+            !features2.features.samplerAnisotropy)
         {
             continue;
         }
@@ -306,6 +311,10 @@ void Context::create_device()
     v12.timelineSemaphore = VK_TRUE;
     v12.drawIndirectCount = VK_TRUE;
     v12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+    // cull.comp.glsl indexes a storage buffer array (the per-view indirect/count
+    // buffers) with a view index, which needs this feature, not the sampled-image
+    // one.
+    v12.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
     v12.runtimeDescriptorArray = VK_TRUE;
     v12.descriptorBindingPartiallyBound = VK_TRUE;
 

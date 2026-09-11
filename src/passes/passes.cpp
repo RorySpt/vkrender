@@ -110,7 +110,10 @@ void CullPass::create(Context& ctx, RenderState& state)
         spdlog::critical("Failed to compile cull shader");
         std::abort();
     }
-    pipeline_ = Pipeline::create_compute(ctx, cs, {state.scene_ubo_layout, state.scene_object_layout});
+    // The view frustum arrives through the push constant block, so the UBO is no
+    // longer bound here.
+    VkPushConstantRange push_constant{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CullPC)};
+    pipeline_ = Pipeline::create_compute(ctx, cs, {state.scene_object_layout}, &push_constant, 1);
 }
 
 void CullPass::destroy(Context& ctx) { pipeline_.destroy(ctx.device()); }
@@ -118,36 +121,65 @@ void CullPass::destroy(Context& ctx) { pipeline_.destroy(ctx.device()); }
 void CullPass::declare(ResourceBuilder& b, RenderState& state)
 {
     Frame& frame = *state.frame;
-    // The draw count is reset with vkCmdFillBuffer before the dispatch; the
-    // transfer -> compute transition between the two is inserted by the pass
-    // itself, so only the final states are declared here.
+    // The draw counts are reset with vkCmdFillBuffer before each dispatch; that
+    // transfer -> compute transition is inserted by this pass itself, so only the
+    // final states are declared here.
     b.write_buffer(frame.draw_count_buffer, BufferUsage::StorageWrite);
     b.write_buffer(frame.indirect_buffer, BufferUsage::StorageWrite);
+    for (uint32_t view = 0; view < state.cull_view_count; ++view)
+    {
+        if (state.cull_views[view].count != VK_NULL_HANDLE)
+            b.write_buffer(state.cull_views[view].count, BufferUsage::StorageWrite);
+        if (state.cull_views[view].indirect != VK_NULL_HANDLE)
+            b.write_buffer(state.cull_views[view].indirect, BufferUsage::StorageWrite);
+    }
     b.read_buffer(frame.object_buffer, BufferUsage::StorageRead);
 }
 
 void CullPass::record(RecordContext& ctx, RenderState& state)
 {
     Frame& frame = *state.frame;
-    // Reset the draw count before the culling pass accumulates into it.
-    vkCmdFillBuffer(ctx.cmd(), frame.draw_count_buffer, 0, sizeof(uint32_t), 0);
-    VkBufferMemoryBarrier2 reset_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-    reset_barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    reset_barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    reset_barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-    reset_barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-    reset_barrier.buffer = frame.draw_count_buffer;
-    reset_barrier.offset = 0;
-    reset_barrier.size = VK_WHOLE_SIZE;
-    VkDependencyInfo reset_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    reset_dep.bufferMemoryBarrierCount = 1;
-    reset_dep.pBufferMemoryBarriers = &reset_barrier;
-    vkCmdPipelineBarrier2(ctx.cmd(), &reset_dep);
+    VkCommandBuffer cmd = ctx.cmd();
+    const uint32_t groups = (state.object_count + kWorkgroup - 1) / kWorkgroup;
 
-    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.pipeline());
-    VkDescriptorSet sets[2] = {frame.ubo_set, frame.object_set};
-    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.layout(), 0, 2, sets, 0, nullptr);
-    vkCmdDispatch(ctx.cmd(), (state.object_count + kWorkgroup - 1) / kWorkgroup, 1, 1);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.pipeline());
+    VkDescriptorSet set = frame.object_set;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.layout(), 0, 1, &set, 0, nullptr);
+
+    for (uint32_t view = 0; view < state.cull_view_count; ++view)
+    {
+        const CullView& cull = state.cull_views[view];
+        if (cull.count == VK_NULL_HANDLE || cull.indirect == VK_NULL_HANDLE)
+            continue;
+
+        // Reset this view's draw count before accumulating into it.
+        vkCmdFillBuffer(cmd, cull.count, 0, sizeof(uint32_t), 0);
+        VkBufferMemoryBarrier2 reset_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+        reset_barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        reset_barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        reset_barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        reset_barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        reset_barrier.buffer = cull.count;
+        reset_barrier.offset = 0;
+        reset_barrier.size = VK_WHOLE_SIZE;
+        VkDependencyInfo reset_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        reset_dep.bufferMemoryBarrierCount = 1;
+        reset_dep.pBufferMemoryBarriers = &reset_barrier;
+        vkCmdPipelineBarrier2(cmd, &reset_dep);
+
+        CullPC pc{};
+        for (uint32_t plane = 0; plane < 6; ++plane)
+            pc.planes[plane] = cull.planes[plane];
+        pc.camera_pos = glm::vec4(state.camera->eye(), 1.0f);
+        // Only the camera view may substitute a lower-detail mesh: the shadow
+        // cascades must always rasterize the full-resolution geometry.
+        pc.use_lod = (view == kVkCameraCullView) ? 1 : 0;
+        pc.view_index = static_cast<int32_t>(view);
+        vkCmdPushConstants(cmd, pipeline_.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+
+        if (groups > 0)
+            vkCmdDispatch(cmd, groups, 1, 1);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -181,17 +213,16 @@ void ClusterPass::declare(ResourceBuilder& b, RenderState& state)
 void ClusterPass::record(RecordContext& ctx, RenderState& state)
 {
     Frame& frame = *state.frame;
-    // The camera's vertical fov / near / far (must match Camera::proj). Used only
-    // for the light -> screen-space footprint; the fragment shader derives the
-    // tile from gl_FragCoord + the tile size carried in the UBO.
-    constexpr float k_fov_deg = 60.0f;
+    // The camera's vertical fov / near / far (single source of truth in Camera).
+    // Used only for the light -> screen-space footprint; the fragment shader
+    // derives the tile from gl_FragCoord + the tile size carried in the UBO.
     constexpr uint32_t tile_px = 16;
-    float tan_half = std::tan(glm::radians(k_fov_deg * 0.5f));
+    float tan_half = std::tan(glm::radians(state.camera->fov_degrees()) * 0.5f);
     float aspect = static_cast<float>(state.extent.width) / static_cast<float>(std::max(1u, state.extent.height));
     ClusterPC pc{
         glm::vec4(static_cast<float>(state.extent.width), static_cast<float>(state.extent.height),
                   static_cast<float>(tile_px), static_cast<float>(tile_px)),
-        glm::vec4(tan_half, tan_half * aspect, 0.1f, 100.0f)};
+        glm::vec4(tan_half, tan_half * aspect, state.camera->near_plane(), state.camera->far_plane())};
 
     vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.pipeline());
     vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
@@ -241,10 +272,13 @@ void ShadowPass::declare(ResourceBuilder& b, RenderState& state)
     shadow_handle_ = b.add_external_image("shadowMap", state.shadow_image, state.shadow_view, desc,
                                           VK_IMAGE_LAYOUT_UNDEFINED, ResourceUsage::DepthWrite);
     state.shadow_handle = shadow_handle_;
-    // The indirect command + count buffers written by the cull pass: the graph
-    // inserts the compute -> draw-indirect barrier here.
-    b.read_buffer(frame.indirect_buffer, BufferUsage::IndirectRead);
-    b.read_buffer(frame.draw_count_buffer, BufferUsage::IndirectRead);
+    // Each cascade draws from its own cull result (see CullPass), so the graph
+    // inserts a compute -> draw-indirect barrier per cascade here.
+    for (uint32_t cascade = 0; cascade < kVkShadowCascades; ++cascade)
+    {
+        b.read_buffer(frame.cascade_indirect_buffer[cascade], BufferUsage::IndirectRead);
+        b.read_buffer(frame.cascade_count_buffer[cascade], BufferUsage::IndirectRead);
+    }
     b.read_buffer(frame.object_buffer, BufferUsage::StorageRead);
 }
 
@@ -257,8 +291,9 @@ void ShadowPass::record(RecordContext& ctx, RenderState& state)
     VkDescriptorSet shadow_set = frame.object_set;
     VkDeviceSize zero = 0;
 
-    // Render one depth layer per cascade, each with its own light view-projection.
-    for (uint32_t c = 0; c < 3; ++c)
+    // Render one depth layer per cascade, each with its own light view-projection
+    // and its own culled draw list.
+    for (uint32_t c = 0; c < kVkShadowCascades; ++c)
     {
         VkRenderingAttachmentInfo depth_att = rendering_attachment(
             state.shadow_cascade_views[c], ctx.layout(shadow_handle_), VK_ATTACHMENT_LOAD_OP_CLEAR,
@@ -273,7 +308,7 @@ void ShadowPass::record(RecordContext& ctx, RenderState& state)
                                 nullptr);
         vkCmdBindVertexBuffers(ctx.cmd(), 0, 1, &state.geometry_vertex_buffer, &zero);
         vkCmdBindIndexBuffer(ctx.cmd(), state.geometry_index_buffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.indirect_buffer, 0, frame.draw_count_buffer, 0,
+        vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.cascade_indirect_buffer[c], 0, frame.cascade_count_buffer[c], 0,
                                       state.object_count, sizeof(VkDrawIndexedIndirectCommand));
         vkCmdEndRendering(ctx.cmd());
     }

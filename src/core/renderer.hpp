@@ -76,6 +76,9 @@ private:
     static constexpr uint32_t kBindlessTextureCount = 16;
     static constexpr uint32_t kShadowMapSize = 2048;
     static constexpr uint32_t kShadowCascades = 3;
+    // One cull view per shadow cascade plus the camera view; see frame_state.hpp.
+    static constexpr uint32_t kCullViewCount = kVkCullViewCount;
+    static_assert(kCullViewCount == 1 + kShadowCascades, "cull view table must match the cascade count");
     static constexpr uint32_t kMaxPasses = 9; // cull, cluster, shadow, scene, ssao, taa, bloom, post, ui
     static constexpr uint32_t kCullWorkgroup = 64;
     static constexpr uint32_t kMaxPointLights = 64;
@@ -112,6 +115,9 @@ private:
     void build_mesh_data();
     void destroy_geometry();
     void update_scene_uniforms(Frame& frame, float aspect, const glm::vec3& eye);
+    // Extracts the six world-space frustum planes (inward normals) from a
+    // view-projection matrix, in the same order cull.comp.glsl expects.
+    static void extract_frustum_planes(const glm::mat4& view_proj, glm::vec4 out_planes[6]);
     void init_im_gui();
     void destroy_im_gui();
     void begin_im_gui_frame();

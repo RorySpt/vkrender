@@ -93,12 +93,23 @@ public:
     glm::mat4 proj(float aspect) const;
     glm::vec3 eye() const;
 
+    // Single source of truth for the projection parameters. The shadow cascade
+    // splits and the tiled-light cluster grid both have to agree with what proj()
+    // builds; they used to repeat the same literals in three files, so changing
+    // the FOV or the depth range silently desynchronized them.
+    float fov_degrees() const { return fov_degrees_; }
+    float near_plane() const { return near_plane_; }
+    float far_plane() const { return far_plane_; }
+
 private:
     float yaw_ = 0.16f;
     float pitch_ = 0.16f;
     float distance_ = 19.5f;
     glm::vec3 target_{0.0f, 2.35f, 0.0f};
     glm::vec2 jitter_{0.0f, 0.0f}; // TAA subpixel jitter (NDC units)
+    float fov_degrees_ = 60.0f;
+    float near_plane_ = 0.1f;
+    float far_plane_ = 100.0f;
 };
 
 // Cube + ground-plane geometry, procedural textures, and the data-driven scene

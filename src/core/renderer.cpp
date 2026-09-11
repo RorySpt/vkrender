@@ -584,29 +584,79 @@ void Renderer::create_object_buffers()
                            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, frame.transparent_indirect_buffer,
                            frame.transparent_indirect_alloc, frame.transparent_indirect_mapped);
 
+        // One indirect/count pair per shadow cascade. These are GPU-written and
+        // reset by vkCmdFillBuffer at the start of every cull dispatch, so their
+        // initial contents never need to be defined on the CPU.
+        for (uint32_t cascade = 0; cascade < kShadowCascades; ++cascade)
+        {
+            VkBufferCreateInfo cascade_indirect_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+            cascade_indirect_ci.size = object_count() * sizeof(VkDrawIndexedIndirectCommand);
+            cascade_indirect_ci.usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+            VmaAllocationCreateInfo cascade_indirect_alloc_info{};
+            cascade_indirect_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+            VK_CHECK(vmaCreateBuffer(ctx_.allocator(), &cascade_indirect_ci, &cascade_indirect_alloc_info,
+                                     &frame.cascade_indirect_buffer[cascade], &frame.cascade_indirect_alloc[cascade],
+                                     nullptr));
+
+            VkBufferCreateInfo cascade_count_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+            cascade_count_ci.size = sizeof(uint32_t);
+            cascade_count_ci.usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            VmaAllocationCreateInfo cascade_count_alloc_info{};
+            cascade_count_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+            VK_CHECK(vmaCreateBuffer(ctx_.allocator(), &cascade_count_ci, &cascade_count_alloc_info,
+                                     &frame.cascade_count_buffer[cascade], &frame.cascade_count_alloc[cascade],
+                                     nullptr));
+        }
+
+        // Binding 0/1 are single buffers; bindings 2/3 are arrays indexed by the
+        // cull view (0 = camera, 1..kShadowCascades = cascades).
         VkDescriptorBufferInfo objects_info{frame.object_buffer, 0, VK_WHOLE_SIZE};
         VkDescriptorBufferInfo meshes_info{mesh_data_buffer_, 0, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo indirect_info{frame.indirect_buffer, 0, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo count_info{frame.draw_count_buffer, 0, VK_WHOLE_SIZE};
+        VkDescriptorBufferInfo indirect_infos[kCullViewCount]{};
+        VkDescriptorBufferInfo count_infos[kCullViewCount]{};
+        indirect_infos[kVkCameraCullView] = {frame.indirect_buffer, 0, VK_WHOLE_SIZE};
+        count_infos[kVkCameraCullView] = {frame.draw_count_buffer, 0, VK_WHOLE_SIZE};
+        for (uint32_t cascade = 0; cascade < kShadowCascades; ++cascade)
+        {
+            const uint32_t view = 1 + cascade;
+            indirect_infos[view] = {frame.cascade_indirect_buffer[cascade], 0, VK_WHOLE_SIZE};
+            count_infos[view] = {frame.cascade_count_buffer[cascade], 0, VK_WHOLE_SIZE};
+        }
         VkWriteDescriptorSet writes[4] = {
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 0, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &objects_info, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 1, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &meshes_info, nullptr},
-            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 2, 0, 1,
-             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &indirect_info, nullptr},
-            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 3, 0, 1,
-             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &count_info, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 2, 0, kCullViewCount,
+             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, indirect_infos, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 3, 0, kCullViewCount,
+             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, count_infos, nullptr},
         };
         vkUpdateDescriptorSets(ctx_.device(), 4, writes, 0, nullptr);
     }
-    spdlog::info("Object/indirect buffers + set 2 created ({} objects)", object_count());
+    spdlog::info("Object/indirect buffers + set 2 created ({} objects, {} cull views)", object_count(), kCullViewCount);
 }
 
 void Renderer::destroy_object_buffers()
 {
     for (Frame& frame : frames_)
     {
+        for (uint32_t cascade = 0; cascade < kShadowCascades; ++cascade)
+        {
+            if (frame.cascade_count_buffer[cascade])
+            {
+                vkDestroyBuffer(ctx_.device(), frame.cascade_count_buffer[cascade], nullptr);
+                vmaFreeMemory(ctx_.allocator(), frame.cascade_count_alloc[cascade]);
+                frame.cascade_count_buffer[cascade] = VK_NULL_HANDLE;
+            }
+            if (frame.cascade_indirect_buffer[cascade])
+            {
+                vkDestroyBuffer(ctx_.device(), frame.cascade_indirect_buffer[cascade], nullptr);
+                vmaFreeMemory(ctx_.allocator(), frame.cascade_indirect_alloc[cascade]);
+                frame.cascade_indirect_buffer[cascade] = VK_NULL_HANDLE;
+            }
+        }
         if (frame.transparent_indirect_buffer)
         {
             vkDestroyBuffer(ctx_.device(), frame.transparent_indirect_buffer, nullptr);
@@ -793,23 +843,26 @@ void Renderer::create_descriptors()
     writes[5].pImageInfo = &env_info;
     vkUpdateDescriptorSets(device, 6, writes, 0, nullptr);
 
-    // Set 2: per-frame object/mesh/indirect SSBOs, shared by culling compute,
-    // scene and shadow passes.
+    // Set 2: per-frame object/mesh SSBOs plus one indirect/count buffer per cull
+    // view. cull.comp.glsl indexes the last two bindings by view, so they are
+    // descriptor arrays rather than single buffers.
     VkDescriptorSetLayoutBinding object_binding = desc_set_layout_binding(
         0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT);
     VkDescriptorSetLayoutBinding mesh_binding = desc_set_layout_binding(
         1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT);
-    VkDescriptorSetLayoutBinding indirect_binding =
-        desc_set_layout_binding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
-    VkDescriptorSetLayoutBinding count_binding =
-        desc_set_layout_binding(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
+    VkDescriptorSetLayoutBinding indirect_binding = desc_set_layout_binding(
+        2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, kCullViewCount);
+    VkDescriptorSetLayoutBinding count_binding = desc_set_layout_binding(
+        3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, kCullViewCount);
     VkDescriptorSetLayoutBinding object_bindings[4] = {object_binding, mesh_binding, indirect_binding, count_binding};
     VkDescriptorSetLayoutCreateInfo object_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     object_layout_ci.bindingCount = 4;
     object_layout_ci.pBindings = object_bindings;
     VK_CHECK(vkCreateDescriptorSetLayout(device, &object_layout_ci, nullptr, &state_.scene_object_layout));
 
-    VkDescriptorPoolSize object_pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxFramesInFlight * 4};
+    const uint32_t object_descriptors_per_set = 2 + 2 * kCullViewCount;
+    VkDescriptorPoolSize object_pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                          kMaxFramesInFlight * object_descriptors_per_set};
     VkDescriptorPoolCreateInfo object_pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     object_pool_ci.maxSets = kMaxFramesInFlight;
     object_pool_ci.poolSizeCount = 1;
@@ -1018,6 +1071,24 @@ void Renderer::destroy_passes()
     shadow_pass_.destroy(ctx_);
     cluster_pass_.destroy(ctx_);
     cull_pass_.destroy(ctx_);
+}
+
+void Renderer::extract_frustum_planes(const glm::mat4& view_proj, glm::vec4 out_planes[6])
+{
+    // glm is column-major, so m[col][row]. Gribb/Hartmann: a plane through the
+    // matrix rows, with inward normals and the inside half-space at >= 0, which is
+    // exactly the test cull.comp.glsl performs. Row order here must stay in sync
+    // with the six plane slots the shader expects.
+    const glm::vec4 row0 = glm::vec4(view_proj[0][0], view_proj[1][0], view_proj[2][0], view_proj[3][0]);
+    const glm::vec4 row1 = glm::vec4(view_proj[0][1], view_proj[1][1], view_proj[2][1], view_proj[3][1]);
+    const glm::vec4 row2 = glm::vec4(view_proj[0][2], view_proj[1][2], view_proj[2][2], view_proj[3][2]);
+    const glm::vec4 row3 = glm::vec4(view_proj[0][3], view_proj[1][3], view_proj[2][3], view_proj[3][3]);
+    out_planes[0] = row3 + row0; // left:   clip.x + clip.w >= 0
+    out_planes[1] = row3 - row0; // right:  clip.w - clip.x >= 0
+    out_planes[2] = row3 + row1; // bottom: clip.y + clip.w >= 0
+    out_planes[3] = row3 - row1; // top:    clip.w - clip.y >= 0
+    out_planes[4] = row2;        // near (reverse-Z): clip.z >= 0
+    out_planes[5] = row3 - row2; // far:    clip.w - clip.z >= 0
 }
 
 void Renderer::update_camera(const App::Input& input)
@@ -1252,8 +1323,11 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     const glm::vec3 light_dir = glm::normalize(glm::vec3(0.5f, 1.0f, 0.3f));
     const glm::mat4 view = camera_.view();
 
-    // 3 cascade splits over the [near, far] range (practical log/uniform blend).
-    constexpr float k_near = 0.1f, k_far = 100.0f;
+    // 3 cascade splits over the camera's depth range (practical log/uniform blend).
+    // Both bounds come from the camera so the cascades always cover exactly what
+    // the projection can see.
+    const float k_near = camera_.near_plane();
+    const float k_far = camera_.far_plane();
     constexpr float k_lambda = 0.5f;
     float cascade_splits_arr[3];
     for (int i = 0; i < 3; ++i)
@@ -1267,7 +1341,7 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     // Build an orthographic light matrix tight to each cascade's frustum slice.
     glm::mat4 light_view = glm::lookAt(light_dir * 25.0f, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
     const glm::mat4 inv_view = glm::inverse(view);
-    const float tan_half_v = std::tan(glm::radians(60.0f) * 0.5f);
+    const float tan_half_v = std::tan(glm::radians(camera_.fov_degrees()) * 0.5f);
     const float tan_half_h = tan_half_v * aspect;
     glm::mat4 cascade_vps[3];
     for (int c = 0; c < 3; ++c)
@@ -1318,6 +1392,20 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     for (int i = 0; i < 3; ++i)
         state_.cascade_light_vps[i] = cascade_vps[i];
 
+    // Per-view cull inputs. The camera view is filled below, once its jittered
+    // matrix exists; the cascades cull against the light frustum so casters
+    // outside the camera frustum still reach the shadow map.
+    state_.cull_views[kVkCameraCullView].count = frame.draw_count_buffer;
+    state_.cull_views[kVkCameraCullView].indirect = frame.indirect_buffer;
+    for (uint32_t cascade = 0; cascade < kShadowCascades; ++cascade)
+    {
+        CullView& view = state_.cull_views[1 + cascade];
+        view.view_proj = cascade_vps[cascade];
+        extract_frustum_planes(cascade_vps[cascade], view.planes);
+        view.count = frame.cascade_count_buffer[cascade];
+        view.indirect = frame.cascade_indirect_buffer[cascade];
+    }
+
     // TAA subpixel jitter: a slightly narrower Halton footprint retains
     // subpixel coverage while avoiding large frame-to-frame jumps that read as
     // camera shake on thin silhouettes and sharp specular highlights.
@@ -1336,6 +1424,10 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     ubo->view_proj = camera_.proj(aspect) * view;
     ubo->prev_view_proj = prev_view_proj_;
     state_.prev_view_proj = prev_view_proj_;
+    // The camera view's planes come from the same jittered matrix the vertex
+    // shader uses, so a culled object can never be one the rasterizer would draw.
+    state_.cull_views[kVkCameraCullView].view_proj = ubo->view_proj;
+    extract_frustum_planes(ubo->view_proj, state_.cull_views[kVkCameraCullView].planes);
     ubo->jitter = glm::vec4(jitter_ndc, 0.0f, 0.0f);
     ubo->prev_jitter = glm::vec4(prev_jitter_, 0.0f, 0.0f);
     ubo->light_vp = cascade_vps[0];
@@ -1427,6 +1519,7 @@ void Renderer::draw_frame()
     state_.camera = &camera_;
     state_.object_count = object_count();
     state_.frame_index = frame_index_;
+    state_.cull_view_count = kCullViewCount;
 
     ResourceHandle present = build_graph(swap_.images()[image_index_], swap_.views()[image_index_]);
     graph_.set_timestamp_pool(timestamp_pool_, frame_index_ * kMaxPasses * 2);
