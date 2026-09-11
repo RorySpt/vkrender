@@ -138,6 +138,10 @@ private:
     // mesh bounds. Needed whenever the instance transforms change (a frame, or a
     // streamed arrival).
     void update_instance_bounds();
+    // Pushes the instance -> storage slot mapping into every frame's slot buffer.
+    // Called when the instance list changes (startup, streamed arrival), not per
+    // frame: the mapping is a property of the list.
+    void upload_instance_slots();
     // The SceneContentInfo describing what this backend can supply, assembled from
     // the loaded model and the backend's procedural textures.
     SceneContentInfo content_info() const;
@@ -199,6 +203,14 @@ private:
     // max are interesting for the optimizations this exists to justify: they are
     // what a stall shows up in, while the mean hides it.
     std::vector<float> cpu_frame_samples_;
+    // Instance bytes written to the per-frame object buffers, accumulated over the
+    // run. The direct indicator for the static/dynamic split: a full rewrite is
+    // object_count * 208 bytes per frame, a split is the dynamic subset.
+    uint64_t upload_bytes_ = 0;
+    // How many instances the scene declared static and dynamic, for the same reason:
+    // the ratio is what the upload reduction should track.
+    uint32_t static_instance_count_ = 0;
+    uint32_t dynamic_instance_count_ = 0;
     ResourcePool pool_;
     RenderGraph graph_;
     Scene scene_;

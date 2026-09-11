@@ -78,6 +78,19 @@ struct Frame
     VkBuffer object_buffer = VK_NULL_HANDLE; // ObjectData[] SSBO (host-visible)
     VmaAllocation object_alloc = VK_NULL_HANDLE;
     void* object_mapped = nullptr;
+    // Whether this frame's object buffer has received the static prefix. The prefix
+    // never changes after startup, so it is uploaded once per buffer; a frame in
+    // flight is only reached on its first turn, which is why this is per-frame state.
+    bool object_static_prefix_uploaded = false;
+    // Instance index -> storage slot, for the cull pass. The object array is ordered
+    // static-first so that the never-changing prefix can be uploaded once, which means
+    // an instance's slot is no longer its index; the cull pass reads this to emit the
+    // right firstInstance. Written once at startup and after a streamed arrival, since
+    // the mapping only changes when the instance list does.
+    VkBuffer instance_slot_buffer = VK_NULL_HANDLE;
+    VmaAllocation instance_slot_alloc = VK_NULL_HANDLE;
+    void* instance_slot_mapped = nullptr;
+    uint32_t instance_slot_capacity = 0;
     VkBuffer indirect_buffer = VK_NULL_HANDLE; // VkDrawIndexedIndirectCommand[] (GPU)
     VmaAllocation indirect_alloc = VK_NULL_HANDLE;
     VkBuffer draw_count_buffer = VK_NULL_HANDLE; // uint32 draw count (GPU)

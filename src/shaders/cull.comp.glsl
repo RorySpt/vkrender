@@ -39,6 +39,12 @@ layout(set = 0, binding = 1) readonly buffer MeshBuffer { MeshData meshes[]; };
 // synchronized before any consumer reads them.
 layout(set = 0, binding = 2) writeonly buffer IndirectBuffer { DrawCommand commands[]; } indirects[];
 layout(set = 0, binding = 3) buffer CountBuffer { uint drawCount; } counts[];
+// Instance index -> storage slot. The object array is ordered static-first so the
+// prefix that never changes can be uploaded once, which means a storage slot is no
+// longer the instance index. This invocation's slot is what the draw command has to
+// carry as firstInstance, because the vertex shader indexes the same array with
+// gl_InstanceIndex.
+layout(set = 0, binding = 4) readonly buffer SlotBuffer { uint instanceSlots[]; };
 
 // One dispatch culls the scene against a single view. The planes are extracted on
 // the CPU so the shader does not have to redo it per invocation, and so the
@@ -83,6 +89,8 @@ void main() {
     cmd.instanceCount = 1;
     cmd.firstIndex = mesh.counts.y;
     cmd.vertexOffset = int(mesh.counts.z);
-    cmd.firstInstance = i;
+    // The storage slot, not the invocation index: the object array is in storage
+    // order.
+    cmd.firstInstance = instanceSlots[i];
     indirects[nonuniformEXT(pc.view_index)].commands[slot] = cmd;
 }

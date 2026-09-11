@@ -215,6 +215,11 @@ remaining performance work should be planned against:
 | 20005   | 1.67 ms | 11.6 ms   | —      | —     |
 | 50005   | 3.42 ms | 28.4 ms   | 17.75  | 9.49  |
 
+The run also reports what it writes: `STAT_UPLOAD bytes_per_frame=... mb_per_frame=... per_object=...
+static_instances=... dynamic_instances=...`. Instance data is partitioned static-first, so only the
+dynamic tail is rewritten each frame -- at 50000 objects that is 9.92 MB/frame before the split and
+2.38 MB after, with 40001 of the 50001 instances static.
+
 Two conclusions worth keeping: CPU work stays under a quarter of the GPU cost even
 at 50000 objects, so CPU-side work (parallel command recording) is not the
 constraint; and the shadow pass dominates (63% of the GPU frame at 50000 objects)

@@ -91,7 +91,16 @@ file round trip as well.
 
 ## Renderer data flow
 
-Scene instances live in host-visible per-frame SSBOs. The cull compute pass tests
+Scene instances live in host-visible per-frame SSBOs, ordered static-first. The
+partition is what makes the storage decision pay: the static prefix is written once
+per buffer and never again, and each frame rewrites only the dynamic tail (at 50000
+objects, 2.38 MB/frame instead of 9.92 MB). A storage slot is therefore no longer an
+instance index, so the renderer keeps an instance -> slot table; the cull compute pass
+reads it to emit the correct `firstInstance`, because the vertex shader indexes the
+same array with `gl_InstanceIndex`. `STAT_UPLOAD` reports the resulting bytes per
+frame, which is the measurement this exists for.
+
+The cull compute pass tests
 bounding spheres against one frustum per view and emits indexed indirect commands:
 the camera view (LOD-selecting, feeding the opaque and transparent draws) plus one
 view per shadow cascade, which culls against the light frustum and always uses

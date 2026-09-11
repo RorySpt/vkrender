@@ -64,7 +64,10 @@ bool Renderer::init(App& app)
 
     // Presentation state comes from the configuration, so "run this scene at a
     // different exposure / shadow resolution" is a config change, not a recompile.
+    // Exposure is applied once, by the first bloom stage; albedo textures are sampled
+    // through sRGB formats and decoded to linear, which is why the default is above 1.
     state_.samples = static_cast<VkSampleCountFlagBits>(config_.samples);
+    state_.exposure = config_.exposure;
     state_.bloom_intensity = config_.bloom_intensity;
     state_.contrast = config_.contrast;
     state_.saturation = config_.saturation;
@@ -200,8 +203,11 @@ bool Renderer::apply_scene_data()
         last_error_ = errors.empty() ? "scene rejected" : errors.front();
         return false;
     }
-    spdlog::info("Scene applied: {} instances, {} lights, {} meshes, {} materials", scene_manager_.instance_count(),
+    spdlog::info("Scene applied: {} instances ({} static, {} dynamic), {} lights, {} meshes, {} materials",
+                 scene_manager_.instance_count(), scene_manager_.static_count(), scene_manager_.dynamic_count(),
                  scene_manager_.light_count(), scene_manager_.mesh_count(), scene_data_.materials.size());
+    static_instance_count_ = scene_manager_.static_count();
+    dynamic_instance_count_ = scene_manager_.dynamic_count();
     return true;
 }
 
@@ -772,6 +778,13 @@ void Renderer::create_object_buffers()
                            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, frame.transparent_indirect_buffer,
                            frame.transparent_indirect_alloc, frame.transparent_indirect_mapped);
 
+        // Instance index -> storage slot, read by the cull pass. Host-visible and
+        // rewritten only when the instance list changes (startup and streamed
+        // arrivals), because the mapping is a property of the list, not of the frame.
+        create_host_buffer(ctx_, object_capacity_ * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           frame.instance_slot_buffer, frame.instance_slot_alloc, frame.instance_slot_mapped);
+        frame.instance_slot_capacity = object_capacity_;
+
         // One indirect/count pair per shadow cascade. These are GPU-written and
         // reset by vkCmdFillBuffer at the start of every cull dispatch, so their
         // initial contents never need to be defined on the CPU.
@@ -811,7 +824,8 @@ void Renderer::create_object_buffers()
             indirect_infos[view] = {frame.cascade_indirect_buffer[cascade], 0, VK_WHOLE_SIZE};
             count_infos[view] = {frame.cascade_count_buffer[cascade], 0, VK_WHOLE_SIZE};
         }
-        VkWriteDescriptorSet writes[4] = {
+        VkDescriptorBufferInfo slots_info{frame.instance_slot_buffer, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet writes[5] = {
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 0, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &objects_info, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 1, 0, 1,
@@ -820,10 +834,29 @@ void Renderer::create_object_buffers()
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, indirect_infos, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 3, 0, kCullViewCount,
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, count_infos, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 4, 0, 1,
+             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &slots_info, nullptr},
         };
-        vkUpdateDescriptorSets(ctx_.device(), 4, writes, 0, nullptr);
+        vkUpdateDescriptorSets(ctx_.device(), 5, writes, 0, nullptr);
     }
+    upload_instance_slots();
     spdlog::info("Object/indirect buffers + set 2 created ({} objects, {} cull views)", object_count(), kCullViewCount);
+}
+
+void Renderer::upload_instance_slots()
+{
+    const std::vector<uint32_t>& slots = scene_manager_.instance_slots();
+    for (Frame& frame : frames_)
+    {
+        if (!frame.instance_slot_mapped)
+        {
+            continue;
+        }
+        // Only the live entries matter: the cull pass dispatches one invocation per
+        // instance, so entries past instance_count() are never read.
+        const size_t count = std::min<size_t>(slots.size(), frame.instance_slot_capacity);
+        std::memcpy(frame.instance_slot_mapped, slots.data(), count * sizeof(uint32_t));
+    }
 }
 
 void Renderer::destroy_object_buffers()
@@ -844,6 +877,14 @@ void Renderer::destroy_object_buffers()
                 vmaFreeMemory(ctx_.allocator(), frame.cascade_indirect_alloc[cascade]);
                 frame.cascade_indirect_buffer[cascade] = VK_NULL_HANDLE;
             }
+        }
+        if (frame.instance_slot_buffer)
+        {
+            vkDestroyBuffer(ctx_.device(), frame.instance_slot_buffer, nullptr);
+            vmaFreeMemory(ctx_.allocator(), frame.instance_slot_alloc);
+            frame.instance_slot_buffer = VK_NULL_HANDLE;
+            frame.instance_slot_mapped = nullptr;
+            frame.instance_slot_capacity = 0;
         }
         if (frame.transparent_indirect_buffer)
         {
@@ -895,15 +936,10 @@ void Renderer::create_descriptors()
 {
     VkDevice device = ctx_.device();
 
-    state_.color_format = VK_FORMAT_R16G16B16A16_SFLOAT;
-    state_.depth_format = VK_FORMAT_D32_SFLOAT;
-    state_.velocity_format = VK_FORMAT_R16G16_SFLOAT;
-    state_.samples = VK_SAMPLE_COUNT_4_BIT;
-    // Exposure is applied once, by the first bloom stage. Albedo textures are now
-    // sampled through sRGB formats and decoded to linear, which darkens the
-    // shading input substantially compared to treating the stored bytes as linear,
-    // so the default moves up to keep the previous on-screen brightness.
-    state_.exposure = 1.55f;
+    // Formats, sample count, exposure and the other presentation values are set once,
+    // in init(), from the configuration. They used to be set here as well, which
+    // silently overrode --samples and --exposure because create_descriptors() runs
+    // after init() has already applied the config.
 
     // Point-light SSBO must exist before the set-3 descriptor below is written.
     create_host_buffer(ctx_, kMaxPointLights * sizeof(RuntimePointLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -1046,13 +1082,19 @@ void Renderer::create_descriptors()
         2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, kCullViewCount);
     VkDescriptorSetLayoutBinding count_binding = desc_set_layout_binding(
         3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, kCullViewCount);
-    VkDescriptorSetLayoutBinding object_bindings[4] = {object_binding, mesh_binding, indirect_binding, count_binding};
+    // Binding 4: instance index -> storage slot. Read only by the cull pass, which has
+    // to emit the storage slot as firstInstance now that the object array is ordered
+    // static-first rather than by instance index.
+    VkDescriptorSetLayoutBinding slot_binding =
+        desc_set_layout_binding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
+    VkDescriptorSetLayoutBinding object_bindings[5] = {object_binding, mesh_binding, indirect_binding, count_binding,
+                                                        slot_binding};
     VkDescriptorSetLayoutCreateInfo object_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    object_layout_ci.bindingCount = 4;
+    object_layout_ci.bindingCount = 5;
     object_layout_ci.pBindings = object_bindings;
     VK_CHECK(vkCreateDescriptorSetLayout(device, &object_layout_ci, nullptr, &state_.scene_object_layout));
 
-    const uint32_t object_descriptors_per_set = 2 + 2 * kCullViewCount;
+    const uint32_t object_descriptors_per_set = 3 + 2 * kCullViewCount;
     VkDescriptorPoolSize object_pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                           kMaxFramesInFlight * object_descriptors_per_set};
     VkDescriptorPoolCreateInfo object_pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -1335,7 +1377,14 @@ void Renderer::fill_objects(Frame& frame, float time)
         prev_models_.assign(instances.size(), glm::mat4(1.0f));
     }
 
-    for (size_t i = 0; i < instances.size(); ++i)
+    // The instance array is in storage order: a static prefix that never changes,
+    // followed by the dynamic instances. Only the dynamic tail is rewritten each
+    // frame; the prefix is uploaded once per buffer, when that buffer is created (a
+    // frame in flight may lag the first frame by up to kMaxFramesInFlight, so the
+    // upload is keyed on the buffer rather than on the frame number).
+    const size_t static_prefix = std::min<size_t>(scene_manager_.static_count(), instances.size());
+    const size_t first = frame.object_static_prefix_uploaded ? static_prefix : 0;
+    for (size_t i = first; i < instances.size(); ++i)
     {
         const SceneManager::RuntimeInstance& instance = instances[i];
         const glm::mat4& model = instance.transform;
@@ -1343,6 +1392,14 @@ void Renderer::fill_objects(Frame& frame, float time)
                   instance.mesh_id};
         prev_models_[i] = model;
     }
+    if (!frame.object_static_prefix_uploaded)
+    {
+        frame.object_static_prefix_uploaded = true;
+    }
+    // Bytes actually written, which is what the static/dynamic split is for: the
+    // per-object record is 208 bytes, so a full rewrite at 50000 objects is ~10.4 MB
+    // per frame and the dynamic subset should be ~20% of that.
+    upload_bytes_ += (instances.size() - first) * sizeof(ObjectData);
 
     // Build a back-to-front sorted draw list for transparent objects (color.a < 1).
     // Sorted per frame against the current eye so overlapping halves compose
@@ -1373,7 +1430,11 @@ void Renderer::fill_objects(Frame& frame, float time)
             meshes_[mesh_id].bounds.w * instance.radius_scale / std::max(glm::length(delta), 0.001f);
         const uint32_t lod = meshes_[mesh_id].counts.w;
         const MeshData& mesh = meshes_[lod != UINT32_MAX && angular_radius < 0.045f ? lod : mesh_id];
-        cmds[t++] = {mesh.counts.x, 1, mesh.counts.y, static_cast<int32_t>(mesh.counts.z), object_index};
+        // firstInstance is the storage slot, not the instance index: the vertex shader
+        // indexes the object array with gl_InstanceIndex, and that array is in storage
+        // order (static instances first).
+        const uint32_t slot = scene_manager_.instance_slots()[object_index];
+        cmds[t++] = {mesh.counts.x, 1, mesh.counts.y, static_cast<int32_t>(mesh.counts.z), slot};
     }
     frame.transparent_count = static_cast<uint32_t>(transparent.size());
     // The draw count lives as a uint32 right after the command array.
@@ -1425,6 +1486,12 @@ uint32_t Renderer::stream_async_meshes()
                                                 [this](const TextureRef& ref) { return resolve_texture_slot(ref); });
         }
         spdlog::info("Streamed async mesh {} ({} verts, {} indices)", id, vert_count, index_count);
+    }
+    // The instance list grew, so the slot mapping the cull pass reads has to catch up
+    // before the next frame dispatches over the new instances.
+    if (!completed.empty())
+    {
+        upload_instance_slots();
     }
     return static_cast<uint32_t>(completed.size());
 }
@@ -1899,6 +1966,16 @@ void Renderer::print_frame_statistics() const
     // present), which is the number that grows with scene complexity.
     spdlog::info("STAT frames={} objects={} cpu_ms mean={:.3f} p50={:.3f} p95={:.3f} max={:.3f} gpu_ms={:.3f}", frames,
                  object_count(), mean, percentile(0.50), percentile(0.95), percentile(1.0), gpu_total_ms);
+
+    // Instance bytes written per frame. This is the direct indicator for the
+    // static/dynamic split: the per-object record is 208 bytes, so a full rewrite is
+    // object_count * 208 and a split is the dynamic subset alone.
+    const double upload_per_frame = static_cast<double>(upload_bytes_) / static_cast<double>(frames);
+    spdlog::info("STAT_UPLOAD bytes_per_frame={:.0f} mb_per_frame={:.2f} per_object={:.1f} static_instances={} "
+                 "dynamic_instances={}",
+                 upload_per_frame, upload_per_frame / (1024.0 * 1024.0),
+                 object_count() > 0 ? upload_per_frame / object_count() : 0.0, static_instance_count_,
+                 dynamic_instance_count_);
 
     // GPU pass timings: the last frame's readback only, because the ring of query
     // ranges is read one parity at a time. Enough to say which pass dominates.

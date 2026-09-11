@@ -63,6 +63,16 @@ public:
     uint32_t instance_count() const { return static_cast<uint32_t>(instances_.size()); }
     uint32_t light_count() const { return static_cast<uint32_t>(lights_.size()); }
     uint32_t mesh_count() const { return static_cast<uint32_t>(meshes_.size()); }
+    // How the instance list divides on the storage decision: static instances are
+    // uploaded once and never rewritten, dynamic ones are refreshed every frame. The
+    // totals are what the upload accounting is measured against.
+    uint32_t static_count() const { return static_count_; }
+    uint32_t dynamic_count() const { return static_cast<uint32_t>(instances_.size()) - static_count_; }
+    // The storage slot of each instance: instances [0, static_count) occupy slots
+    // [0, static_count) and the rest follow. Slot 0.. only differs from the instance
+    // index once the list is partitioned, which is why the mapping is explicit rather
+    // than assumed.
+    const std::vector<uint32_t>& instance_slots() const { return slots_; }
 
     // Per-instance runtime data, index-parallel with the scene's instances.
     struct RuntimeInstance
@@ -93,7 +103,14 @@ private:
 
     std::vector<MeshDesc> meshes_;
     std::vector<MaterialDesc> materials_;
+    // Instances in storage order: the static ones first, then the dynamic ones. The
+    // renderer's per-object buffers are written in this order, so an instance's slot
+    // is not its index -- slots_ is the mapping in the other direction.
     std::vector<RuntimeInstance> instances_;
+    // slots_[instance_index] = storage slot. Built once by apply(), extended as
+    // streamed instances arrive.
+    std::vector<uint32_t> slots_;
+    uint32_t static_count_ = 0;
 
     // Motion drivers, in the units the content uses: radians per second around an
     // axis through a point. `base` is the instance's untouched transform, so the

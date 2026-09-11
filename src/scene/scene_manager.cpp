@@ -115,20 +115,49 @@ bool SceneManager::apply(const SceneData& data, const TextureResolver& resolve, 
     lights_ = std::move(lights);
     instances_.clear();
     drivers_.clear();
-    instances_.reserve(data.instances.size());
-    drivers_.reserve(data.motions.size());
+    slots_.clear();
+    slots_.resize(data.instances.size());
+    static_count_ = 0;
 
-    for (const InstanceDesc& instance : data.instances)
+    // Storage order is static-then-dynamic: the renderer's per-object buffers are
+    // written in this order, so the static prefix can be uploaded once and the rest
+    // refreshed each frame. Two passes are needed because a static instance's slot
+    // depends on how many static instances precede it, which is only known once they
+    // have all been counted.
+    std::vector<uint32_t> static_indices;
+    std::vector<uint32_t> dynamic_indices;
+    static_indices.reserve(data.instances.size());
+    dynamic_indices.reserve(data.instances.size());
+    for (uint32_t i = 0; i < static_cast<uint32_t>(data.instances.size()); ++i)
     {
-        instances_.push_back(
-            make_runtime(meshes_[instance.mesh], materials_[instance.material], instance,
-                         material_slots[instance.material]));
+        (data.instances[i].is_static ? static_indices : dynamic_indices).push_back(i);
+    }
+    static_count_ = static_cast<uint32_t>(static_indices.size());
+    for (uint32_t i = 0; i < static_count_; ++i)
+    {
+        slots_[static_indices[i]] = i;
+    }
+    for (uint32_t i = 0; i < static_cast<uint32_t>(dynamic_indices.size()); ++i)
+    {
+        slots_[dynamic_indices[i]] = static_count_ + i;
     }
 
+    instances_.resize(data.instances.size());
+    for (uint32_t slot = 0; slot < static_cast<uint32_t>(data.instances.size()); ++slot)
+    {
+        const uint32_t content_index =
+            slot < static_count_ ? static_indices[slot] : dynamic_indices[slot - static_count_];
+        const InstanceDesc& instance = data.instances[content_index];
+        instances_[slot] = make_runtime(meshes_[instance.mesh], materials_[instance.material], instance,
+                                        material_slots[instance.material]);
+    }
+
+    drivers_.reserve(data.motions.size());
     for (const MotionDesc& motion : data.motions)
     {
         Driver driver{};
-        driver.instance = motion.instance;
+        // Content drivers address instances by index; the runtime works in slot space.
+        driver.instance = slots_[motion.instance];
         driver.base = compose(data.instances[motion.instance]);
         driver.axis = motion.axis;
         driver.origin = motion.origin;
@@ -154,12 +183,24 @@ uint32_t SceneManager::add_streamed_instance(const MeshDesc& mesh, const Materia
     local.mesh = static_cast<uint32_t>(meshes_.size()) - 1;
     local.material = static_cast<uint32_t>(materials_.size()) - 1;
 
-    const int32_t slot = resolve ? resolve(material.base_color_texture) : -1;
+    const int32_t texture_slot = resolve ? resolve(material.base_color_texture) : -1;
     // A streamed instance orbits the scene centre, which is what the handwritten
-    // renderer did when it injected asynchronously loaded geometry.
-    instances_.push_back(make_runtime(meshes_.back(), materials_.back(), local, slot));
-    drivers_.push_back({static_cast<uint32_t>(instances_.size()) - 1, instances_.back().transform,
-                        glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f), kOrbitRadiansPerSecond});
+    // renderer did when it injected asynchronously loaded geometry. It is therefore
+    // dynamic, and lands after the existing dynamic instances: the static prefix must
+    // not move, or "upload the static prefix once" would silently upload stale data.
+    Driver driver{};
+    driver.instance = static_cast<uint32_t>(instances_.size());
+    instances_.push_back(make_runtime(meshes_.back(), materials_.back(), local, texture_slot));
+    driver.base = instances_.back().transform;
+    driver.axis = glm::vec3(0.0f, 1.0f, 0.0f);
+    driver.origin = glm::vec3(0.0f);
+    driver.radians_per_second = kOrbitRadiansPerSecond;
+    drivers_.push_back(driver);
+    slots_.push_back(static_cast<uint32_t>(instances_.size()) - 1);
+
+    // The instance index is the content index, which for an append is now slot_count-1
+    // only because every appended instance is dynamic. Returning the slot instead would
+    // be wrong the moment append_instance learned to add static instances.
     return static_cast<uint32_t>(instances_.size()) - 1;
 }
 

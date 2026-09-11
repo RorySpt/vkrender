@@ -451,39 +451,96 @@ void test_manager_preserves_instance_order_and_materials()
     CHECK(errors.empty());
     CHECK(manager.instance_count() == scene.instances.size());
 
-    for (size_t i = 0; i < scene.instances.size(); ++i)
+    // `instances()` is in storage order (static first), so every check goes through
+    // the manager's own mapping back to the content index. Walking the mapping instead
+    // of assuming identity is also what makes the mapping itself verified: a wrong
+    // slot would show up here as an instance whose fields belong to another one.
+    for (size_t content_index = 0; content_index < scene.instances.size(); ++content_index)
     {
-        const InstanceDesc& desc = scene.instances[i];
+        const InstanceDesc& desc = scene.instances[content_index];
         const MaterialDesc& material = scene.materials[desc.material];
-        const SceneManager::RuntimeInstance& runtime = manager.instances()[i];
+        const SceneManager::RuntimeInstance& runtime = manager.instances()[manager.instance_slots()[content_index]];
 
         if (runtime.material != desc.material || runtime.mesh != desc.mesh)
         {
             ++failures;
-            std::printf("FAIL instances[%zu]: material or mesh index not carried over\n", i);
+            std::printf("FAIL instances[%zu]: material or mesh index not carried over\n", content_index);
             return;
         }
         if (!same_vec4(runtime.color, material.base_color))
         {
             ++failures;
-            std::printf("FAIL instances[%zu]: color mismatch\n", i);
+            std::printf("FAIL instances[%zu]: color mismatch\n", content_index);
             return;
         }
         if (runtime.params.y != material.metallic || runtime.params.z != material.roughness ||
             runtime.params.w != material.emissive || runtime.material_params.x != material.normal_strength)
         {
             ++failures;
-            std::printf("FAIL instances[%zu]: material params mismatch\n", i);
+            std::printf("FAIL instances[%zu]: material params mismatch\n", content_index);
             return;
         }
         if (!same_vec3(runtime.position, desc.position) || runtime.is_static != desc.is_static)
         {
             ++failures;
-            std::printf("FAIL instances[%zu]: position or static flag mismatch\n", i);
+            std::printf("FAIL instances[%zu]: position or static flag mismatch\n", content_index);
             return;
         }
     }
     std::printf("  manager: %u instances carry their material and position\n", manager.instance_count());
+}
+
+// The storage partition is what lets the static prefix be uploaded once: every static
+// instance must land before every dynamic one, and the two counts must add up.
+void test_manager_partitions_static_before_dynamic()
+{
+    const SceneData scene = build_stress_scene_data(demo_content(), 500, 4);
+    SceneManager manager;
+    std::vector<std::string> errors;
+    CHECK(manager.apply(scene, demo_resolver, errors));
+    if (!errors.empty())
+    {
+        return;
+    }
+
+    size_t expected_static = 0;
+    for (const InstanceDesc& instance : scene.instances)
+    {
+        expected_static += instance.is_static ? 1 : 0;
+    }
+    CHECK(manager.static_count() == expected_static);
+    CHECK(manager.dynamic_count() == scene.instances.size() - expected_static);
+    CHECK(manager.static_count() + manager.dynamic_count() == manager.instance_count());
+
+    // Every slot below static_count holds a static instance, and every slot at or
+    // above it holds a dynamic one. This is the invariant the renderer relies on when
+    // it writes only the tail of the object array.
+    bool ordered = true;
+    for (uint32_t slot = 0; slot < manager.instance_count(); ++slot)
+    {
+        const bool should_be_static = slot < manager.static_count();
+        if (manager.instances()[slot].is_static != should_be_static)
+        {
+            ordered = false;
+        }
+    }
+    CHECK(ordered);
+
+    // The mapping has to be a permutation: every slot used exactly once.
+    std::vector<uint32_t> seen(manager.instance_count(), 0);
+    bool permutation = true;
+    for (uint32_t slot : manager.instance_slots())
+    {
+        if (slot >= seen.size() || seen[slot] != 0)
+        {
+            permutation = false;
+            break;
+        }
+        seen[slot] = 1;
+    }
+    CHECK(permutation);
+    std::printf("  partition: %u static then %u dynamic, mapping is a permutation\n", manager.static_count(),
+                manager.dynamic_count());
 }
 
 void test_manager_texel_slots_come_from_the_material()
@@ -496,20 +553,21 @@ void test_manager_texel_slots_come_from_the_material()
     {
         return;
     }
-    for (size_t i = 0; i < scene.instances.size(); ++i)
+    for (size_t content_index = 0; content_index < scene.instances.size(); ++content_index)
     {
-        const int32_t expected = demo_resolver(scene.materials[scene.instances[i].material].base_color_texture);
-        const SceneManager::RuntimeInstance& runtime = manager.instances()[i];
+        const int32_t expected = demo_resolver(scene.materials[scene.instances[content_index].material].base_color_texture);
+        const SceneManager::RuntimeInstance& runtime = manager.instances()[manager.instance_slots()[content_index]];
         if (runtime.texture_slot != expected)
         {
             ++failures;
-            std::printf("FAIL instances[%zu]: texture slot %d, expected %d\n", i, runtime.texture_slot, expected);
+            std::printf("FAIL instances[%zu]: texture slot %d, expected %d\n", content_index, runtime.texture_slot,
+                        expected);
             return;
         }
         if (static_cast<int32_t>(runtime.params.x) != expected)
         {
             ++failures;
-            std::printf("FAIL instances[%zu]: params.x does not match the resolved slot\n", i);
+            std::printf("FAIL instances[%zu]: params.x does not match the resolved slot\n", content_index);
             return;
         }
     }
@@ -626,6 +684,7 @@ void test_manager_streamed_instance_appends()
     std::vector<std::string> errors;
     CHECK(manager.apply(scene, demo_resolver, errors));
     const uint32_t before = manager.instance_count();
+    const uint32_t scene_static_count = manager.static_count();
 
     MeshDesc mesh{};
     mesh.source = MeshDesc::Source::Model;
@@ -638,9 +697,13 @@ void test_manager_streamed_instance_appends()
     instance.is_static = false;
 
     const uint32_t index = manager.add_streamed_instance(mesh, material, instance, demo_resolver);
-    CHECK(index == before);
     CHECK(manager.instance_count() == before + 1);
     CHECK(same_vec4(manager.instances()[index].color, material.base_color));
+
+    // Appended instances are dynamic and must land after every existing one, so the
+    // static prefix the renderer uploads once never moves.
+    CHECK(manager.static_count() == scene_static_count);
+    CHECK(index >= manager.static_count());
 
     // The appended instance orbits, so it must have moved by the time it is updated.
     manager.update(2.0f);
@@ -669,6 +732,7 @@ int main()
     test_unimplemented_light_type_is_refused_by_the_manager();
 
     test_manager_preserves_instance_order_and_materials();
+    test_manager_partitions_static_before_dynamic();
     test_manager_texel_slots_come_from_the_material();
     test_manager_rejects_a_dynamic_instance_with_no_motion();
     test_motion_driver_advances_by_the_authored_rate();
