@@ -1,0 +1,236 @@
+# 场景架构改造计划
+
+> 状态：**计划待执行**。本文档只描述要做的事、判据与顺序，尚未开始实施。
+> 相关文档：[architecture.md](architecture.md)（当前实现的架构与已知限制）。
+
+## 1. 为什么改
+
+场景当前是 C++ 代码：`Scene::build_demo_scene` / `Scene::build_stress_scene` 用函数体
+构造实例，光照、相机、渲染质量参数散落在 `Renderer` 的成员初值里。由此产生三个具体
+后果，它们都不是"代码不好看"，而是可测量的缺陷：
+
+| 后果 | 表现 |
+|---|---|
+| 改场景必须重新编译 | 移动一个实例的位置要改 `scene.cpp` 并重建 |
+| 改场景等价于重启 | 没有增量更新路径；换场景 = 重建几何、网格 SSBO 与全部缓冲 |
+| 规模被存储策略限制 | 每帧重写全部实例数据，静态部分也一并重传 |
+
+第三点有实测数字：`--stress 50000` 时 CPU 侧每帧写入 `50000 × 208 B ≈ 10 MB`，而其中
+80% 的实例从不变化。
+
+## 2. 设计原则
+
+### 2.1 三层结构，而不是两层
+
+```
+数据源                中间表示 (IR)              场景管理                渲染器
+─────────            ─────────────             ─────────               ──────
+程序化生成  ─┐
+场景文件    ─┼──►  SceneData  ──────►  SceneManager  ──────►  Renderer
+（构建器）  ─┘    （不可变描述）        （运行时表示）           （消费可见集）
+```
+
+关键在于**中间表示是引擎无关的**。把"文件格式"当成这一层是常见错误——文件是数据源
+之一，程序化生成是另一个，两者必须产出同一份 IR。
+
+### 2.2 IR 的字段约束
+
+- **最小完备**，且**不带任何存储策略**：没有 BVH、没有缓冲偏移、没有分块信息。
+  这些是管理器的策略，写进描述会让"换存储"变成"改内容格式"。
+- **`is_static` 是必填字段**：它是后续所有存储决策的唯一输入。
+- **`parent` 索引留位**：扁平场景填无效值。层级一旦缺席，后加会同时改 IR 与全部消费方。
+- **不含相机、环境/IBL、渲染质量参数**：那三样属于渲染器配置。混进来是常见的边界错误，
+  会让"换一个场景"顺带重置画质设置。
+
+### 2.3 已确定的决策
+
+| 决策点 | 选择 | 说明 |
+|---|---|---|
+| JSON 解析器 | **nlohmann/json**（单头、MIT） | 场景文件由人手写，解析健壮性直接决定"写错一个逗号"是友好报错还是崩溃 |
+| 静态分区策略 | **载入时确定** | 运行时不改变 `is_static`，因此不需要迁移逻辑（迁移需要跨帧搬移数据，成本高一个量级） |
+
+## 3. 现状基线
+
+本会话实测（RTX 4070 Ti，Release，200 帧，validation 开启，`--stress` 场景），作为改造
+后的对照：
+
+| 指标 | 50000 对象 |
+|---|---|
+| CPU 工作（acquire 之后到 present 之前） | 3.42 ms |
+| GPU 总计 | 28.4 ms |
+| shadow | 17.75 ms |
+| scene | 9.49 ms |
+| cull | 0.039 ms |
+
+读法：CPU 不是约束（这是"并行录制/async compute 不值得做"的依据，见 §7）。cull 只花
+0.039 ms 却几乎不减少绘制量，说明缺失的是**粗粒度剔除层级**；shadow 占比 63% 说明
+瓶颈在级联中的几何量。后两项由阶段 3、4 处理。
+
+## 4. 阶段划分
+
+### 阶段 0：中间表示 + 构建器 API
+
+**产出**：`SceneData`（不可变描述）与 `SceneBuilder`（程序化生成 API）。
+
+```cpp
+// src/scene/scene_data.hpp （拟定位置）
+struct MeshDesc
+{
+    enum class Source { Builtin, File };
+    Source source = Source::Builtin;
+    std::string path; // Source::File 时使用（glTF）
+};
+
+struct MaterialDesc
+{
+    glm::vec4 color{1.0f};
+    float metallic = 0.0f;
+    float roughness = 0.5f;
+    float normal_strength = 0.0f;
+    float emissive = 0.0f;
+    int32_t texture = 0;
+};
+
+struct InstanceDesc
+{
+    static constexpr uint32_t kNoParent = UINT32_MAX;
+    uint32_t mesh = 0;
+    uint32_t material = 0;
+    glm::mat4 transform{1.0f};
+    uint32_t parent = kNoParent; // 层级留位，当前扁平场景不使用
+    bool is_static = true;       // 存储策略的唯一输入
+    uint8_t behavior = 0;        // 取代现有 SceneObject::group 的语义标签
+};
+
+struct LightDesc
+{
+    enum class Type { Directional, Point, Spot, Area };
+    Type type = Type::Point;
+    glm::vec3 position{0.0f};
+    glm::vec3 direction{0.0f, -1.0f, 0.0f};
+    float radius = 1.0f;
+    glm::vec4 color{1.0f};
+    float intensity = 1.0f;
+};
+
+struct SceneData
+{
+    std::vector<MeshDesc> meshes;
+    std::vector<MaterialDesc> materials;
+    std::vector<InstanceDesc> instances;
+    std::vector<LightDesc> lights;
+};
+```
+
+**本阶段不改 `Renderer`**：`build_demo_scene` 与 `build_stress_scene` 改为产出 `SceneData`，
+用一次性转换函数验证与现有 `SceneObject` 等价，IR 与之并存一轮。
+
+**验证**：新增 `tests/test_scene_data.cpp`，覆盖实例引用越界的 mesh/material 索引必须
+报错（这是格式类代码最常见的静默错误）。
+
+**风险**：IR 定稿后改字段要动所有消费方。缓解见上——先并存、先验证等价。
+
+### 阶段 1：统一消费方 + 内容格式
+
+**产出**：场景可来自文件；`Renderer` 只认 `SceneData`。
+
+1. `SceneManager::apply(const SceneData&)` — IR → 运行时表示。第一版就是当前的扁平数组，
+   **不引入新存储**。
+2. 场景文件加载器（JSON，nlohmann/json）：解析 → `SceneData`，**逐字段校验与带行号的
+   友好报错**。
+3. `--scene FILE` 与 `--stress N` 互斥，两者产出同一份 IR。
+4. `--dump-scene FILE`：把当前场景写成 JSON，让现有 demo 场景成为手写模板。
+5. **渲染器配置独立**：相机 / 环境 / 质量参数（阴影分辨率、MSAA、曝光初值）从场景中
+   分离为 `RendererConfig`，同样可由文件或命令行覆盖。这一条的直接收益是把
+   "测 1024 vs 2048 阴影"这类实验从"改常量 + 重编译"变成"改文件 + 重跑"。
+
+**验证**：
+- `--dump-scene` 导出的 demo 场景再用 `--scene` 载入，render-graph dot **逐字节一致**、
+  截图一致。
+- 同一 N 下 `--scene` 与 `--stress N` 的 draw count 一致。
+- 故意写错引用 / 逗号 / 类型，报错必须指出**字段与行号**。
+
+### 阶段 2：静态 / 动态分离
+
+**产出**：静态实例的变换与材质一次上传、永不重写；动态实例走独立路径。
+
+- 按 `is_static` 分区，静态区烘焙为 GPU 常驻缓冲，动态区走环形/分帧更新
+- `fill_objects` 从"每帧重写全部"改为"每帧只写动态区间"
+- 统计输出暴露 `upload_bytes`，作为本阶段的直接指标
+
+**验证**：
+- `upload_bytes` 从约 10 MB/帧降到动态部分（当前压测场景 20% ≈ 2 MB）
+- CPU 工作从 3.42 ms 明显下降
+- dot 与画面不变
+
+**风险**：改动缓冲布局与描述符绑定，涉及帧边界。缓解：复用既有的"等全部帧栅栏后重建"
+模式（`renderer.cpp` 的网格注入路径）。
+
+### 阶段 3：分块（chunk）作为空间单位
+
+**产出**：场景按空间分块；每 chunk 自带包围体与静态/动态实例列表。
+
+**动机不是流式加载**（虽然为它留接口），而是：
+（a）剔除的粗粒度单位，（b）增量更新的单位。
+
+**验证**：chunk 包围体正确；输出 `objects_per_chunk` 直方图确认分布均匀。`--stress` 的
+30×30 网格天然提供 chunk 划分，可低成本验证。
+
+### 阶段 4：两级剔除
+
+**产出**：粗粒度（chunk 级视锥）→ 细粒度（逐对象视锥 + 遮挡）。
+
+- cull compute 先按 chunk 拒绝整块，再对通过 chunk 内的实例做精确测试
+- 保持现有的每视图剔除与间接绘制结构不变（已修正过：级联有自己的剔除视图）
+- **遮挡剔除先只做测量**：统计"视锥内 vs 实际可见"的比例，得到遮挡率的**上界**；
+  若视锥内大部分对象被遮挡，Hi-Z 才值得投入
+
+**验证**：
+- 加开关对比：两级剔除的 draw count 与"仅细粒度"逐对象一致（防止错误剔除）
+- 输出遮挡率报告，作为是否做 Hi-Z 的决策依据
+- 若遮挡率不支持，本阶段到此为止，不实现 Hi-Z
+
+## 5. 每阶段的共同验收
+
+每个阶段结束必须满足：
+
+- `cmake --build --preset windows-clang-cl-release` 通过（含 21 个 shader 的构建期校验）
+- `ctest --preset windows-clang-cl-release` 全绿
+- `vkengine --smoke-test --frames 8` 报 0 error 且 `Validation active: yes`
+- `--dump-render-graph` 产出合法 dot，且与前一阶段**逐字节可比**（除本阶段有意改变的项）
+- `git status` 干净，单阶段单提交
+
+## 6. 顺序与依赖
+
+```
+阶段 0（IR + 构建器）      ── 独立，只加不改
+阶段 1（文件 + 统一消费方） ── 依赖 0；用户可见的第一个里程碑
+阶段 2（静态/动态分离）     ── 依赖 1（需要 is_static）；性能收益最大
+阶段 3（分块）             ── 依赖 1；为阶段 4 服务
+阶段 4（两级剔除）         ── 依赖 3
+```
+
+**若只做一步**：阶段 0 + 1。它们把场景从代码里解放出来，是后续所有工作的地基。
+阶段 2 收益最大，但需要阶段 1 的 `is_static` 才有意义。
+
+## 7. 明确不做（附理由）
+
+| 不做 | 理由 |
+|---|---|
+| 虚拟几何 / meshlet / 页表驻留 | 需要烘焙管线与高度静态的世界假设；当前瓶颈（级联几何量）用阶段 2–4 即可解决，离显存带宽瓶颈还有几个数量级 |
+| 变换层级的**实现** | IR 已留 `parent` 字段；子树增量更新等出现真实层级场景（装配体、骨架）再做 |
+| 流式加载 | 阶段 3 已给出接口，但没有真实的开放世界数据要流；不提前引入 IO 调度与驻留策略 |
+| USD 等重型描述标准 | 表达力远超需求，集成成本远超收益 |
+| CPU 端多线程剔除 | 实测 CPU 不是约束（3.42 ms vs GPU 28.4 ms） |
+| 并行 command buffer 录制 / async compute | 同上：CPU 工作仅 GPU 的 1/8，无可测量收益 |
+| 3D cluster 光照 | 实测 256 灯时 cluster 仅 0.041 ms（21 灯 0.008），远未饱和 |
+| Lambert 漫反射的 1/π | 物理更正确，但会改变整体亮度，需与光强/曝光一起重新标定；属观感决策 |
+| HDR 输出 | 显示链路的能力缺口（当前固定 `SRGB_NONLINEAR`），需要 HDR 显示设备才能验证 |
+
+## 8. 参照
+
+这套划分不是本项目特有：静态/动态分离是第二代到第三代引擎的公共做法（UE 的
+静态 ISM/HISM 烘焙 + 动态独立路径），GPU 常驻实例数据 + compute 剔除 + indirect 消费
+是第三代的标准形态（Frostbite 2015 的 GPU-driven 架构），内容格式与运行时格式分离
+则是所有大规模引擎的共识。本计划的阶段 0–4 对应第二代到第三代之间的目标区间，
+第四代（虚拟几何）不在范围内，理由见 §7。

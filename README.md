@@ -112,7 +112,10 @@ discover shaders and assets under `share/vkengine`, while source-tree builds
 retain shader hot reload from `src/shaders`.
 
 See [docs/architecture.md](docs/architecture.md) for queue synchronization,
-Render Graph compilation, transient memory and verification details.
+Render Graph compilation, transient memory and verification details, and
+[docs/scene_architecture.md](docs/scene_architecture.md) for the planned move from
+code-defined scenes to a described, incrementally-updatable scene representation
+(status: not yet implemented).
 
 ## Controls
 

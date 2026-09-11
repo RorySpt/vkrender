@@ -158,7 +158,7 @@ include(GNUInstallDirs)
 install(TARGETS vkengine RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY src/shaders DESTINATION ${CMAKE_INSTALL_DATADIR}/vkengine)
 install(DIRECTORY third_party/assets DESTINATION ${CMAKE_INSTALL_DATADIR}/vkengine)
-install(FILES README.md docs/architecture.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(FILES README.md docs/architecture.md docs/scene_architecture.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
 
 set(CPACK_PACKAGE_NAME "vkengine")
 set(CPACK_PACKAGE_VENDOR "vkengine contributors")
