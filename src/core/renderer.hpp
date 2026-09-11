@@ -149,6 +149,11 @@ private:
     glm::mat4 prev_view_proj_ = glm::mat4(1.0f); // TAA: previous frame's view-proj
     glm::vec2 prev_jitter_{0.0f, 0.0f};
     std::vector<glm::mat4> prev_models_; // per-object previous model (TAA velocity)
+    // Camera view direction last frame and a smoothed angular speed, used to
+    // attenuate motion-amplifying post effects.
+    glm::vec3 prev_view_dir_{0.0f, 0.0f, -1.0f};
+    float smoothed_angular_speed_ = 0.0f;
+    std::chrono::steady_clock::time_point prev_frame_time_{};
 
     // Async asset loader: decodes models on a background thread, streamed into
     // the scene geometry once ready (main-thread GPU upload at startup).

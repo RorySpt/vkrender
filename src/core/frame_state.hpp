@@ -111,6 +111,13 @@ struct RenderState
     float contrast = 1.02f;
     float saturation = 1.08f;
     float sharpen = 0.25f;
+    // Seconds since the previous frame, for rate-based decisions. A per-frame
+    // delta would make anything derived from camera motion frame-rate dependent
+    // (the same turn would sharpen differently at 60 and 300 fps).
+    float delta_seconds = 1.0f / 60.0f;
+    // Smoothed camera angular speed in radians/second. Zero while the view is
+    // still, rising while it turns.
+    float camera_angular_speed = 0.0f;
     uint32_t object_count = 0;
     uint32_t frame_index = 0;
 

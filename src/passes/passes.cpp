@@ -1154,7 +1154,24 @@ void PostPass::record(RecordContext& ctx, RenderState& state)
     // user's exposure setting.
     params.params = glm::vec4(1.0f, state.bloom_intensity, 0.0f, 0.0f);
     params.grade = glm::vec4(state.contrast, state.saturation, 0.0f, 0.0f);
-    params.sharpen = glm::vec4(state.sharpen, 0.0f, 0.0f, 0.0f);
+    // Attenuate the unsharp mask while the camera turns. The mask amplifies edge
+    // contrast, which includes the frame-to-frame difference the temporal
+    // accumulation has not resolved yet, so it makes the motion transient
+    // (crawling jaggies on high-contrast lines) more visible. Being a single
+    // global factor it costs nothing, and the filter returns to full strength as
+    // soon as the view settles.
+    //
+    // The curve is gentle on purpose: the scene's own idle orbit runs at about
+    // 0.16 rad/s and must keep the full effect, so only a deliberate fast turn
+    // (roughly 1-3 rad/s, e.g. dragging the mouse quickly) meaningfully backs it
+    // off. VKENGINE_SHARPEN_MOTION overrides the constant for tuning; 0 disables
+    // the attenuation entirely.
+    static const float k_motion_scale = [] {
+        const char* override_value = std::getenv("VKENGINE_SHARPEN_MOTION");
+        return override_value ? static_cast<float>(std::atof(override_value)) : 1.0f;
+    }();
+    const float sharpen_motion_scale = 1.0f / (1.0f + state.camera_angular_speed * k_motion_scale);
+    params.sharpen = glm::vec4(state.sharpen * sharpen_motion_scale, 0.0f, 0.0f, 0.0f);
     vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
     vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
     vkCmdEndRendering(ctx.cmd());

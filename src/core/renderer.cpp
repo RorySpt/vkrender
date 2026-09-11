@@ -1335,6 +1335,31 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     const glm::vec3 light_dir = glm::normalize(glm::vec3(0.5f, 1.0f, 0.3f));
     const glm::mat4 view = camera_.view();
 
+    // Frame delta and smoothed camera angular speed. Post effects that amplify
+    // edge contrast (the unsharp mask) make the temporal accumulation's motion
+    // transient more visible, so they are attenuated while the view turns.
+    const auto now = std::chrono::steady_clock::now();
+    float delta_seconds = 1.0f / 60.0f;
+    if (prev_frame_time_.time_since_epoch().count() != 0)
+    {
+        const float measured = std::chrono::duration<float>(now - prev_frame_time_).count();
+        // Clamp so a stall (shader reload, window resize) does not produce one
+        // enormous delta that skews the average.
+        delta_seconds = std::clamp(measured, 1.0f / 1000.0f, 0.1f);
+    }
+    prev_frame_time_ = now;
+    state_.delta_seconds = delta_seconds;
+
+    const glm::vec3 view_dir = glm::normalize(glm::vec3(view[0][2], view[1][2], view[2][2]));
+    const float cos_angle = std::clamp(glm::dot(prev_view_dir_, view_dir), -1.0f, 1.0f);
+    const float instantaneous_speed = std::acos(cos_angle) / delta_seconds;
+    prev_view_dir_ = view_dir;
+    // Low-pass: a single-frame spike (the first frame after a stall) should not
+    // visibly switch the effect off.
+    constexpr float kSpeedSmoothing = 0.15f;
+    smoothed_angular_speed_ += (instantaneous_speed - smoothed_angular_speed_) * kSpeedSmoothing;
+    state_.camera_angular_speed = smoothed_angular_speed_;
+
     // 3 cascade splits over the camera's depth range (practical log/uniform blend).
     // Both bounds come from the camera so the cascades always cover exactly what
     // the projection can see.
