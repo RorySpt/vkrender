@@ -224,9 +224,15 @@ STAT_CHUNKS chunks=88 grid=6x3x6 occupancy=0.81 per_chunk min=24 mean=1153.5 max
 
 Instance data is partitioned static-first, so only the dynamic tail is rewritten each frame -- at
 50000 objects that is 9.92 MB/frame before the split and 2.38 MB after, with 40001 of the 50001
-instances static. `STAT_CHUNKS` reports the spatial grid the coarse culling level will use, including
-the instances excluded from it for being too large to belong to a cell (a ground plane spans the whole
-scene, so indexing it would make every cell's bounds the scene's bounds).
+instances static. `STAT_CHUNKS` reports the spatial grid the coarse culling level uses, including the instances excluded
+from it for being too large to belong to a cell (a ground plane spans the whole scene, so indexing it
+would make every cell's bounds the scene's bounds).
+
+With `VKENGINE_CULL_STATS`, a run also reports where culling actually stands (camera view, 50000
+objects): the coarse level rejects 0.1% of instances, the per-object frustum test 5.9%, and 84.8% of
+instances are inside the frustum. The coarse level is therefore infrastructure rather than a win at
+this scene's scale, and the interesting quantity -- how many of those 84.8% are *occluded* -- is not
+measured yet. See `docs/scene_architecture.md` stage 4.
 
 Two conclusions worth keeping: CPU work stays under a quarter of the GPU cost even
 at 50000 objects, so CPU-side work (parallel command recording) is not the
@@ -247,6 +253,8 @@ a rendering artifact or judge a tradeoff without rebuilding:
 | `VKENGINE_NO_SSAO` | Set to anything to make the SSAO pass emit an unoccluded buffer, isolating it from the rest of the chain. |
 | `VKENGINE_LOD_THRESHOLD` | Overrides the angular radius at which the reduced mesh is used. `99` forces the LOD everywhere; `0` disables it. |
 | `VKENGINE_SHARPEN_MOTION` | Constant in the motion attenuation of the unsharp mask (`1.0` default, `0` disables the attenuation). |
+| `VKENGINE_CULL_STATS` | Prints `STAT_CULL` for the camera view: how many instances the coarse (chunk) test rejected, how many the per-object sphere test rejected, and how many were emitted. This is the cull breakdown behind the "the coarse level rejects 0.1%, the frustum test 5.9%, and 84.8% of instances are inside the frustum" measurement. Does not measure occlusion -- see docs/scene_architecture.md stage 4. |
+| `VKENGINE_NO_CHUNK_CULL` | Runs the per-object test only. Comparing the emitted count against a two-level run is how the coarse level is checked for rejecting something it should not; the two agree exactly. |
 | `VKENGINE_SHADOW_CASCADES` | How many cascade layers the shadow pass actually renders, out of the three the shading path assumes. Exists to split the shadow cost per cascade; the image is deliberately wrong, so the pass timing is the measurement (`3` → 17.25 ms, `1` → 5.19 ms, `0` → 0.00 ms at 50000 objects). |
 
 ## Layout

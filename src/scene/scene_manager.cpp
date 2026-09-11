@@ -378,7 +378,7 @@ void SceneManager::rebuild_chunks()
     constexpr int32_t kCellBits = 21;
     constexpr int32_t kCellBias = 1 << (kCellBits - 1);
     constexpr int32_t kCellLimit = kCellBias - 1;
-    const auto cell_key = [kCellBias, kCellLimit](int32_t x, int32_t y, int32_t z)
+    const auto cell_key = [kCellLimit](int32_t x, int32_t y, int32_t z)
     {
         const int64_t cx = static_cast<int64_t>(std::clamp(x, -kCellBias, kCellLimit)) + kCellBias;
         const int64_t cy = static_cast<int64_t>(std::clamp(y, -kCellBias, kCellLimit)) + kCellBias;
@@ -390,39 +390,56 @@ void SceneManager::rebuild_chunks()
     for (uint32_t i : indexed)
     {
         const RuntimeInstance& instance = instances_[i];
-        const glm::ivec3 lo(cell_of(bounds[i].min.x, chunk_size_), cell_of(bounds[i].min.y, chunk_size_),
-                            cell_of(bounds[i].min.z, chunk_size_));
-        const glm::ivec3 hi(cell_of(bounds[i].max.x, chunk_size_), cell_of(bounds[i].max.y, chunk_size_),
-                            cell_of(bounds[i].max.z, chunk_size_));
-        for (int32_t z = lo.z; z <= hi.z; ++z)
+        // An instance registers in exactly one cell: the one holding its centre. The
+        // conservative alternative -- registering in every cell the instance overlaps --
+        // is what stage 3 did, and it is the right thing for a *culling* structure
+        // (never miss something visible), but it breaks the correspondence "instance ->
+        // one chunk" that the GPU-side coarse test needs to skip an instance with a
+        // single lookup.
+        //
+        // Registering by centre is safe here because a cell's bounds are the union of
+        // its members' bounds, so an instance's own box always lies inside the bounds of
+        // the cell holding its centre. The coarse test therefore never rejects an
+        // instance whose centre cell is visible.
+        const glm::vec3 center = 0.5f * (bounds[i].min + bounds[i].max);
+        const glm::ivec3 cell(cell_of(center.x, chunk_size_), cell_of(center.y, chunk_size_),
+                              cell_of(center.z, chunk_size_));
+        const int64_t key = cell_key(cell.x, cell.y, cell.z);
+        auto found = cell_to_chunk.find(key);
+        if (found == cell_to_chunk.end())
         {
-            for (int32_t y = lo.y; y <= hi.y; ++y)
-            {
-                for (int32_t x = lo.x; x <= hi.x; ++x)
-                {
-                    const int64_t key = cell_key(x, y, z);
-                    auto found = cell_to_chunk.find(key);
-                    if (found == cell_to_chunk.end())
-                    {
-                        Chunk chunk{};
-                        chunk.bounds_min = glm::vec3(std::numeric_limits<float>::max());
-                        chunk.bounds_max = glm::vec3(std::numeric_limits<float>::lowest());
-                        chunk.cell_x = x;
-                        chunk.cell_y = y;
-                        chunk.cell_z = z;
-                        chunks_.push_back(chunk);
-                        found = cell_to_chunk.emplace(key, static_cast<uint32_t>(chunks_.size()) - 1).first;
-                    }
-                    Chunk& chunk = chunks_[found->second];
-                    chunk.bounds_min = glm::min(chunk.bounds_min, bounds[i].min);
-                    chunk.bounds_max = glm::max(chunk.bounds_max, bounds[i].max);
-                    // Storage slots, not content indices: a chunk is a statement about
-                    // where things are in the runtime list, and that list is in storage
-                    // order. Storing content indices here meant every reader had to apply
-                    // the mapping, and the one that forgot read a different instance.
-                    (instance.is_static ? chunk.static_instances : chunk.dynamic_instances).push_back(i);
-                }
-            }
+            Chunk chunk{};
+            chunk.bounds_min = glm::vec3(std::numeric_limits<float>::max());
+            chunk.bounds_max = glm::vec3(std::numeric_limits<float>::lowest());
+            chunk.cell_x = cell.x;
+            chunk.cell_y = cell.y;
+            chunk.cell_z = cell.z;
+            chunks_.push_back(chunk);
+            found = cell_to_chunk.emplace(key, static_cast<uint32_t>(chunks_.size()) - 1).first;
+        }
+        Chunk& chunk = chunks_[found->second];
+        chunk.bounds_min = glm::min(chunk.bounds_min, bounds[i].min);
+        chunk.bounds_max = glm::max(chunk.bounds_max, bounds[i].max);
+        // Storage slots, not content indices: a chunk is a statement about where things
+        // are in the runtime list, and that list is in storage order. Storing content
+        // indices here meant every reader had to apply the mapping, and the reader that
+        // forgot read a different instance.
+        (instance.is_static ? chunk.static_instances : chunk.dynamic_instances).push_back(i);
+    }
+
+    // Instance slot -> chunk, so a cull invocation can find the cell it belongs to in
+    // one lookup rather than by searching the chunk lists.
+    instance_chunk_.assign(instances_.size(), UINT32_MAX);
+    for (uint32_t chunk_index = 0; chunk_index < static_cast<uint32_t>(chunks_.size()); ++chunk_index)
+    {
+        const Chunk& chunk = chunks_[chunk_index];
+        for (uint32_t slot : chunk.static_instances)
+        {
+            instance_chunk_[slot] = chunk_index;
+        }
+        for (uint32_t slot : chunk.dynamic_instances)
+        {
+            instance_chunk_[slot] = chunk_index;
         }
     }
 }

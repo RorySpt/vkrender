@@ -55,6 +55,20 @@ bool Renderer::init(App& app)
 {
     app_ = &app;
 
+    // The cull pass needs a 192-byte push-constant range, and the specification only
+    // guarantees 128. Checking here turns "the device cannot do this" into a message
+    // instead of a pipeline-creation failure several hundred lines later.
+    {
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(ctx_.physical_device(), &properties);
+        if (properties.limits.maxPushConstantsSize < CullPass::kPushConstantSize)
+        {
+            last_error_ = fmt::format("device maxPushConstantsSize is {} but the cull pass needs {}",
+                                      properties.limits.maxPushConstantsSize, CullPass::kPushConstantSize);
+            return false;
+        }
+    }
+
     // Output formats. These are the ones every pass and the graph were built
     // against; they are not configurable because the pass pipelines hardcode them.
     state_.color_format = VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -789,6 +803,24 @@ void Renderer::create_object_buffers()
                            frame.instance_slot_buffer, frame.instance_slot_alloc, frame.instance_slot_mapped);
         frame.instance_slot_capacity = object_capacity_;
 
+        // Coarse culling state: chunk bounds (two vec4 per chunk, so `chunk_count * 2`
+        // vec4 slots) and the slot -> chunk map. Sizes are generous rather than exact --
+        // the chunk count is a property of the content and would otherwise force this
+        // buffer to be recreated whenever the grid changed, which would in turn force
+        // the descriptor set to be rewritten.
+        create_host_buffer(ctx_, kMaxChunks * 2 * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           frame.chunk_buffer, frame.chunk_alloc, frame.chunk_mapped);
+        frame.chunk_capacity = kMaxChunks;
+        create_host_buffer(ctx_, object_capacity_ * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           frame.instance_chunk_buffer, frame.instance_chunk_alloc, frame.instance_chunk_mapped);
+        frame.instance_chunk_capacity = object_capacity_;
+
+        // Cull diagnostics: six counters per cull view. Reset by vkCmdFillBuffer before
+        // each camera-view dispatch, like the draw counts.
+        create_host_buffer(ctx_, kCullViewCount * kCullStatCount * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           frame.cull_stats_buffer, frame.cull_stats_alloc, frame.cull_stats_mapped);
+        frame.cull_stats_capacity = kCullViewCount * kCullStatCount;
+
         // One indirect/count pair per shadow cascade. These are GPU-written and
         // reset by vkCmdFillBuffer at the start of every cull dispatch, so their
         // initial contents never need to be defined on the CPU.
@@ -829,7 +861,10 @@ void Renderer::create_object_buffers()
             count_infos[view] = {frame.cascade_count_buffer[cascade], 0, VK_WHOLE_SIZE};
         }
         VkDescriptorBufferInfo slots_info{frame.instance_slot_buffer, 0, VK_WHOLE_SIZE};
-        VkWriteDescriptorSet writes[5] = {
+        VkDescriptorBufferInfo chunks_info{frame.chunk_buffer, 0, VK_WHOLE_SIZE};
+        VkDescriptorBufferInfo instance_chunk_info{frame.instance_chunk_buffer, 0, VK_WHOLE_SIZE};
+        VkDescriptorBufferInfo stats_info{frame.cull_stats_buffer, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet writes[8] = {
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 0, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &objects_info, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 1, 0, 1,
@@ -840,11 +875,54 @@ void Renderer::create_object_buffers()
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, count_infos, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 4, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &slots_info, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 5, 0, 1,
+             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &chunks_info, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 6, 0, 1,
+             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &instance_chunk_info, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 7, 0, 1,
+             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &stats_info, nullptr},
         };
-        vkUpdateDescriptorSets(ctx_.device(), 5, writes, 0, nullptr);
+        vkUpdateDescriptorSets(ctx_.device(), 8, writes, 0, nullptr);
     }
     upload_instance_slots();
+    upload_chunks();
     spdlog::info("Object/indirect buffers + set 2 created ({} objects, {} cull views)", object_count(), kCullViewCount);
+}
+
+void Renderer::upload_chunks()
+{
+    const std::vector<SceneManager::Chunk>& chunks = scene_manager_.chunks();
+    const std::vector<uint32_t>& instance_chunk = scene_manager_.instance_chunk();
+    if (chunks.empty())
+    {
+        return;
+    }
+
+    for (Frame& frame : frames_)
+    {
+        if (!frame.chunk_mapped)
+        {
+            continue;
+        }
+        // Two vec4 per chunk: min then max, matching `chunkBounds[chunk * 2]` in the
+        // shader.
+        auto* bounds = static_cast<glm::vec4*>(frame.chunk_mapped);
+        const size_t count = std::min<size_t>(chunks.size(), frame.chunk_capacity);
+        for (size_t i = 0; i < count; ++i)
+        {
+            bounds[i * 2 + 0] = glm::vec4(chunks[i].bounds_min, 0.0f);
+            bounds[i * 2 + 1] = glm::vec4(chunks[i].bounds_max, 0.0f);
+        }
+
+        if (!frame.instance_chunk_mapped)
+        {
+            continue;
+        }
+        const size_t slots = std::min<size_t>(instance_chunk.size(), frame.instance_chunk_capacity);
+        std::memcpy(frame.instance_chunk_mapped, instance_chunk.data(), slots * sizeof(uint32_t));
+        // Slots past the live list keep whatever was there; the dispatch never reaches
+        // them because object_count is the live count.
+    }
 }
 
 void Renderer::upload_instance_slots()
@@ -889,6 +967,30 @@ void Renderer::destroy_object_buffers()
             frame.instance_slot_buffer = VK_NULL_HANDLE;
             frame.instance_slot_mapped = nullptr;
             frame.instance_slot_capacity = 0;
+        }
+        if (frame.chunk_buffer)
+        {
+            vkDestroyBuffer(ctx_.device(), frame.chunk_buffer, nullptr);
+            vmaFreeMemory(ctx_.allocator(), frame.chunk_alloc);
+            frame.chunk_buffer = VK_NULL_HANDLE;
+            frame.chunk_mapped = nullptr;
+            frame.chunk_capacity = 0;
+        }
+        if (frame.instance_chunk_buffer)
+        {
+            vkDestroyBuffer(ctx_.device(), frame.instance_chunk_buffer, nullptr);
+            vmaFreeMemory(ctx_.allocator(), frame.instance_chunk_alloc);
+            frame.instance_chunk_buffer = VK_NULL_HANDLE;
+            frame.instance_chunk_mapped = nullptr;
+            frame.instance_chunk_capacity = 0;
+        }
+        if (frame.cull_stats_buffer)
+        {
+            vkDestroyBuffer(ctx_.device(), frame.cull_stats_buffer, nullptr);
+            vmaFreeMemory(ctx_.allocator(), frame.cull_stats_alloc);
+            frame.cull_stats_buffer = VK_NULL_HANDLE;
+            frame.cull_stats_mapped = nullptr;
+            frame.cull_stats_capacity = 0;
         }
         if (frame.transparent_indirect_buffer)
         {
@@ -1091,14 +1193,25 @@ void Renderer::create_descriptors()
     // static-first rather than by instance index.
     VkDescriptorSetLayoutBinding slot_binding =
         desc_set_layout_binding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
-    VkDescriptorSetLayoutBinding object_bindings[5] = {object_binding, mesh_binding, indirect_binding, count_binding,
-                                                        slot_binding};
+    // Bindings 5/6: the coarse culling level. Binding 5 holds the chunk bounds, two
+    // vec4 per chunk (min, max); binding 6 maps a storage slot to its chunk.
+    VkDescriptorSetLayoutBinding chunk_binding =
+        desc_set_layout_binding(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
+    VkDescriptorSetLayoutBinding instance_chunk_binding =
+        desc_set_layout_binding(6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
+    // Binding 7: cull diagnostics, one counter array so the reject reasons can be
+    // reported instead of guessed at.
+    VkDescriptorSetLayoutBinding stats_binding =
+        desc_set_layout_binding(7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
+    VkDescriptorSetLayoutBinding object_bindings[8] = {object_binding,         mesh_binding,      indirect_binding,
+                                                       count_binding,          slot_binding,      chunk_binding,
+                                                       instance_chunk_binding, stats_binding};
     VkDescriptorSetLayoutCreateInfo object_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    object_layout_ci.bindingCount = 5;
+    object_layout_ci.bindingCount = 8;
     object_layout_ci.pBindings = object_bindings;
     VK_CHECK(vkCreateDescriptorSetLayout(device, &object_layout_ci, nullptr, &state_.scene_object_layout));
 
-    const uint32_t object_descriptors_per_set = 3 + 2 * kCullViewCount;
+    const uint32_t object_descriptors_per_set = 6 + 2 * kCullViewCount;
     VkDescriptorPoolSize object_pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                           kMaxFramesInFlight * object_descriptors_per_set};
     VkDescriptorPoolCreateInfo object_pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -1492,10 +1605,12 @@ uint32_t Renderer::stream_async_meshes()
         spdlog::info("Streamed async mesh {} ({} verts, {} indices)", id, vert_count, index_count);
     }
     // The instance list grew, so the slot mapping the cull pass reads has to catch up
-    // before the next frame dispatches over the new instances.
+    // before the next frame dispatches over the new instances. The spatial grid changed
+    // with it.
     if (!completed.empty())
     {
         upload_instance_slots();
+        upload_chunks();
     }
     return static_cast<uint32_t>(completed.size());
 }
@@ -1992,6 +2107,30 @@ void Renderer::print_frame_statistics() const
                  upload_per_frame, upload_per_frame / (1024.0 * 1024.0),
                  object_count() > 0 ? upload_per_frame / object_count() : 0.0, static_instance_count_,
                  dynamic_instance_count_);
+
+    // Cull diagnostics: the reject reasons for the camera view, printed when
+    // VKENGINE_CULL_STATS is set. This is the occlusion-rate measurement the plan asks
+    // for before investing in Hi-Z: "in the frustum" versus "actually visible".
+    if (read_env("VKENGINE_CULL_STATS").length() > 0 && frames_.size() > 0)
+    {
+        const auto* stats = static_cast<const uint32_t*>(frames_[frame_index_].cull_stats_mapped);
+        if (stats != nullptr)
+        {
+            const uint32_t considered = stats[0];
+            const uint32_t chunk_rejected = stats[1];
+            const uint32_t sphere_rejected = stats[2];
+            const uint32_t transparent = stats[3];
+            const uint32_t emitted = stats[4];
+            const uint32_t visible = considered - chunk_rejected - transparent;
+            const float in_frustum = considered > 0 ? 100.0f * static_cast<float>(visible) / considered : 0.0f;
+            const float chunk_share =
+                considered > 0 ? 100.0f * static_cast<float>(chunk_rejected) / considered : 0.0f;
+            spdlog::info("STAT_CULL slots={} chunk_rejected={} ({:.1f}%) sphere_rejected={} transparent={} emitted={} "
+                         "in_frustum={} ({:.1f}%)",
+                         considered, chunk_rejected, static_cast<double>(chunk_share), sphere_rejected, transparent,
+                         emitted, visible, static_cast<double>(in_frustum));
+        }
+    }
 
     // GPU pass timings: the last frame's readback only, because the ring of query
     // ranges is read one parity at a time. Enough to say which pass dominates.

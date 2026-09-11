@@ -111,6 +111,12 @@ private:
     // graph. PassId::Count also replaces the previous hand-synced "= 9" comment.
     static_assert(static_cast<uint32_t>(PassId::Ui) + 1 == kMaxPasses, "PassId order must match the pass registry");
     static constexpr uint32_t kCullWorkgroup = 64;
+    // Upper bound on the spatial chunk count. The grid is derived from the content, so
+    // its buffers are sized once for the worst case rather than recreated whenever the
+    // grid changes -- a recreate would force the descriptor set to be rewritten.
+    static constexpr uint32_t kMaxChunks = 4096;
+    // Cull diagnostic counters per view; keep in sync with cull.comp.glsl.
+    static constexpr uint32_t kCullStatCount = 6;
     static constexpr uint32_t kMaxPointLights = 64;
     static constexpr uint32_t kClusterTileSize = 16;    // px per tile (x and y)
     static constexpr uint32_t kMaxLightsPerTile = 32;   // cap per-tile light count
@@ -142,6 +148,9 @@ private:
     // Called when the instance list changes (startup, streamed arrival), not per
     // frame: the mapping is a property of the list.
     void upload_instance_slots();
+    // Pushes the spatial grid (chunk bounds and slot -> chunk) into every frame's
+    // buffers. Same lifetime as the slot mapping: rewritten when the grid changes.
+    void upload_chunks();
     // The SceneContentInfo describing what this backend can supply, assembled from
     // the loaded model and the backend's procedural textures.
     SceneContentInfo content_info() const;

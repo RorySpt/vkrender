@@ -151,9 +151,15 @@ public:
     // considered" -- and the count is reported so a scene where everything is oversized
     // is visible rather than looking like a working grid. Storage slots, like the chunk
     // member lists.
-    const std::vector<uint32_t>& oversized_instances() const { return oversized_instances_; }
+    // (Declared above, next to instance_chunk().)
 
     const std::vector<Chunk>& chunks() const { return chunks_; }
+    // Storage slot -> chunk index, or UINT32_MAX for an instance that is not in the
+    // grid (an oversized one). This is what the GPU-side coarse test reads: one lookup
+    // per instance instead of a search through the chunk lists.
+    const std::vector<uint32_t>& instance_chunk() const { return instance_chunk_; }
+    // Instance slots excluded from the grid; see oversized_instances().
+    const std::vector<uint32_t>& oversized_instances() const { return oversized_instances_; }
     // Edge length of a chunk cell in world units.
     float chunk_size() const { return chunk_size_; }
     // The grid extent including empty cells, so a report can tell "empty cell" from
@@ -210,6 +216,8 @@ private:
     // Instances excluded from the grid because they are larger than a useful fraction
     // of the scene; see oversized_instances().
     std::vector<uint32_t> oversized_instances_;
+    // Storage slot -> chunk, or UINT32_MAX when the instance is oversized.
+    std::vector<uint32_t> instance_chunk_;
     float chunk_size_ = 16.0f;
     glm::ivec3 chunk_grid_{0};
 };

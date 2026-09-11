@@ -143,6 +143,12 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
     VkCommandBuffer cmd = ctx.cmd();
     const uint32_t groups = (state.object_count + kWorkgroup - 1) / kWorkgroup;
 
+    // Read once per frame rather than once per view: both are diagnostics, and
+    // re-reading the environment inside the view loop would be four syscalls for the
+    // same answer.
+    const bool no_chunk_cull = std::getenv("VKENGINE_NO_CHUNK_CULL") != nullptr;
+    const bool collect_stats = std::getenv("VKENGINE_CULL_STATS") != nullptr;
+
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.pipeline());
     VkDescriptorSet set = frame.object_set;
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.layout(), 0, 1, &set, 0, nullptr);
@@ -183,6 +189,32 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
             pc.lod_threshold = static_cast<float>(std::atof(override_value));
         }
         pc.view_index = static_cast<int32_t>(view);
+        // The coarse level runs for every view. It cannot reject something the object
+        // test would have kept -- a cell's bounds enclose its members -- and
+        // VKENGINE_NO_CHUNK_CULL turns it off so that claim can be checked by comparing
+        // the resulting draw counts.
+        pc.use_chunk_cull = no_chunk_cull ? 0 : 1;
+        // Only the camera view collects the reject-reason counters: the numbers are
+        // about what the visible view could not see, and the cascades cover different
+        // regions by construction.
+        pc.collect_stats = (view == kVkCameraCullView && collect_stats) ? 1 : 0;
+        if (pc.collect_stats != 0)
+        {
+            // Zero this view's counters before accumulating into them.
+            vkCmdFillBuffer(cmd, frame.cull_stats_buffer, 0, frame.cull_stats_capacity * sizeof(uint32_t), 0);
+            VkBufferMemoryBarrier2 stats_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+            stats_barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            stats_barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            stats_barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            stats_barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            stats_barrier.buffer = frame.cull_stats_buffer;
+            stats_barrier.offset = 0;
+            stats_barrier.size = VK_WHOLE_SIZE;
+            VkDependencyInfo stats_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            stats_dep.bufferMemoryBarrierCount = 1;
+            stats_dep.pBufferMemoryBarriers = &stats_barrier;
+            vkCmdPipelineBarrier2(cmd, &stats_dep);
+        }
         vkCmdPushConstants(cmd, pipeline_.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
 
         if (groups > 0)

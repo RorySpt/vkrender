@@ -11,6 +11,15 @@ namespace vkengine
 // Number of directional-light shadow cascades (matches renderer's kShadowCascades).
 inline constexpr uint32_t kVkShadowCascades = 3;
 
+// Spatial chunk bounds, as the cull pass sees them. min/max rather than a centre and
+// radius: the coarse test is a box against the view's planes, and a sphere around a
+// wide flat cell would be much larger than the cell itself.
+struct ChunkBounds
+{
+    glm::vec4 min{0.0f};
+    glm::vec4 max{0.0f}; // w unused, kept for alignment
+};
+
 // Graph pass slots, in registration order. Renderer::build_graph() registers the
 // passes in this order; PassId::Count also drives the per-pass timestamp table and
 // the debug overlay, so adding a pass in one place and forgetting another becomes
@@ -91,6 +100,23 @@ struct Frame
     VmaAllocation instance_slot_alloc = VK_NULL_HANDLE;
     void* instance_slot_mapped = nullptr;
     uint32_t instance_slot_capacity = 0;
+    // Spatial chunks for the coarse culling level: one bounds record per chunk, plus a
+    // slot -> chunk map so an invocation finds its cell in one lookup. Both are stable
+    // once the scene is loaded, so they are written when the instance list changes
+    // rather than per frame.
+    VkBuffer chunk_buffer = VK_NULL_HANDLE; // ChunkBounds[]
+    VmaAllocation chunk_alloc = VK_NULL_HANDLE;
+    void* chunk_mapped = nullptr;
+    uint32_t chunk_capacity = 0;
+    VkBuffer instance_chunk_buffer = VK_NULL_HANDLE; // uint32 slot -> chunk
+    VmaAllocation instance_chunk_alloc = VK_NULL_HANDLE;
+    void* instance_chunk_mapped = nullptr;
+    uint32_t instance_chunk_capacity = 0;
+    // Cull diagnostics, one counter array per cull view, read back for the report.
+    VkBuffer cull_stats_buffer = VK_NULL_HANDLE;
+    VmaAllocation cull_stats_alloc = VK_NULL_HANDLE;
+    void* cull_stats_mapped = nullptr;
+    uint32_t cull_stats_capacity = 0;
     VkBuffer indirect_buffer = VK_NULL_HANDLE; // VkDrawIndexedIndirectCommand[] (GPU)
     VmaAllocation indirect_alloc = VK_NULL_HANDLE;
     VkBuffer draw_count_buffer = VK_NULL_HANDLE; // uint32 draw count (GPU)

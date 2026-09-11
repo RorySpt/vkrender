@@ -21,24 +21,29 @@ public:
     void record(RecordContext& ctx, RenderState& state) override;
     const char* name() const override { return "cull"; }
 
-    // Mirrors the push_constant block in cull.comp.glsl. See the note there for
-    // why std430 is declared explicitly instead of relying on the default layout.
+    // Mirrors the push_constant block in cull.comp.glsl. See the note there for why the
+    // block is padded the way it is.
+    //
+    // The padding is explicit because the C++ layout and the std430 block have to agree
+    // exactly: a mismatch is silently wrong values, not an error. The specification only
+    // guarantees maxPushConstantsSize >= 128 and this block is 192, so Renderer::init()
+    // checks the device limit rather than discovering it as a pipeline-creation failure.
     struct CullPC
     {
-        glm::vec4 planes[6];      // world space: xyz = inward normal, w = distance
+        glm::vec4 planes[6];        // world space: xyz = inward normal, w = distance
         glm::vec4 camera_pos{0.0f}; // xyz = eye position (LOD distance origin)
-        int32_t use_lod = 1;      // 1 = pick LOD by angular size; 0 = force LOD0
-        // Angular radius (radius / distance, i.e. radians) below which the reduced
-        // mesh is used. With a 60 degree vertical fov over ~1000 px, 1 rad maps to
-        // roughly 1000 px of radius, so 0.018 switches at about an 18 px radius.
-        // The previous value, 0.045, swapped in a heavily decimated mesh while the
-        // object still covered ~45 px of radius, which is where the small decorative
-        // spheres turned into faceted lumps.
+        int32_t use_lod = 1;        // 1 = pick LOD by angular size; 0 = force LOD0
         float lod_threshold = 0.018f;
         int32_t view_index = 0;
-        int32_t pad = 0;
+        int32_t collect_stats = 0;  // 1 = accumulate the cull diagnostic counters
+        int32_t use_chunk_cull = 1; // 1 = test the spatial cell before the object
+        float pad[15];              // trailing padding to 192 bytes (see the shader block)
     };
-    static_assert(sizeof(CullPC) == 128);
+    static_assert(sizeof(CullPC) == 192);
+
+    // Byte size of the push-constant range this pass needs; checked against the device
+    // limit before the pipeline is created.
+    static constexpr uint32_t kPushConstantSize = sizeof(CullPC);
 
 private:
     Pipeline pipeline_;
