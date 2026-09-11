@@ -17,11 +17,27 @@ family is available.
 Pass declarations are compiled by the backend-independent graph compiler. It
 adds RAW, WAR and WAW dependencies, leaves read/read uses independent, folds
 duplicate uses and produces a stable topological order. Alias-memory handoffs
-are explicit extra edges. Image state is tracked per mip and array layer.
+are explicit extra edges. Image state is tracked per mip and array layer, and the
+per-use barrier decision lives in `graph/barrier_rules.hpp` so it can be unit
+tested without a device (`tests/test_barrier_rules.cpp`).
+
+Passes hand resources to each other through `RenderState::outputs`, indexed by
+`OutputSlot` and reached via `pass_output()`. Slots are named per resource rather
+than per pass: the scene pass publishes three (resolved color, velocity, depth) and
+a per-pass index would alias them together.
+
+Known limitation: per-resource lifetimes (which feed the alias packing) are
+computed from the pass indices recorded during `declare()`, and `compile_dependencies()`
+only runs inside `execute()`. The declaration order currently equals the execution
+order, so the two coordinate systems agree; if compilation is ever moved ahead of
+recording (a prerequisite for pass culling or parallel recording), the lifetime
+inputs must be switched to execution-order coordinates first.
 
 Transient images are greedily packed by lifetime into one alias heap per frame
-parity. Images that require dedicated Vulkan allocations bypass the heap. A
-changed schedule rebuilds only the retired parity after its fence has completed.
+parity. Images that require dedicated Vulkan allocations bypass the heap, as do
+images that cannot legally share a `bufferImageGranularity` page with their
+neighbours. A changed schedule rebuilds only the retired parity after its fence has
+completed.
 
 The ImGui panel shows execution order and can export `render_graph.dot`. The same
 export is available non-interactively:
