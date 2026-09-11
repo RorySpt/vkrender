@@ -711,7 +711,11 @@ void Renderer::create_descriptors()
     state_.depth_format = VK_FORMAT_D32_SFLOAT;
     state_.velocity_format = VK_FORMAT_R16G16_SFLOAT;
     state_.samples = VK_SAMPLE_COUNT_4_BIT;
-    state_.exposure = 0.62f;
+    // Exposure is applied once, by the first bloom stage. Albedo textures are now
+    // sampled through sRGB formats and decoded to linear, which darkens the
+    // shading input substantially compared to treating the stored bytes as linear,
+    // so the default moves up to keep the previous on-screen brightness.
+    state_.exposure = 1.55f;
 
     // Point-light SSBO must exist before the set-3 descriptor below is written.
     create_host_buffer(ctx_.allocator(), kMaxPointLights * sizeof(PointLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,

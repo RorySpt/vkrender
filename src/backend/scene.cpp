@@ -499,8 +499,13 @@ bool Scene::create_textures(Context& ctx)
     for (size_t i = 0; i < textures_.size(); ++i)
     {
         std::vector<uint8_t> pixels = make_texture(dim, static_cast<int>(i));
-        if (!textures_[i].create_from_pixels(ctx, pixels.data(), {dim, dim}, VK_FORMAT_R8G8B8A8_UNORM,
-                                           /*generateMips=*/true))
+        // Albedo is authored in sRGB; an sRGB format makes the hardware decode it
+        // to linear on sample (and makes vkCmdBlitImage average the mip chain in
+        // linear space). The normal map holds vectors, not color, so it must stay
+        // linear - decoding it would tilt every normal.
+        const bool is_color = (i != 5);
+        const VkFormat format = is_color ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        if (!textures_[i].create_from_pixels(ctx, pixels.data(), {dim, dim}, format, /*generateMips=*/true))
         {
             return false;
         }

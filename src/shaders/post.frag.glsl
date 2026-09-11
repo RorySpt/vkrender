@@ -23,15 +23,26 @@ vec3 acesFilmic(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
+// Linear HDR (exposed) -> the value this pixel will present: bloom compositing,
+// tonemapping and the sharpening reference all have to agree on one signal, which
+// is why this is a function rather than inlined twice. Previously the unsharp mask
+// compared a bloom-inclusive `mapped` against a bloom-free blur, which added the
+// bloom a second time along every edge.
+vec3 present_color(vec2 uv) {
+    vec3 hdr = texture(uSceneColor, uv).rgb * pc.params.x;
+    vec3 withBloom = hdr + texture(uBloom, uv).rgb * pc.params.y;
+    return acesFilmic(withBloom);
+}
+
+// Ordered dither, +/- 1/255, applied after everything else. The swapchain is
+// 8-bit sRGB, so smooth gradients (the sky) band without it.
+float dither(vec2 position) {
+    return fract(52.9829189 * fract(dot(position, vec2(0.06711056, 0.00583715))));
+}
+
 void main() {
     vec2 texel = 1.0 / vec2(textureSize(uSceneColor, 0));
-    vec3 hdr = texture(uSceneColor, inUv).rgb * pc.params.x;
-
-    // Bloom: pre-filtered by the bloom pass at half resolution; bilinear
-    // sampling upsamples it here.
-    vec3 withBloom = hdr + texture(uBloom, inUv).rgb * pc.params.y;
-
-    vec3 mapped = acesFilmic(withBloom);
+    vec3 mapped = present_color(inUv);
 
     // Color grading: contrast + saturation on the tonemapped result.
     vec3 c = mapped;
@@ -45,10 +56,12 @@ void main() {
         vec3 sum = vec3(0.0);
         for (int dy = -1; dy <= 1; ++dy)
             for (int dx = -1; dx <= 1; ++dx)
-                sum += acesFilmic(texture(uSceneColor, inUv + vec2(dx, dy) * texel).rgb * pc.params.x);
+                sum += present_color(inUv + vec2(dx, dy) * texel);
         vec3 blurred = sum / 9.0;
         c += (mapped - blurred) * pc.sharpen.x;
     }
 
-    outColor = vec4(max(c, 0.0), 1.0);
+    c = max(c, 0.0);
+    c += (dither(gl_FragCoord.xy) - 0.5) / 255.0;
+    outColor = vec4(c, 1.0);
 }

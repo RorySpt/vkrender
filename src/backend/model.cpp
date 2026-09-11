@@ -136,6 +136,36 @@ bool Model::load_from_file(Context& ctx, const std::string& path)
         return false;
     }
 
+    // Classify every glTF texture before decoding it: a texture that is only ever
+    // referenced as base color or emissive holds sRGB-encoded color and must be
+    // sampled through an sRGB format so the hardware decodes it to linear. Normal,
+    // metallic-roughness and occlusion maps hold linear data and must NOT be
+    // decoded. A texture used for both roles is left linear (decoding it would
+    // corrupt the data map).
+    std::vector<bool> texture_is_color(data->textures_count, false);
+    std::vector<bool> texture_is_data(data->textures_count, false);
+    for (cgltf_size m = 0; m < data->materials_count; ++m)
+    {
+        const cgltf_material& material = data->materials[m];
+        const auto mark = [&](const cgltf_texture_view& view, bool is_color)
+        {
+            if (!view.texture)
+                return;
+            const cgltf_size index = static_cast<cgltf_size>(view.texture - data->textures);
+            if (index >= data->textures_count)
+                return;
+            if (is_color)
+                texture_is_color[index] = true;
+            else
+                texture_is_data[index] = true;
+        };
+        mark(material.pbr_metallic_roughness.base_color_texture, true);
+        mark(material.pbr_metallic_roughness.metallic_roughness_texture, false);
+        mark(material.normal_texture, false);
+        mark(material.occlusion_texture, false);
+        mark(material.emissive_texture, true);
+    }
+
     // Decode textures; remember the mapping glTF-texture-index -> textures_ slot.
     std::vector<int> texture_slots(data->textures_count, -1);
     for (cgltf_size t = 0; t < data->textures_count; ++t)
@@ -173,7 +203,10 @@ bool Model::load_from_file(Context& ctx, const std::string& path)
             continue;
         }
         Texture tex;
-        if (tex.create_from_pixels(ctx, pixels, {static_cast<uint32_t>(w), static_cast<uint32_t>(h)}))
+        // sRGB only when the texture is color and never used as a data map.
+        const bool srgb = texture_is_color[t] && !texture_is_data[t];
+        const VkFormat format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        if (tex.create_from_pixels(ctx, pixels, {static_cast<uint32_t>(w), static_cast<uint32_t>(h)}, format))
         {
             texture_slots[t] = static_cast<int>(textures_.size());
             textures_.push_back(std::move(tex));

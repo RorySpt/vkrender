@@ -897,7 +897,9 @@ void SsaoPass::create(Context& ctx, RenderState& state)
     VkPushConstantRange push_constant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SsaoPC)};
     pipeline_ = Pipeline::create(ctx, vs, fs, empty_layout, {set_layout_}, &push_constant, 1,
                                  std::vector<VkFormat>{state.ao_format}, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT);
-    blur_pipeline_ = Pipeline::create(ctx, vs, blur_fs, empty_layout, {blur_set_layout_}, nullptr, 0,
+    // The blur needs near/far to linearize the window depth it samples.
+    VkPushConstantRange blur_push_constant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::vec4)};
+    blur_pipeline_ = Pipeline::create(ctx, vs, blur_fs, empty_layout, {blur_set_layout_}, &blur_push_constant, 1,
                                       std::vector<VkFormat>{state.ao_format}, VK_FORMAT_UNDEFINED,
                                       VK_SAMPLE_COUNT_1_BIT);
 
@@ -995,6 +997,9 @@ void SsaoPass::record(RecordContext& ctx, RenderState& state)
         vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, blur_pipeline_.pipeline());
         vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, blur_pipeline_.layout(), 0, 1,
                                 &blur_sets_[state.frame_index], 0, nullptr);
+        const glm::vec4 depth_range(state.camera->near_plane(), state.camera->far_plane(), 0.0f, 0.0f);
+        vkCmdPushConstants(ctx.cmd(), blur_pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(depth_range),
+                           &depth_range);
         vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
         vkCmdEndRendering(ctx.cmd());
     }
@@ -1106,7 +1111,10 @@ void PostPass::record(RecordContext& ctx, RenderState& state)
         glm::vec4 sharpen;
     };
     PostParams params{};
-    params.params = glm::vec4(state.exposure, state.bloom_intensity, 0.0f, 0.0f);
+    // x = 1.0: exposure is applied exactly once, by the first bloom stage, which
+    // thresholds the exposed signal. Applying it again here would square the
+    // user's exposure setting.
+    params.params = glm::vec4(1.0f, state.bloom_intensity, 0.0f, 0.0f);
     params.grade = glm::vec4(state.contrast, state.saturation, 0.0f, 0.0f);
     params.sharpen = glm::vec4(state.sharpen, 0.0f, 0.0f, 0.0f);
     vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);

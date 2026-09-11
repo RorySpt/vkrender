@@ -62,7 +62,11 @@ void main() {
         float r = (float(i) + 0.5) / float(kSamples);
         vec3 dir_t = vec3(cos(phi) * r, sin(phi) * r, sqrt(1.0 - r * r));
         vec3 sampleDir = normalize(t * dir_t.x + bt * dir_t.y + normal * dir_t.z);
-        vec3 samplePos = fragPos + sampleDir * pc.params.x;
+        // Offset the sample point along the surface normal by the bias. Without it
+        // a coplanar sample can land behind its own surface and self-occlude, which
+        // shows as dark halos on grazing-angle geometry. params.z carries the bias;
+        // C++ has always forwarded it, but the shader used to ignore it.
+        vec3 samplePos = fragPos + sampleDir * pc.params.x + normal * pc.params.z;
 
         // Project the sample into screen UV.
         vec2 sampleUv;
