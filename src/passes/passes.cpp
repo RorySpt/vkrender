@@ -649,7 +649,15 @@ void TaaPass::record(RecordContext& ctx, RenderState& state)
     vkCmdBeginRendering(ctx.cmd(), &rendering_info);
     set_viewport_and_scissor(ctx.cmd(), ctx.extent(output_handle_));
     vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.pipeline());
-    const glm::vec4 taa_params(history_valid_ ? 0.96f : 0.0f, state.ao_strength, state.jitter_velocity.x,
+    // Static-pixel feedback. VKENGINE_TAA_FEEDBACK overrides it for diagnosis: a
+    // low value (0) bypasses history entirely, which separates "the current frame
+    // is wrong" from "history accumulation is wrong".
+    float feedback = 0.96f;
+    if (const char* override_value = std::getenv("VKENGINE_TAA_FEEDBACK"))
+    {
+        feedback = static_cast<float>(std::atof(override_value));
+    }
+    const glm::vec4 taa_params(history_valid_ ? feedback : 0.0f, state.ao_strength, state.jitter_velocity.x,
                                state.jitter_velocity.y);
     vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(taa_params), &taa_params);
     vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.layout(), 0, 1,

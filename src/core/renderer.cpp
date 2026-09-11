@@ -1106,6 +1106,14 @@ void Renderer::update_camera(const App::Input& input)
     {
         camera_.dolly(static_cast<float>(input.scroll));
     }
+    // Diagnostic motion source: VKENGINE_DIAG_ORBIT=<radians per frame> orbits the
+    // camera continuously, so artifacts that only appear while the view moves
+    // (temporal effects, per-frame culling, reprojection) can be reproduced and
+    // screenshotted without a mouse.
+    if (const char* orbit_step = std::getenv("VKENGINE_DIAG_ORBIT"))
+    {
+        camera_.orbit(static_cast<float>(std::atof(orbit_step)), 0.0f);
+    }
 }
 
 void Renderer::fill_objects(Frame& frame, float time)

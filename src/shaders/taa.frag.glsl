@@ -46,14 +46,23 @@ void main() {
 
         vec2 vel = texture(uVelocity, inUv).xy;
         vec2 historyUv = inUv - vel;
-        vec3 hist = texture(uHistory, historyUv).rgb;
+        // Sample the history inside the viewport. A reprojected coordinate that
+        // falls outside has no real predecessor, and letting the sampler clamp it
+        // to the border pulls the previous frame's edge pixels inward - that is
+        // what smears the outer band of the image while the camera moves.
+        vec3 hist = texture(uHistory, clamp(historyUv, vec2(0.0), vec2(1.0))).rgb;
         vec3 clamped = clamp(hist, mn, mx);
 
         // Remove the known projection-jitter component before classifying
         // motion. Static pixels retain more history; genuinely moving content
         // becomes responsive enough to avoid trails.
         float motionPixels = length((vel - pc.params.zw) / texel);
-        float feedback = mix(pc.params.x, 0.88, smoothstep(0.25, 4.0, motionPixels));
+        // The blend has to follow the motion all the way down: with a fixed floor
+        // of 0.88 a pixel that moved tens of pixels still took 88% of its value
+        // from a stale location, so a rotating or dollying camera smeared the
+        // whole image instead of just its genuinely static parts. Static pixels
+        // keep the caller's feedback, fast ones fall back to the current frame.
+        float feedback = mix(pc.params.x, 0.55, smoothstep(0.3, 6.0, motionPixels));
         if (any(lessThan(historyUv, vec2(0.0))) || any(greaterThan(historyUv, vec2(1.0))))
             feedback = 0.0;
         result = mix(cur, clamped, feedback);
