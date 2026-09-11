@@ -960,6 +960,28 @@ void SsaoPass::declare(ResourceBuilder& b, RenderState& state)
 
 void SsaoPass::record(RecordContext& ctx, RenderState& state)
 {
+    // Diagnostic bypass: VKENGINE_NO_SSAO makes the pass emit an unoccluded AO
+    // buffer, isolating SSAO while chasing a rendering artifact. BOTH buffers must
+    // be cleared to white: the TAA pass consumes the blurred one, but leaving the
+    // raw one undefined would make the graph feed the blur stage uninitialized
+    // memory on the next frame.
+    static const bool ssao_disabled = std::getenv("VKENGINE_NO_SSAO") != nullptr;
+    if (ssao_disabled)
+    {
+        VkClearValue clear_color;
+        clear_color.color = {{1.0f, 1.0f, 1.0f, 1.0f}};
+        for (ResourceHandle handle : {ao_raw_handle_, ao_handle_})
+        {
+            VkRenderingAttachmentInfo color_att =
+                rendering_attachment(ctx.image_view(handle), ctx.layout(handle), VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                     VK_ATTACHMENT_STORE_OP_STORE, clear_color);
+            VkRenderingInfo rendering_info = rendering_ci(ctx.extent(handle), &color_att, 1, nullptr);
+            vkCmdBeginRendering(ctx.cmd(), &rendering_info);
+            vkCmdEndRendering(ctx.cmd());
+        }
+        return;
+    }
+
     // Stage 1: hemisphere sampling into the raw AO buffer.
     {
         VkDescriptorImageInfo image_info{sampler_, ctx.image_view(state.scene_depth_resolve_handle),

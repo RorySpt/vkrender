@@ -1418,10 +1418,13 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
         view.indirect = frame.cascade_indirect_buffer[cascade];
     }
 
-    // TAA subpixel jitter: a slightly narrower Halton footprint retains
-    // subpixel coverage while avoiding large frame-to-frame jumps that read as
-    // camera shake on thin silhouettes and sharp specular highlights.
-    constexpr float k_jitter_spread = 0.70f;
+    // TAA subpixel jitter: a Halton sequence across the pixel's sample grid, so
+    // successive frames land on different subpixel positions and the history
+    // accumulator resolves them. The spread was 0.70 to damp the visible shake on
+    // thin silhouettes, but that also caps the subpixel coverage the accumulator
+    // can reach, which shows up as an edge that stays jagged while the camera
+    // moves. 0.95 of a pixel keeps most of the coverage.
+    constexpr float k_jitter_spread = 0.95f;
     glm::vec2 jitter_ndc((halton(frame_counter_ + 1, 2) - 0.5f) * k_jitter_spread * 2.0f /
                              static_cast<float>(swap_.extent().width),
                          (halton(frame_counter_ + 1, 3) - 0.5f) * k_jitter_spread * 2.0f /

@@ -57,12 +57,15 @@ void main() {
         // motion. Static pixels retain more history; genuinely moving content
         // becomes responsive enough to avoid trails.
         float motionPixels = length((vel - pc.params.zw) / texel);
-        // The blend has to follow the motion all the way down: with a fixed floor
-        // of 0.88 a pixel that moved tens of pixels still took 88% of its value
-        // from a stale location, so a rotating or dollying camera smeared the
-        // whole image instead of just its genuinely static parts. Static pixels
-        // keep the caller's feedback, fast ones fall back to the current frame.
-        float feedback = mix(pc.params.x, 0.55, smoothstep(0.3, 6.0, motionPixels));
+        // Blend with motion, but keep the history worth having. A pixel resolved
+        // with the current jitter alone is a single sample: the 4x MSAA already
+        // antialiases the geometry, but everything the temporal accumulation was
+        // supposed to add on top - the sub-pixel jitter coverage on
+        // high-contrast edges and thin features - collapses back into shimmer. The
+        // floor was dropped to 0.55 to stop the smearing of a fast camera and that
+        // over-corrected: at 0.55 a moving edge took nearly half of its value from
+        // the current frame, which reads as crawling jaggies.
+        float feedback = mix(pc.params.x, 0.72, smoothstep(0.3, 6.0, motionPixels));
         if (any(lessThan(historyUv, vec2(0.0))) || any(greaterThan(historyUv, vec2(1.0))))
             feedback = 0.0;
         result = mix(cur, clamped, feedback);
