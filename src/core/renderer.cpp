@@ -486,7 +486,7 @@ namespace
         return result;
     }
 
-    void create_host_buffer(VmaAllocator allocator, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer& buffer,
+    void create_host_buffer(Context& ctx, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer& buffer,
                             VmaAllocation& allocation, void*& mapped)
     {
         VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -497,10 +497,27 @@ namespace
         VmaAllocationCreateInfo alloc_info{};
         alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
         alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-        VK_CHECK(vmaCreateBuffer(allocator, &buffer_info, &alloc_info, &buffer, &allocation, nullptr));
+        // These buffers are permanently mapped and rewritten every frame, and there
+        // is no vmaFlushAllocation in the frame path. Ask for coherent host memory
+        // so the writes are visible to the GPU without an explicit flush; VMA falls
+        // back to non-coherent memory if the device has none, which the check below
+        // reports instead of leaving a silent stale-data hazard.
+        alloc_info.preferredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        VK_CHECK(vmaCreateBuffer(ctx.allocator(), &buffer_info, &alloc_info, &buffer, &allocation, nullptr));
         VmaAllocationInfo info{};
-        vmaGetAllocationInfo(allocator, allocation, &info);
+        vmaGetAllocationInfo(ctx.allocator(), allocation, &info);
         mapped = info.pMappedData;
+
+        VkPhysicalDeviceMemoryProperties memory_properties{};
+        vkGetPhysicalDeviceMemoryProperties(ctx.physical_device(), &memory_properties);
+        const bool coherent = info.memoryType < memory_properties.memoryTypeCount &&
+            (memory_properties.memoryTypes[info.memoryType].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+        if (!coherent)
+        {
+            spdlog::warn("Persistently mapped buffer landed in non-coherent host memory (type {}); writes need "
+                         "vmaFlushAllocation on this device",
+                         info.memoryType);
+        }
     }
 
     VkBuffer create_device_buffer(Context& ctx, VkDeviceSize size, VkBufferUsageFlags usage, const void* data,
@@ -550,7 +567,7 @@ void Renderer::create_dynamic_buffers()
 {
     for (Frame& frame : frames_)
     {
-        create_host_buffer(ctx_.allocator(), sizeof(SceneUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, frame.ubo_buffer,
+        create_host_buffer(ctx_, sizeof(SceneUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, frame.ubo_buffer,
                          frame.ubo_alloc, frame.ubo_mapped);
 
         VkDescriptorBufferInfo buffer_info{frame.ubo_buffer, 0, sizeof(SceneUBO)};
@@ -574,7 +591,7 @@ void Renderer::create_object_buffers()
     for (Frame& frame : frames_)
     {
         // ObjectData[] SSBO (host-visible, filled per frame).
-        create_host_buffer(ctx_.allocator(), object_capacity_ * sizeof(ObjectData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        create_host_buffer(ctx_, object_capacity_ * sizeof(ObjectData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                          frame.object_buffer, frame.object_alloc, frame.object_mapped);
         // GPU-written indirect command + draw count buffers.
         VkBufferCreateInfo indirect_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -594,7 +611,7 @@ void Renderer::create_object_buffers()
                                  &frame.draw_count_alloc, nullptr));
 
         // Host-visible transparent draw command list (sorted back-to-front on CPU).
-        create_host_buffer(ctx_.allocator(),
+        create_host_buffer(ctx_,
                            object_capacity_ * sizeof(VkDrawIndexedIndirectCommand) + sizeof(uint32_t),
                            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, frame.transparent_indirect_buffer,
                            frame.transparent_indirect_alloc, frame.transparent_indirect_mapped);
@@ -733,7 +750,7 @@ void Renderer::create_descriptors()
     state_.exposure = 1.55f;
 
     // Point-light SSBO must exist before the set-3 descriptor below is written.
-    create_host_buffer(ctx_.allocator(), kMaxPointLights * sizeof(PointLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+    create_host_buffer(ctx_, kMaxPointLights * sizeof(PointLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                      lights_buffer_, lights_alloc_, lights_mapped_);
     // Tiled-light cluster SSBOs (GPU-written): per-tile light list + grid header.
     // These are sized from the current extent in create_cluster_buffers() so the
