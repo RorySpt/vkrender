@@ -1435,25 +1435,43 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
             aabb_min = glm::min(aabb_min, ls);
             aabb_max = glm::max(aabb_max, ls);
         }
+        // Fit the slice with a sphere around its centre rather than using the
+        // light-space AABB directly. The AABB's x/y extents depend on how the slice
+        // happens to be oriented relative to the light, so they breathe as the
+        // camera rotates and the cascade's texel density changes with them. A
+        // single radius for both axes keeps that stable.
+        const glm::vec3 slice_center_world = (corners[0] + corners[6]) * 0.5f;
+        float slice_radius = 0.0f;
+        for (const glm::vec3& corner : corners)
+            slice_radius = std::max(slice_radius, glm::length(corner - slice_center_world));
+        const glm::vec3 slice_center_light = glm::vec3(light_view * glm::vec4(slice_center_world, 1.0f));
         // Light-space Z for visible geometry is negative (in front of the light,
         // at -z). orthoRH_ZO wants positive near/far distances: closest = -maxZ,
         // farthest = -minZ. Keep a floor so the near plane isn't paper-thin.
         float near_d = std::max(-aabb_max.z, 0.1f);
         float far_d = std::max(-aabb_min.z, near_d + 10.0f); // not paper-thin
-        // Snap the ortho box center to the shadow texel grid so the shadow map
-        // does not shimmer while the camera translates (stabilized cascades).
-        const float half_w = (aabb_max.x - aabb_min.x) * 0.5f;
-        const float half_h = (aabb_max.y - aabb_min.y) * 0.5f;
-        const float texel_w = (2.0f * half_w) / static_cast<float>(kShadowMapSize);
-        const float texel_h = (2.0f * half_h) / static_cast<float>(kShadowMapSize);
-        float center_x = (aabb_min.x + aabb_max.x) * 0.5f;
-        float center_y = (aabb_min.y + aabb_max.y) * 0.5f;
-        if (texel_w > 0.0f)
-            center_x = std::round(center_x / texel_w) * texel_w;
-        if (texel_h > 0.0f)
-            center_y = std::round(center_y / texel_h) * texel_h;
-        glm::mat4 light_proj =
-            glm::orthoRH_ZO(center_x - half_w, center_x + half_w, center_y - half_h, center_y + half_h, near_d, far_d);
+        // Stabilize the cascade. Both halves are needed: snapping only the centre
+        // leaves the texel size (and therefore the texel-to-world mapping) drifting
+        // continuously, because the radius changes every frame as the slice moves.
+        // Quantizing the radius to a whole number of texels fixes the grid, and
+        // snapping the centre to that grid fixes the phase. The quantization rounds
+        // up so coverage never shrinks.
+        const float texel_size = (2.0f * slice_radius) / static_cast<float>(kShadowMapSize);
+        float half_extent = slice_radius;
+        if (texel_size > 0.0f)
+        {
+            half_extent = std::ceil((2.0f * slice_radius) / texel_size) * texel_size * 0.5f;
+        }
+        const float quantized_texel = (2.0f * half_extent) / static_cast<float>(kShadowMapSize);
+        float center_x = slice_center_light.x;
+        float center_y = slice_center_light.y;
+        if (quantized_texel > 0.0f)
+        {
+            center_x = std::round(center_x / quantized_texel) * quantized_texel;
+            center_y = std::round(center_y / quantized_texel) * quantized_texel;
+        }
+        glm::mat4 light_proj = glm::orthoRH_ZO(center_x - half_extent, center_x + half_extent, center_y - half_extent,
+                                               center_y + half_extent, near_d, far_d);
         light_proj[1][1] *= -1.0f;
         cascade_vps[c] = light_proj * light_view;
     }
