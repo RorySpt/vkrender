@@ -19,6 +19,48 @@ namespace vkengine
 // compilation change in a way that makes previously cached binaries invalid.
 constexpr const char* kShaderCacheVersion = "v2";
 
+namespace
+{
+
+shaderc_shader_kind shader_kind_for_stage(VkShaderStageFlagBits stage)
+{
+    switch (stage)
+    {
+        case VK_SHADER_STAGE_FRAGMENT_BIT:
+            return shaderc_fragment_shader;
+        case VK_SHADER_STAGE_COMPUTE_BIT:
+            return shaderc_compute_shader;
+        case VK_SHADER_STAGE_VERTEX_BIT:
+        default:
+            return shaderc_vertex_shader;
+    }
+}
+
+shaderc::CompileOptions make_compile_options()
+{
+    shaderc::CompileOptions options;
+    options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
+    options.SetTargetSpirv(shaderc_spirv_version_1_6);
+    options.SetOptimizationLevel(shaderc_optimization_level_performance);
+    return options;
+}
+
+} // namespace
+
+std::vector<uint32_t> compile_glsl_only(const std::string& source, VkShaderStageFlagBits stage, const char* filename)
+{
+    shaderc::Compiler compiler;
+    shaderc::CompileOptions options = make_compile_options();
+    shaderc::SpvCompilationResult result =
+        compiler.CompileGlslToSpv(source.data(), source.size(), shader_kind_for_stage(stage), filename, options);
+    if (result.GetCompilationStatus() != shaderc_compilation_status_success)
+    {
+        spdlog::error("shaderc failed to compile {}: {}", filename, result.GetErrorMessage());
+        return {};
+    }
+    return std::vector<uint32_t>(result.cbegin(), result.cend());
+}
+
 std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagBits stage, const char* filename)
 {
     // The cache key must cover EVERY input that determines the emitted SPIR-V:
@@ -26,19 +68,7 @@ std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagB
     // Hashing the source alone would keep serving binaries produced by an older
     // shaderc or by different options, which shows up as "I changed the options
     // and nothing happened".
-    const shaderc_shader_kind shader_kind = [stage]
-    {
-        switch (stage)
-        {
-            case VK_SHADER_STAGE_FRAGMENT_BIT:
-                return shaderc_fragment_shader;
-            case VK_SHADER_STAGE_COMPUTE_BIT:
-                return shaderc_compute_shader;
-            case VK_SHADER_STAGE_VERTEX_BIT:
-            default:
-                return shaderc_vertex_shader;
-        }
-    }();
+    const shaderc_shader_kind shader_kind = shader_kind_for_stage(stage);
 
     // FNV-1a over the key material. shaderc output for identical
     // source+options+compiler is byte-identical, so this is a valid cache key.
@@ -97,10 +127,7 @@ std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagB
     }
 
     shaderc::Compiler compiler;
-    shaderc::CompileOptions options;
-    options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
-    options.SetTargetSpirv(shaderc_spirv_version_1_6);
-    options.SetOptimizationLevel(shaderc_optimization_level_performance);
+    shaderc::CompileOptions options = make_compile_options();
 
     shaderc::SpvCompilationResult result =
         compiler.CompileGlslToSpv(source.data(), source.size(), shader_kind, filename, options);

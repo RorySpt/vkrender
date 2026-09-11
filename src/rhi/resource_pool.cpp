@@ -164,6 +164,7 @@ void ResourcePool::create_image(Slot& slot)
     const ImageDesc& desc = slot.desc;
     VkImageCreateInfo image_info = image_ci(desc.format, desc.extent, desc.usage, desc.samples, desc.mips, desc.layers);
     image_info.flags |= VK_IMAGE_CREATE_ALIAS_BIT;
+    slot.tiling = image_info.tiling;
     VK_CHECK(vkCreateImage(ctx_->device(), &image_info, nullptr, &slot.image));
 }
 
@@ -192,6 +193,24 @@ bool ResourcePool::slot_requires_dedicated(uint32_t slot)
     return slots_[slot].requires_dedicated;
 }
 
+bool ResourcePool::slot_needs_isolated_memory(uint32_t slot)
+{
+    Slot& s = slots_[slot];
+    // Vulkan forbids a linear-tiling image from sharing a bufferImageGranularity
+    // page with a non-linear resource. The alias heap packs images at
+    // requirement-grade alignment, which is finer than that granularity on most
+    // devices, so a linear image placed there could share a page with a colour or
+    // depth attachment. Every transient image this renderer creates is optimal
+    // tiling (image_ci() hardcodes it), so today this is a guard rather than a
+    // live fix - but it is the difference between "cannot happen" and "happens
+    // silently if someone adds a linear transient".
+    if (s.tiling != VK_IMAGE_TILING_LINEAR)
+        return false;
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(ctx_->physical_device(), &props);
+    return props.limits.bufferImageGranularity > 1;
+}
+
 void ResourcePool::bind_slot(uint32_t slot, VkDeviceSize offset)
 {
     Slot& s = slots_[slot];
@@ -199,7 +218,7 @@ void ResourcePool::bind_slot(uint32_t slot, VkDeviceSize offset)
         return;
     VkMemoryRequirements req = slot_requirements(slot);
 
-    if (s.requires_dedicated)
+    if (s.requires_dedicated || slot_needs_isolated_memory(slot))
     {
         VmaAllocationCreateInfo alloc_info{};
         alloc_info.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
@@ -210,7 +229,8 @@ void ResourcePool::bind_slot(uint32_t slot, VkDeviceSize offset)
         s.bound = true;
         s.offset = 0;
         s.aliased = false;
-        spdlog::info("Transient image uses a required dedicated allocation ({} KB)", req.size / 1024);
+        spdlog::info("Transient image uses an isolated allocation ({} KB, tiling/dedicated constraint)",
+                     req.size / 1024);
     }
     else
     {

@@ -71,6 +71,10 @@ public:
     // Exact memory requirements of a slot's image (queried once, cached).
     VkMemoryRequirements slot_requirements(uint32_t slot);
     bool slot_requires_dedicated(uint32_t slot);
+    // True when the image must NOT be packed into the alias heap because it
+    // cannot legally share a bufferImageGranularity page with its neighbours.
+    // The graph consults this before placing transients.
+    bool slot_needs_isolated_memory(uint32_t slot);
 
     // Binds a slot's image into its frame-parity alias heap at the given offset.
     // Only valid for slots that have not been bound yet.
@@ -93,10 +97,15 @@ private:
         ImageDesc desc;
         VkImage image = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE; // owned memory (plain path only)
+        VmaAllocation allocation = VK_NULL_HANDLE; // owned memory (isolated path only)
         uint32_t frame_last_used = 0;
         uint32_t parity = 0;
         VkMemoryRequirements requirements{};
+        // Tiling the image was created with. The pool only ever creates optimal
+        // tiling, so this stays VK_IMAGE_TILING_OPTIMAL; it exists so the alias
+        // packer cannot silently place a linear image into a heap that shares
+        // bufferImageGranularity pages with optimal-tiling attachments.
+        VkImageTiling tiling = VK_IMAGE_TILING_OPTIMAL;
         bool requirements_known = false;
         bool requires_dedicated = false;
         bool prefers_dedicated = false;

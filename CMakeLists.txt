@@ -89,6 +89,26 @@ target_link_libraries(vkengine PRIVATE
 
 vkengine_enable_warnings(vkengine)
 
+# ---- Shader validation ----
+# Shaders are compiled at runtime by shaderc, so without this target a GLSL syntax
+# or type error stays invisible until the application launches. `shaders_check`
+# compiles every source with the same target environment the renderer uses and
+# fails the build on the first error. The shader list lives in the tool; the glob
+# makes any new file part of the target's dependencies.
+file(GLOB VKENGINE_SHADER_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/shaders/*.glsl")
+
+add_executable(shader_check tools/shader_check.cpp)
+target_compile_definitions(shader_check PRIVATE VKENGINE_SHADER_DIR="${CMAKE_SOURCE_DIR}/src/shaders")
+target_link_libraries(shader_check PRIVATE ShaderCompiler spdlog::spdlog)
+vkengine_enable_warnings(shader_check)
+vkengine_mark_system(spdlog::spdlog)
+
+add_custom_target(shaders_check ALL
+  COMMAND shader_check "${CMAKE_SOURCE_DIR}/src/shaders"
+  DEPENDS shader_check ${VKENGINE_SHADER_SOURCES}
+  COMMENT "Validating GLSL shaders"
+  VERBATIM)
+
 # ---- Tests ----
 enable_testing()
 

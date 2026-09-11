@@ -21,14 +21,62 @@ jobs:
           install_runtime: false
           cache: true
           stripdown: true
+      - name: Check formatting
+        run: |
+          $files = git ls-files 'src/*.cpp' 'src/*.hpp' 'tests/*.cpp' 'tools/*.cpp'
+          if (-not $files) { exit 0 }
+          clang-format --version
+          clang-format --dry-run --Werror @files
+        shell: pwsh
       - name: Configure
         run: cmake --preset windows-clang-cl
       - name: Build
+        # The build runs the shaders_check target, so a GLSL error fails here
+        # instead of at runtime.
         run: cmake --build --preset windows-clang-cl
       - name: Unit tests
         run: ctest --preset windows-clang-cl
+      - name: Build (Release)
+        # Ninja Multi-Config: the single configure step above already generated
+        # both configurations, so Release only needs its build preset.
+        run: cmake --build --preset windows-clang-cl-release
 
   linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          clang clang-format clang-tidy cmake ninja-build libvulkan-dev libshaderc-dev
+          libwayland-dev libxkbcommon-dev xorg-dev
+      - name: Check formatting
+        run: |
+          mapfile -t files < <(git ls-files 'src/*.cpp' 'src/*.hpp' 'tests/*.cpp' 'tools/*.cpp')
+          if [ ${#files[@]} -eq 0 ]; then exit 0; fi
+          clang-format --version
+          clang-format --dry-run --Werror "${files[@]}"
+      - name: Configure
+        run: cmake --preset linux-clang
+      - name: Build
+        # Runs shaders_check: GLSL errors fail the build.
+        run: cmake --build --preset linux-clang
+      - name: Static analysis
+        # compile_commands.json is exported by the preset. Only the project's own
+        # translation units are analysed; third-party sources are filtered out.
+        run: |
+          grep -o '"file": "[^"]*"' build/linux-clang-multi/compile_commands.json \
+            | cut -d'"' -f4 \
+            | grep -E '/(src|tools|tests)/' \
+            | sort -u > /tmp/tidy_files.txt
+          wc -l < /tmp/tidy_files.txt
+          xargs -a /tmp/tidy_files.txt -r clang-tidy -p build/linux-clang-multi
+      - name: Unit tests
+        run: ctest --preset linux-clang
+      - name: Build (Release)
+        run: cmake --build --preset linux-clang-release
+
+  sanitizers:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -38,8 +86,12 @@ jobs:
           clang cmake ninja-build libvulkan-dev libshaderc-dev
           libwayland-dev libxkbcommon-dev xorg-dev
       - name: Configure
-        run: cmake --preset linux-clang
+        run: >-
+          cmake --preset linux-clang
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
       - name: Build
         run: cmake --build --preset linux-clang
-      - name: Unit tests
+      - name: Unit tests under ASan/UBSan
         run: ctest --preset linux-clang

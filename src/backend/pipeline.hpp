@@ -14,6 +14,11 @@ class Context;
 // vector on failure.
 std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagBits stage, const char* filename);
 
+// Same compilation, but bypassing the on-disk SPIR-V cache. Used by the
+// build-time shader validation target so it always compiles the sources as they
+// are on disk instead of accepting a stale cache entry.
+std::vector<uint32_t> compile_glsl_only(const std::string& source, VkShaderStageFlagBits stage, const char* filename);
+
 // Loads a shader source file from the shader directory baked in at build time.
 std::string load_shader_file(const char* filename);
 

@@ -239,7 +239,11 @@ void RenderGraph::compute_alias_placement()
     {
         uint32_t i = transients[k];
         reqs[k] = pool_.slot_requirements(resources_[i].pool_slot);
-        aliasable[k] = !pool_.slot_requires_dedicated(resources_[i].pool_slot);
+        // Images that need dedicated memory, or that cannot legally share a
+        // bufferImageGranularity page with the optimal-tiling images packed
+        // around them, are excluded from the alias packing.
+        aliasable[k] = !pool_.slot_requires_dedicated(resources_[i].pool_slot) &&
+            !pool_.slot_needs_isolated_memory(resources_[i].pool_slot);
         uint32_t first = UINT32_MAX;
         uint32_t last = 0;
         for (const auto& [pass, spec] : resources_[i].used_by)
