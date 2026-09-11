@@ -40,6 +40,18 @@ public:
     void draw_frame();
     bool write_render_graph(const std::filesystem::path& path) const;
 
+    // Requests a stress scene instead of the curated demo scene. Call before
+    // init(); 0 objects keeps the demo scene. The point of the stress scene is to
+    // put enough instances in front of the culling / lighting / sorting paths that
+    // their cost is measurable rather than lost in noise - see README.
+    void configure_stress_scene(uint32_t object_count, uint32_t light_count)
+    {
+        stress_objects_ = object_count;
+        stress_lights_ = light_count;
+    }
+    // Per-frame CPU time samples, printed as a distribution when the run ends.
+    void print_frame_statistics() const;
+
 private:
     struct SceneUBO
     {
@@ -137,6 +149,13 @@ private:
     Context& ctx_;
     App* app_ = nullptr;
     Swapchain swap_;
+    // Stress-scene request, set by configure_stress_scene() before init().
+    uint32_t stress_objects_ = 0;
+    uint32_t stress_lights_ = 0;
+    // CPU frame-time samples for the end-of-run distribution. Only the p95 and the
+    // max are interesting for the optimizations this exists to justify: they are
+    // what a stall shows up in, while the mean hides it.
+    std::vector<float> cpu_frame_samples_;
     ResourcePool pool_;
     RenderGraph graph_;
     Scene scene_;
@@ -224,7 +243,11 @@ private:
     std::array<float, kMaxPasses> pass_times_ms_{};
     bool show_ui_ = false;
     bool f1_down_ = false;
+    // Wall time for the whole frame, including the present stall (so it tracks the
+    // refresh interval under a FIFO swapchain), and the CPU-side work alone, which
+    // is what actually scales with scene complexity.
     float cpu_frame_ms_ = 0.0f;
+    float cpu_work_ms_ = 0.0f;
 
     // Shader hot-reload bookkeeping (filename -> last modification time).
     std::map<std::string, std::filesystem::file_time_type> shader_mtimes_;

@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <numeric>
 #include <filesystem>
 #include <fstream>
 
@@ -82,7 +83,10 @@ bool Renderer::init(App& app)
     create_descriptors();
     create_cluster_buffers();
     create_dynamic_buffers();
-    scene_.build_demo_scene(model_);
+    if (stress_objects_ > 0)
+        scene_.build_stress_scene(model_, stress_objects_, stress_lights_);
+    else
+        scene_.build_demo_scene(model_);
     stream_async_meshes();
     build_geometry();
     build_mesh_data();
@@ -1610,6 +1614,13 @@ void Renderer::draw_frame()
     VK_CHECK(vkResetFences(device, 1, &frame.in_flight));
     VK_CHECK(vkResetCommandPool(device, frame.cmd_pool, 0));
 
+    // CPU work starts here, after the acquire. vkAcquireNextImageKHR blocks until
+    // the FIFO swapchain has an image to hand out, which means it waits on the GPU
+    // (and on the refresh interval) - a timer spanning it measures the frame rate,
+    // not the CPU cost, and would report ~16.7 ms at 60 Hz regardless of how many
+    // objects the scene holds.
+    const auto cpu_work_start = std::chrono::steady_clock::now();
+
     VkCommandBuffer cmd = frame.cmd;
     VkCommandBufferBeginInfo begin_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1669,6 +1680,11 @@ void Renderer::draw_frame()
     submit_info.pCommandBufferInfos = &cmd_info;
     VK_CHECK(vkQueueSubmit2(ctx_.graphics_queue(), 1, &submit_info, frame.in_flight));
 
+    // CPU work ends here, before present. vkQueuePresentKHR also blocks while the
+    // FIFO swapchain has no free image.
+    cpu_work_ms_ =
+        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - cpu_work_start).count();
+
     VkSwapchainKHR swapchain = swap_.handle();
     VkPresentInfoKHR present_info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     present_info.waitSemaphoreCount = 1;
@@ -1693,6 +1709,55 @@ void Renderer::draw_frame()
     frame_index_ = (frame_index_ + 1) % kMaxFramesInFlight;
     ++frame_counter_;
     cpu_frame_ms_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - cpu_frame_start).count();
+    // Bounded sample buffer: the statistics only need enough frames for a stable
+    // p95, and an unbounded vector would make a long interactive session grow
+    // without limit.
+    constexpr size_t kMaxFrameSamples = 20000;
+    if (cpu_frame_samples_.size() < kMaxFrameSamples)
+        cpu_frame_samples_.push_back(cpu_work_ms_);
+}
+
+void Renderer::print_frame_statistics() const
+{
+    const size_t frames = cpu_frame_samples_.size();
+    if (frames == 0)
+    {
+        spdlog::info("STAT frames=0");
+        return;
+    }
+    std::vector<float> sorted = cpu_frame_samples_;
+    std::sort(sorted.begin(), sorted.end());
+    const auto percentile = [&sorted](double fraction)
+    {
+        if (sorted.empty())
+            return 0.0f;
+        // Nearest-rank: for a tail metric the worst observed value matters more than
+        // an interpolated one, and it stays comparable between runs of equal length.
+        size_t index = static_cast<size_t>(fraction * static_cast<double>(sorted.size() - 1) + 0.5);
+        index = std::min(index, sorted.size() - 1);
+        return sorted[index];
+    };
+    const double sum = std::accumulate(sorted.begin(), sorted.end(), 0.0);
+    const double mean = sum / static_cast<double>(frames);
+
+    float gpu_total_ms = 0.0f;
+    for (uint32_t i = 0; i < kMaxPasses; ++i)
+        gpu_total_ms += pass_times_ms_[i];
+
+    // Machine-readable single line, so runs at different --stress values can be
+    // diffed and (later) scripted. cpu_ms is CPU work only (submit -> before
+    // present), which is the number that grows with scene complexity.
+    spdlog::info("STAT frames={} objects={} cpu_ms mean={:.3f} p50={:.3f} p95={:.3f} max={:.3f} gpu_ms={:.3f}", frames,
+                 object_count(), mean, percentile(0.50), percentile(0.95), percentile(1.0), gpu_total_ms);
+
+    // GPU pass timings: the last frame's readback only, because the ring of query
+    // ranges is read one parity at a time. Enough to say which pass dominates.
+    std::string passes;
+    for (uint32_t i = 0; i < kMaxPasses; ++i)
+    {
+        passes += fmt::format("{}={:.3f} ", kPassNames[i], pass_times_ms_[i]);
+    }
+    spdlog::info("STAT_GPU {}", passes);
 }
 
 ResourceHandle Renderer::build_graph(VkImage swapImage, VkImageView swapView)

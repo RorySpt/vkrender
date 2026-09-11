@@ -124,6 +124,13 @@ public:
     // Populates the curated material-and-lighting showcase scene.
     void build_demo_scene(const Model& model);
 
+    // Populates a synthetic scene of `object_count` instances for benchmarking.
+    // Geometry is reused (cube / ground plane / a model mesh), so the load lands on
+    // instancing, culling, lighting and the transparent sort rather than on vertex
+    // data. The mix is fixed and documented in scene.cpp; `light_count` 0 keeps the
+    // demo scene's light count. Deterministic for a given object_count.
+    void build_stress_scene(const Model& model, uint32_t object_count, uint32_t light_count);
+
     // Adds a streamed mesh (async-loaded CPU geometry) to the end of the scene's
     // concatenated geometry, returning its index in streamed_meshes(). The
     // renderer maps it into the final mesh SSBO after the model records.

@@ -476,6 +476,135 @@ uint32_t Scene::add_mesh(std::vector<Vertex> vertices, std::vector<uint32_t> ind
     return static_cast<uint32_t>(streamed_meshes_.size()) - 1;
 }
 
+void Scene::build_stress_scene(const Model& model, uint32_t object_count, uint32_t light_count)
+{
+    objects_.clear();
+    lights_.clear();
+
+    // Fixed composition so two runs at the same count are comparable, and so each
+    // of the four optimization directions this scene exists to justify has
+    // something to measure:
+    //   60% static  -> culling throughput, draw-call count, LOD
+    //   20% orbit   -> motion vectors, TAA, per-frame object upload
+    //   15% blend   -> the CPU transparent sort and the alpha pass
+    //    5% large   -> geometry rasterization and cascade coverage
+    // The large instances are few but each spans several cull views, which is what
+    // stresses the multi-view culling the shadow pass now relies on.
+    constexpr float kStaticFraction = 0.60f;
+    constexpr float kOrbitFraction = 0.20f;
+    constexpr float kBlendFraction = 0.15f;
+
+    // Deterministic pseudo-randomness: a hash of the index, not a stateful PRNG, so
+    // the layout for a given count is reproducible and unaffected by call order.
+    const auto hash01 = [](uint32_t i, uint32_t salt)
+    {
+        uint32_t x = i * 2654435761u + salt * 40503u;
+        x ^= x >> 15;
+        x *= 2246822519u;
+        x ^= x >> 13;
+        return static_cast<float>(x & 0xFFFFFFu) / 16777216.0f;
+    };
+
+    const uint32_t static_count = static_cast<uint32_t>(kStaticFraction * object_count);
+    const uint32_t orbit_count = static_cast<uint32_t>(kOrbitFraction * object_count);
+    const uint32_t blend_count = static_cast<uint32_t>(kBlendFraction * object_count);
+
+    // A square grid sized to hold the static subset; the whole spread is 30 units so
+    // it sits inside the ground plane below.
+    const uint32_t side = std::max(1u, static_cast<uint32_t>(std::sqrt(static_cast<float>(static_count))));
+
+    // One shared mesh for the instanced majority. Using the model mesh when it has
+    // one keeps a non-trivial mesh in play; otherwise the cube.
+    const uint32_t instance_mesh = model.meshes().empty() ? kCubeMeshId : kModelMeshBaseId;
+
+    for (uint32_t i = 0; i < object_count; ++i)
+    {
+        SceneObject o;
+        // Deterministic material variety: three colour families, so the fragment
+        // work is not uniform across instances.
+        const float shade = 0.25f + 0.75f * hash01(i, 1);
+        const glm::vec3 base = (i % 3 == 0) ? glm::vec3(0.85f, 0.35f, 0.25f)
+            : (i % 3 == 1)                  ? glm::vec3(0.25f, 0.6f, 0.85f)
+                                            : glm::vec3(0.8f, 0.75f, 0.3f);
+        o.color = glm::vec4(base * shade, 1.0f);
+        o.metallic = hash01(i, 2);
+        o.roughness = 0.15f + 0.75f * hash01(i, 3);
+        o.tex_index = static_cast<int32_t>(i % 7);
+        o.mesh_id = instance_mesh;
+        o.scale = glm::vec3(0.25f + 0.5f * hash01(i, 4));
+
+        if (i < static_count)
+        {
+            const uint32_t gx = i % side;
+            const uint32_t gz = i / side;
+            o.pos = glm::vec3((static_cast<float>(gx) / static_cast<float>(side) - 0.5f) * 30.0f,
+                              0.4f + 0.6f * hash01(i, 5),
+                              (static_cast<float>(gz) / static_cast<float>(side) - 0.5f) * 30.0f);
+            o.group = 2;
+        }
+        else if (i < static_count + orbit_count)
+        {
+            // Orbiting instances: these move every frame, so their motion vectors and
+            // their per-frame ObjectData upload are real work rather than constants.
+            const float angle = (static_cast<float>(i) / static_cast<float>(std::max(1u, orbit_count))) * 6.2831853f;
+            const float radius = 5.0f + 8.0f * hash01(i, 6);
+            o.pos = glm::vec3(std::cos(angle) * radius, 3.0f + 4.0f * hash01(i, 7), std::sin(angle) * radius);
+            o.scale = glm::vec3(0.35f);
+            o.group = 1;
+        }
+        else if (i < static_count + orbit_count + blend_count)
+        {
+            // Transparent: these take the CPU sort path and the alpha pipeline.
+            const float angle = hash01(i, 8) * 6.2831853f;
+            const float radius = 2.0f + 11.0f * hash01(i, 9);
+            o.pos = glm::vec3(std::cos(angle) * radius, 1.5f + 5.0f * hash01(i, 10), std::sin(angle) * radius);
+            o.color.a = 0.35f + 0.4f * hash01(i, 11);
+            o.scale = glm::vec3(0.6f);
+            o.group = 2;
+        }
+        else
+        {
+            // A few large instances: each covers a wide screen area and spans several
+            // cull views, which is the geometry-bound end of the spectrum.
+            const float angle = hash01(i, 12) * 6.2831853f;
+            o.pos = glm::vec3(std::cos(angle) * 6.0f, 2.5f, std::sin(angle) * 6.0f);
+            o.scale = glm::vec3(3.0f + 2.0f * hash01(i, 13));
+            o.group = 2;
+        }
+        objects_.push_back(o);
+    }
+
+    // Lights: a ring of elevated sources. Count follows --stress-lights (0 keeps the
+    // demo scene's 21) so the tiled-light path can be measured as it saturates.
+    const uint32_t lights = (light_count == 0) ? 21u : light_count;
+    for (uint32_t i = 0; i < lights; ++i)
+    {
+        const float angle = (static_cast<float>(i) / static_cast<float>(lights)) * 6.2831853f;
+        const float radius = 4.0f + 9.0f * hash01(i, 20);
+        lights_.push_back({glm::vec4(std::cos(angle) * radius, 2.5f + 3.0f * hash01(i, 21), std::sin(angle) * radius,
+                                     3.0f + 2.0f * hash01(i, 22)),
+                           glm::vec4(0.5f + 0.5f * hash01(i, 23), 0.5f + 0.5f * hash01(i, 24), 0.5f + 0.5f * hash01(i, 25),
+                                     2.0f)});
+    }
+
+    // A ground plane so there is something for the shadows to land on; it also gives
+    // the cascades a large receiver, which is where shadow artifacts surface.
+    SceneObject ground;
+    ground.pos = glm::vec3(0.0f);
+    ground.scale = glm::vec3(30.0f, 1.0f, 30.0f);
+    ground.mesh_id = kGroundPlaneMeshId;
+    ground.color = glm::vec4(0.55f, 0.55f, 0.58f, 1.0f);
+    ground.roughness = 0.9f;
+    ground.metallic = 0.0f;
+    ground.group = 2;
+    objects_.push_back(ground);
+
+    // Same winding convention as the demo scene. The cube and plane come from the
+    // shared mesh records, so no geometry is uploaded here.
+    spdlog::info("Stress scene built: {} objects ({} static on a {}x{} grid, {} orbit, {} blend), {} lights", object_count,
+                 static_count, side, side, orbit_count, blend_count, lights);
+}
+
 void Scene::destroy_buffers(Context& ctx)
 {
     if (index_buffer_)

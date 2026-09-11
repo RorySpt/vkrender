@@ -22,13 +22,23 @@ struct Options
     bool validation = true;
     bool require_validation = false;
     std::string graph_output;
+    // Stress scene: 0 keeps the curated demo scene. See docs/architecture.md for
+    // what each number exercises.
+    uint32_t stress_objects = 0;
+    uint32_t stress_lights = 0; // 0 = the demo scene's light count
 };
 
 void print_usage()
 {
     std::puts("Usage: vkengine [--smoke-test] [--frames N] [--hidden] [--no-validation] "
-              "[--require-validation] [--dump-render-graph FILE]");
+              "[--require-validation] [--dump-render-graph FILE] [--stress N] [--stress-lights N]");
 }
+
+// Upper bound on --stress. The per-frame object SSBO is 208 bytes per object per
+// frame in flight and every cull view gets its own indirect buffer, so an
+// accidental extra digit is the difference between a benchmark and an out-of-memory
+// abort.
+constexpr uint32_t kMaxStressObjects = 50000;
 
 bool parse_frame_count(const char* text, uint32_t& value)
 {
@@ -74,6 +84,19 @@ bool parse_options(int argc, char** argv, Options& options)
             if (++i >= argc)
                 return false;
             options.graph_output = argv[i];
+        }
+        else if (std::strcmp(argv[i], "--stress") == 0)
+        {
+            if (++i >= argc || !parse_frame_count(argv[i], options.stress_objects) ||
+                options.stress_objects > kMaxStressObjects)
+            {
+                return false;
+            }
+        }
+        else if (std::strcmp(argv[i], "--stress-lights") == 0)
+        {
+            if (++i >= argc || !parse_frame_count(argv[i], options.stress_lights))
+                return false;
         }
         else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)
         {
@@ -132,6 +155,9 @@ int main(int argc, char** argv)
     ctx.init_device();
 
     Renderer renderer(ctx);
+    // Configure the stress scene before init() so the scene, geometry upload and
+    // buffer sizing all happen once for the requested size.
+    renderer.configure_stress_scene(options.stress_objects, options.stress_lights);
     if (!renderer.init(app))
     {
         spdlog::critical("Renderer initialization failed");
@@ -149,6 +175,7 @@ int main(int argc, char** argv)
     const bool graph_written = options.graph_output.empty() || renderer.write_render_graph(options.graph_output);
     if (!graph_written)
         spdlog::error("Failed to write Render Graph to '{}'", options.graph_output);
+    renderer.print_frame_statistics();
     renderer.destroy(); // waits idle internally, then tears down all Vulkan objects
     ctx.destroy();
     if (options.require_validation)
