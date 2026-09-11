@@ -119,6 +119,10 @@ struct RenderState
     // still, rising while it turns.
     float camera_angular_speed = 0.0f;
     uint32_t object_count = 0;
+    // Allocation size of the per-frame object/indirect buffers, in objects. The
+    // transparent draw list stores its count word at this offset, so the passes
+    // need the capacity rather than the live count.
+    uint32_t object_capacity = 0;
     uint32_t frame_index = 0;
 
     // Per-view cull inputs and outputs, filled by the renderer each frame. The

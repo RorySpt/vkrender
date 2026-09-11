@@ -556,14 +556,18 @@ void Renderer::create_dynamic_buffers()
 
 void Renderer::create_object_buffers()
 {
+    // Reserve headroom so a later mesh injection can grow the scene without
+    // reallocating these buffers (a reallocation would invalidate the descriptor
+    // set that points at them, which is what forced a full device wait).
+    object_capacity_ = object_count() + kObjectCapacitySlack;
     for (Frame& frame : frames_)
     {
         // ObjectData[] SSBO (host-visible, filled per frame).
-        create_host_buffer(ctx_.allocator(), object_count() * sizeof(ObjectData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        create_host_buffer(ctx_.allocator(), object_capacity_ * sizeof(ObjectData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                          frame.object_buffer, frame.object_alloc, frame.object_mapped);
         // GPU-written indirect command + draw count buffers.
         VkBufferCreateInfo indirect_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        indirect_ci.size = object_count() * sizeof(VkDrawIndexedIndirectCommand);
+        indirect_ci.size = object_capacity_ * sizeof(VkDrawIndexedIndirectCommand);
         indirect_ci.usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         VmaAllocationCreateInfo indirect_alloc_info{};
         indirect_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -580,7 +584,7 @@ void Renderer::create_object_buffers()
 
         // Host-visible transparent draw command list (sorted back-to-front on CPU).
         create_host_buffer(ctx_.allocator(),
-                           object_count() * sizeof(VkDrawIndexedIndirectCommand) + sizeof(uint32_t),
+                           object_capacity_ * sizeof(VkDrawIndexedIndirectCommand) + sizeof(uint32_t),
                            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, frame.transparent_indirect_buffer,
                            frame.transparent_indirect_alloc, frame.transparent_indirect_mapped);
 
@@ -590,7 +594,7 @@ void Renderer::create_object_buffers()
         for (uint32_t cascade = 0; cascade < kShadowCascades; ++cascade)
         {
             VkBufferCreateInfo cascade_indirect_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-            cascade_indirect_ci.size = object_count() * sizeof(VkDrawIndexedIndirectCommand);
+            cascade_indirect_ci.size = object_capacity_ * sizeof(VkDrawIndexedIndirectCommand);
             cascade_indirect_ci.usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
             VmaAllocationCreateInfo cascade_indirect_alloc_info{};
             cascade_indirect_alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -1206,7 +1210,7 @@ void Renderer::fill_objects(Frame& frame, float time)
     frame.transparent_count = static_cast<uint32_t>(transparent.size());
     // The draw count lives as a uint32 right after the command array.
     uint32_t* count = reinterpret_cast<uint32_t*>(static_cast<char*>(frame.transparent_indirect_mapped) +
-                                                   object_count() * sizeof(VkDrawIndexedIndirectCommand));
+                                                   object_capacity_ * sizeof(VkDrawIndexedIndirectCommand));
     *count = frame.transparent_count;
 }
 
@@ -1494,16 +1498,37 @@ void Renderer::draw_frame()
     const auto cpu_frame_start = std::chrono::steady_clock::now();
     check_shader_hot_reload();
     // The async loader is polled every frame; when a decoded mesh lands the
-    // concatenated geometry, mesh SSBO and per-frame object buffers are rebuilt
-    // (the device is idled first, a one-time cost per injection).
+    // concatenated geometry and the mesh SSBO are rebuilt. The object/indirect
+    // buffers are sized with kObjectCapacitySlack headroom, so this only
+    // reallocates them (and rewrites the descriptor set that points at them) when
+    // the scene actually outgrows the reservation.
     if (stream_async_meshes() > 0)
     {
-        VK_CHECK(vkDeviceWaitIdle(ctx_.device()));
+        // The rebuild rewrites descriptors that in-flight frames may still be
+        // reading, so every frame must have retired. Waiting on the fences is
+        // equivalent to idling the device here (this renderer submits only from
+        // the frame loop) but does not stall queues the way vkDeviceWaitIdle does
+        // and keeps the pattern correct if another queue is ever added.
+        std::array<VkFence, kMaxFramesInFlight> fences{};
+        for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
+            fences[i] = frames_[i].in_flight;
+        VK_CHECK(vkWaitForFences(ctx_.device(), static_cast<uint32_t>(fences.size()), fences.data(), VK_TRUE,
+                                 UINT64_MAX));
+
+        const bool fits_reserved_capacity = object_count() <= object_capacity_;
         destroy_geometry();
-        destroy_object_buffers();
         build_geometry();
         build_mesh_data();
-        create_object_buffers();
+        if (fits_reserved_capacity)
+        {
+            spdlog::info("Streamed mesh injected within the reserved object capacity ({} of {} slots used)",
+                         object_count(), object_capacity_);
+        }
+        else
+        {
+            destroy_object_buffers();
+            create_object_buffers();
+        }
     }
     // Minimized or zero-size surface: there is nothing to render to. Wait for a
     // window event (restore/resize) instead of spinning or rebuilding the
@@ -1558,6 +1583,7 @@ void Renderer::draw_frame()
     state_.frame = &frame;
     state_.camera = &camera_;
     state_.object_count = object_count();
+    state_.object_capacity = object_capacity_;
     state_.frame_index = frame_index_;
     state_.cull_view_count = kCullViewCount;
 

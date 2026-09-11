@@ -84,6 +84,10 @@ private:
     static constexpr uint32_t kMaxPointLights = 64;
     static constexpr uint32_t kClusterTileSize = 16;    // px per tile (x and y)
     static constexpr uint32_t kMaxLightsPerTile = 32;  // cap per-tile light count
+    // Headroom over the current object count so streamed mesh injection can grow
+    // the scene without reallocating (and therefore without re-writing the
+    // descriptors that reference these buffers).
+    static constexpr uint32_t kObjectCapacitySlack = 64;
 
     uint32_t object_count() const { return static_cast<uint32_t>(scene_.objects().size()); }
 
@@ -144,6 +148,10 @@ private:
     VkBuffer mesh_data_buffer_ = VK_NULL_HANDLE; // MeshData[] SSBO
     VmaAllocation mesh_data_alloc_ = VK_NULL_HANDLE;
     std::vector<MeshData> meshes_;
+    // Allocation size of the per-frame object/indirect buffers, in objects.
+    // object_capacity_ >= object_count() always; only a scene that outgrows it
+    // forces a rebuild (and a descriptor rewrite).
+    uint32_t object_capacity_ = 0;
 
     Camera camera_;
     glm::mat4 prev_view_proj_ = glm::mat4(1.0f); // TAA: previous frame's view-proj

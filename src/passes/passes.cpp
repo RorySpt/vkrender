@@ -481,9 +481,11 @@ void ScenePass::record(RecordContext& ctx, RenderState& state)
         vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, transparent_pipeline_.pipeline());
         vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, transparent_pipeline_.layout(), 0, 4,
                                 scene_sets, 0, nullptr);
-        uint32_t count_offset = state.object_count * sizeof(VkDrawIndexedIndirectCommand);
+        // The count word sits after the full command array, which is sized by the
+        // buffer's capacity rather than the live object count.
+        uint32_t count_offset = state.object_capacity * sizeof(VkDrawIndexedIndirectCommand);
         vkCmdDrawIndexedIndirectCount(ctx.cmd(), frame.transparent_indirect_buffer, 0, frame.transparent_indirect_buffer,
-                                      count_offset, frame.transparent_count, sizeof(VkDrawIndexedIndirectCommand));
+                                      count_offset, state.object_capacity, sizeof(VkDrawIndexedIndirectCommand));
     }
 
     vkCmdEndRendering(ctx.cmd());
