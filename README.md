@@ -78,6 +78,12 @@ ctest --preset windows-clang-cl
 # or: ctest --preset linux-clang
 ```
 
+The suite covers math, transient-alias overlap and handoffs, dependency hazards,
+stable topological ordering, cycle detection, subresource range validation, the
+per-use barrier decision, and the scene IR (its validation rules plus a
+field-by-field equivalence check of the ported scene builders against the
+handwritten ones they replaced).
+
 For a local Vulkan/Validation Layer smoke run:
 
 ```bash
@@ -113,9 +119,9 @@ retain shader hot reload from `src/shaders`.
 
 See [docs/architecture.md](docs/architecture.md) for queue synchronization,
 Render Graph compilation, transient memory and verification details, and
-[docs/scene_architecture.md](docs/scene_architecture.md) for the planned move from
+[docs/scene_architecture.md](docs/scene_architecture.md) for the move from
 code-defined scenes to a described, incrementally-updatable scene representation
-(status: not yet implemented).
+(stage 0 of five is implemented: the engine-independent IR and its builders).
 
 ## Controls
 
@@ -196,6 +202,7 @@ a rendering artifact or judge a tradeoff without rebuilding:
 ```
 cmake/        FetchContent + compiler warnings
 src/core/     Vulkan context, swapchain, renderer, frame loop
+src/scene/    engine-independent scene IR + the builders that produce it
 src/graph/    render graph (DAG, barriers, timestamps)
 src/rhi/      transient resource pool, texture
 src/backend/  pipelines, scene, model, IBL, shaderc compilation
@@ -207,3 +214,9 @@ third_party/  vendored + cached dependencies
 > The render core is a thin wiring layer: the render passes live under
 > `src/passes/`, each owning its pipelines/descriptors/resources and sharing state
 > through a `RenderState` struct routed via the graph.
+>
+> `src/scene/` is deliberately free of Vulkan and of the renderer's own types: it
+> describes what a scene *is*, not how it is stored. It is not wired into the frame
+> loop yet -- the runtime still consumes the handwritten `SceneObject` arrays, and
+> `tests/test_scene_builder.cpp` is what proves the two agree (every field of every
+> instance, maximum deviation 0).

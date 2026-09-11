@@ -46,6 +46,28 @@ export is available non-interactively:
 vkengine --smoke-test --frames 3 --dump-render-graph render_graph.dot
 ```
 
+## Scene representation
+
+`src/scene/` holds an engine-independent description of a scene (`SceneData`:
+meshes, materials, instances, lights, motion drivers) and the builders that produce
+it. The description carries no storage policy -- no buffer offsets, no chunks, no
+acceleration structure -- because those are the manager's decisions; it stores TRS
+with a quaternion rather than a matrix, because a matrix in a content format invites
+code that decomposes it back; and it holds no camera, environment or quality
+settings, because those belong to the renderer and mixing them in makes "load a
+different scene" silently reset the image quality.
+
+It runs in parallel with the runtime's own `SceneObject` arrays rather than replacing
+them: `tests/test_scene_builder.cpp` reproduces the handwritten builders and
+compares every field of every instance and light against the IR equivalents
+(maximum deviation 0 across 1423 fields for the gallery and 140359 for the stress
+scene at 5005 objects). Only once that holds does the runtime switch over.
+
+The builders take a `SceneContentInfo` describing what the backend can supply
+(procedural texture count, where the loaded model's textures and meshes land)
+instead of reaching for the backend, which is what keeps the whole layer testable
+without a device.
+
 ## Renderer data flow
 
 Scene instances live in host-visible per-frame SSBOs. The cull compute pass tests

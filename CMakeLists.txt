@@ -52,6 +52,8 @@ add_executable(vkengine
   src/rhi/resource_pool.cpp
   src/rhi/texture.cpp
   src/graph/render_graph.cpp
+  src/scene/scene_data.cpp
+  src/scene/scene_builder.cpp
   src/backend/pipeline.cpp
   src/backend/scene.cpp
   src/backend/model.cpp
@@ -147,6 +149,20 @@ target_include_directories(test_barrier_rules PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_link_libraries(test_barrier_rules PRIVATE Vulkan::Headers VulkanMemoryAllocator glm::glm)
 vkengine_enable_warnings(test_barrier_rules)
 add_test(NAME barrier_rules COMMAND test_barrier_rules)
+
+# The scene IR and its builders are device-free by design, so their test links
+# neither Vulkan nor VMA -- only glm. The sources are compiled into the test rather
+# than into a shared library: the two files are small, and a library would need an
+# include-path and warning setup of its own for one consumer.
+add_executable(test_scene_builder
+  tests/test_scene_builder.cpp
+  src/scene/scene_data.cpp
+  src/scene/scene_builder.cpp
+)
+target_include_directories(test_scene_builder PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(test_scene_builder PRIVATE glm::glm)
+vkengine_enable_warnings(test_scene_builder)
+add_test(NAME scene_builder COMMAND test_scene_builder)
 
 if(VKENGINE_ENABLE_GPU_TESTS)
   add_test(NAME validation_smoke COMMAND vkengine --smoke-test)
