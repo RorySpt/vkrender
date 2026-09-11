@@ -279,7 +279,7 @@ void ShadowPass::declare(ResourceBuilder& b, RenderState& state)
         VK_SAMPLE_COUNT_1_BIT, 1, 3}; // 3 cascade layers
     shadow_handle_ = b.add_external_image("shadowMap", state.shadow_image, state.shadow_view, desc,
                                           VK_IMAGE_LAYOUT_UNDEFINED, ResourceUsage::DepthWrite);
-    state.shadow_handle = shadow_handle_;
+    pass_output(state, OutputSlot::ShadowMap) = shadow_handle_;
     // Each cascade draws from its own cull result (see CullPass), so the graph
     // inserts a compute -> draw-indirect barrier per cascade here.
     for (uint32_t cascade = 0; cascade < kVkShadowCascades; ++cascade)
@@ -406,7 +406,7 @@ void ScenePass::declare(ResourceBuilder& b, RenderState& state)
         {state.depth_format, state.extent,
          VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT},
         ResourceUsage::DepthWrite);
-    b.read_image(state.shadow_handle, ResourceUsage::DepthRead);
+    b.read_image(pass_output(state, OutputSlot::ShadowMap), ResourceUsage::DepthRead);
     // SSBO / indirect buffers consumed by the draws; all graph-barriered.
     b.read_buffer(frame.indirect_buffer, BufferUsage::IndirectRead);
     b.read_buffer(frame.draw_count_buffer, BufferUsage::IndirectRead);
@@ -415,9 +415,9 @@ void ScenePass::declare(ResourceBuilder& b, RenderState& state)
     b.read_buffer(state.tile_list_buffer, BufferUsage::StorageRead);
     b.read_buffer(state.tile_grid_buffer, BufferUsage::StorageRead);
     b.read_buffer(state.lights_buffer, BufferUsage::StorageRead);
-    state.scene_resolve_handle = resolve_handle_;
-    state.scene_velocity_handle = velocity_handle_;
-    state.scene_depth_resolve_handle = depth_resolve_handle_;
+    pass_output(state, OutputSlot::SceneColor) = resolve_handle_;
+    pass_output(state, OutputSlot::SceneVelocity) = velocity_handle_;
+    pass_output(state, OutputSlot::SceneDepth) = depth_resolve_handle_;
 }
 
 void ScenePass::record(RecordContext& ctx, RenderState& state)
@@ -609,12 +609,12 @@ void TaaPass::destroy(Context& ctx)
 
 void TaaPass::declare(ResourceBuilder& b, RenderState& state)
 {
-    b.read_image(state.scene_resolve_handle, ResourceUsage::ShaderRead);
-    b.read_image(state.scene_velocity_handle, ResourceUsage::ShaderRead);
-    b.read_image(state.ao_handle, ResourceUsage::ShaderRead);
+    b.read_image(pass_output(state, OutputSlot::SceneColor), ResourceUsage::ShaderRead);
+    b.read_image(pass_output(state, OutputSlot::SceneVelocity), ResourceUsage::ShaderRead);
+    b.read_image(pass_output(state, OutputSlot::Ao), ResourceUsage::ShaderRead);
     // Depth drives the disocclusion test: the history is only valid where the
     // reprojected pixel was on the same surface.
-    b.read_image(state.scene_depth_resolve_handle, ResourceUsage::DepthRead);
+    b.read_image(pass_output(state, OutputSlot::SceneDepth), ResourceUsage::DepthRead);
     ImageDesc history_desc{state.color_format, state.extent,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
     history_read_ =
@@ -628,19 +628,19 @@ void TaaPass::declare(ResourceBuilder& b, RenderState& state)
                    {state.color_format, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                     VK_SAMPLE_COUNT_1_BIT},
                    ResourceUsage::ColorWrite);
-    state.taa_output_handle = output_handle_;
+    pass_output(state, OutputSlot::TaaOutput) = output_handle_;
 }
 
 void TaaPass::record(RecordContext& ctx, RenderState& state)
 {
-    VkDescriptorImageInfo current_info{sampler_, ctx.image_view(state.scene_resolve_handle),
-                                       ctx.layout(state.scene_resolve_handle)};
-    VkDescriptorImageInfo velocity_info{sampler_, ctx.image_view(state.scene_velocity_handle),
-                                        ctx.layout(state.scene_velocity_handle)};
+    VkDescriptorImageInfo current_info{sampler_, ctx.image_view(pass_output(state, OutputSlot::SceneColor)),
+                                       ctx.layout(pass_output(state, OutputSlot::SceneColor))};
+    VkDescriptorImageInfo velocity_info{sampler_, ctx.image_view(pass_output(state, OutputSlot::SceneVelocity)),
+                                        ctx.layout(pass_output(state, OutputSlot::SceneVelocity))};
     VkDescriptorImageInfo history_info{sampler_, ctx.image_view(history_read_), ctx.layout(history_read_)};
-    VkDescriptorImageInfo ao_info{sampler_, ctx.image_view(state.ao_handle), ctx.layout(state.ao_handle)};
-    VkDescriptorImageInfo depth_info{sampler_, ctx.image_view(state.scene_depth_resolve_handle),
-                                     ctx.layout(state.scene_depth_resolve_handle)};
+    VkDescriptorImageInfo ao_info{sampler_, ctx.image_view(pass_output(state, OutputSlot::Ao)), ctx.layout(pass_output(state, OutputSlot::Ao))};
+    VkDescriptorImageInfo depth_info{sampler_, ctx.image_view(pass_output(state, OutputSlot::SceneDepth)),
+                                     ctx.layout(pass_output(state, OutputSlot::SceneDepth))};
     VkDescriptorImageInfo image_infos[5] = {current_info, velocity_info, history_info, ao_info, depth_info};
     update_set_if_changed(ctx_->device(), sets_[state.frame_index], image_infos, 5,
                           cached_views_[state.frame_index].data(), cached_layouts_[state.frame_index].data());
@@ -760,7 +760,7 @@ void BloomPass::destroy(Context& ctx)
 
 void BloomPass::declare(ResourceBuilder& b, RenderState& state)
 {
-    b.read_image(state.taa_output_handle, ResourceUsage::ShaderRead);
+    b.read_image(pass_output(state, OutputSlot::TaaOutput), ResourceUsage::ShaderRead);
     VkExtent2D half{std::max(1u, state.extent.width / 2), std::max(1u, state.extent.height / 2)};
     VkExtent2D quarter{std::max(1u, state.extent.width / 4), std::max(1u, state.extent.height / 4)};
     VkExtent2D eighth{std::max(1u, state.extent.width / 8), std::max(1u, state.extent.height / 8)};
@@ -776,7 +776,7 @@ void BloomPass::declare(ResourceBuilder& b, RenderState& state)
     up_handle_ = b.add_image(
         "bloomUp", {state.color_format, half, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT},
         ResourceUsage::ColorWrite);
-    state.bloom_handle = up_handle_;
+    pass_output(state, OutputSlot::Bloom) = up_handle_;
 }
 
 void BloomPass::record(RecordContext& ctx, RenderState& state)
@@ -822,8 +822,8 @@ void BloomPass::record(RecordContext& ctx, RenderState& state)
         return set;
     };
 
-    VkImageLayout taa_layout = ctx.layout(state.taa_output_handle);
-    VkImageView taa_view = ctx.image_view(state.taa_output_handle);
+    VkImageLayout taa_layout = ctx.layout(pass_output(state, OutputSlot::TaaOutput));
+    VkImageView taa_view = ctx.image_view(pass_output(state, OutputSlot::TaaOutput));
 
     // Stage 1: full-res HDR -> half. Exposure is applied exactly once, here.
     VkDescriptorSet set = update_stage(0, taa_view, taa_layout, taa_view, taa_layout);
@@ -965,7 +965,7 @@ void SsaoPass::destroy(Context& ctx)
 
 void SsaoPass::declare(ResourceBuilder& b, RenderState& state)
 {
-    b.read_image(state.scene_depth_resolve_handle, ResourceUsage::DepthRead);
+    b.read_image(pass_output(state, OutputSlot::SceneDepth), ResourceUsage::DepthRead);
     ao_raw_handle_ = b.add_image("ssaoRaw",
                                  {state.ao_format, state.extent,
                                   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT},
@@ -974,7 +974,7 @@ void SsaoPass::declare(ResourceBuilder& b, RenderState& state)
                              {state.ao_format, state.extent,
                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT},
                              ResourceUsage::ColorWrite);
-    state.ao_handle = ao_handle_;
+    pass_output(state, OutputSlot::Ao) = ao_handle_;
 }
 
 void SsaoPass::record(RecordContext& ctx, RenderState& state)
@@ -1003,8 +1003,8 @@ void SsaoPass::record(RecordContext& ctx, RenderState& state)
 
     // Stage 1: hemisphere sampling into the raw AO buffer.
     {
-        VkDescriptorImageInfo image_info{sampler_, ctx.image_view(state.scene_depth_resolve_handle),
-                                         ctx.layout(state.scene_depth_resolve_handle)};
+        VkDescriptorImageInfo image_info{sampler_, ctx.image_view(pass_output(state, OutputSlot::SceneDepth)),
+                                         ctx.layout(pass_output(state, OutputSlot::SceneDepth))};
         update_set_if_changed(ctx_->device(), sets_[state.frame_index], &image_info, 1,
                               cached_views_[state.frame_index].data(), cached_layouts_[state.frame_index].data());
         VkClearValue clear_color;
@@ -1038,7 +1038,7 @@ void SsaoPass::record(RecordContext& ctx, RenderState& state)
     {
         VkDescriptorImageInfo image_infos[2] = {
             {sampler_, ctx.image_view(ao_raw_handle_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-            {sampler_, ctx.image_view(state.scene_depth_resolve_handle), ctx.layout(state.scene_depth_resolve_handle)}};
+            {sampler_, ctx.image_view(pass_output(state, OutputSlot::SceneDepth)), ctx.layout(pass_output(state, OutputSlot::SceneDepth))}};
         update_set_if_changed(ctx_->device(), blur_sets_[state.frame_index], image_infos, 2,
                               blur_cached_views_[state.frame_index].data(),
                               blur_cached_layouts_[state.frame_index].data());
@@ -1133,19 +1133,19 @@ void PostPass::destroy(Context& ctx)
 
 void PostPass::declare(ResourceBuilder& b, RenderState& state)
 {
-    b.read_image(state.taa_output_handle, ResourceUsage::ShaderRead);
-    b.read_image(state.bloom_handle, ResourceUsage::ShaderRead);
+    b.read_image(pass_output(state, OutputSlot::TaaOutput), ResourceUsage::ShaderRead);
+    b.read_image(pass_output(state, OutputSlot::Bloom), ResourceUsage::ShaderRead);
     ImageDesc swap_desc{state.swap_format, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
     present_handle_ = b.add_external_image("swapchain", swap_image_, swap_view_, swap_desc, VK_IMAGE_LAYOUT_UNDEFINED,
                                          ResourceUsage::ColorWrite);
-    state.present_handle = present_handle_;
+    pass_output(state, OutputSlot::Present) = present_handle_;
 }
 
 void PostPass::record(RecordContext& ctx, RenderState& state)
 {
     VkDescriptorImageInfo image_infos[2] = {
-        {sampler_, ctx.image_view(state.taa_output_handle), ctx.layout(state.taa_output_handle)},
-        {sampler_, ctx.image_view(state.bloom_handle), ctx.layout(state.bloom_handle)},
+        {sampler_, ctx.image_view(pass_output(state, OutputSlot::TaaOutput)), ctx.layout(pass_output(state, OutputSlot::TaaOutput))},
+        {sampler_, ctx.image_view(pass_output(state, OutputSlot::Bloom)), ctx.layout(pass_output(state, OutputSlot::Bloom))},
     };
     update_set_if_changed(ctx_->device(), sets_[state.frame_index], image_infos, 2,
                           cached_views_[state.frame_index].data(), cached_layouts_[state.frame_index].data());
@@ -1204,16 +1204,16 @@ void UiPass::create(Context&, RenderState&) {}
 void UiPass::destroy(Context&) {}
 void UiPass::declare(ResourceBuilder& b, RenderState& state)
 {
-    b.write_image(state.present_handle, ResourceUsage::ColorWrite);
+    b.write_image(pass_output(state, OutputSlot::Present), ResourceUsage::ColorWrite);
 }
 void UiPass::record(RecordContext& ctx, RenderState& state)
 {
     VkClearValue clear_color;
     clear_color.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
     VkRenderingAttachmentInfo color_att =
-        rendering_attachment(ctx.image_view(state.present_handle), ctx.layout(state.present_handle),
+        rendering_attachment(ctx.image_view(pass_output(state, OutputSlot::Present)), ctx.layout(pass_output(state, OutputSlot::Present)),
                             VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, clear_color);
-    VkRenderingInfo rendering_info = rendering_ci(ctx.extent(state.present_handle), &color_att, 1, nullptr);
+    VkRenderingInfo rendering_info = rendering_ci(ctx.extent(pass_output(state, OutputSlot::Present)), &color_att, 1, nullptr);
     vkCmdBeginRendering(ctx.cmd(), &rendering_info);
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), ctx.cmd());
     vkCmdEndRendering(ctx.cmd());

@@ -79,7 +79,12 @@ private:
     // One cull view per shadow cascade plus the camera view; see frame_state.hpp.
     static constexpr uint32_t kCullViewCount = kVkCullViewCount;
     static_assert(kCullViewCount == 1 + kShadowCascades, "cull view table must match the cascade count");
-    static constexpr uint32_t kMaxPasses = 9; // cull, cluster, shadow, scene, ssao, taa, bloom, post, ui
+    static constexpr uint32_t kMaxPasses = static_cast<uint32_t>(PassId::Count);
+    // The ui pass is last in PassId. If a pass is appended to the enum without
+    // being registered in build_graph() (or vice versa), the timestamp table and the
+    // debug overlay - both sized by kMaxPasses - would silently disagree with the
+    // graph. PassId::Count also replaces the previous hand-synced "= 9" comment.
+    static_assert(static_cast<uint32_t>(PassId::Ui) + 1 == kMaxPasses, "PassId order must match the pass registry");
     static constexpr uint32_t kCullWorkgroup = 64;
     static constexpr uint32_t kMaxPointLights = 64;
     static constexpr uint32_t kClusterTileSize = 16;    // px per tile (x and y)

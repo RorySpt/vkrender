@@ -1676,7 +1676,7 @@ ResourceHandle Renderer::build_graph(VkImage swapImage, VkImageView swapView)
     add(ui_pass_);
 
     graph_.build();
-    return state_.present_handle;
+    return pass_output(state_, OutputSlot::Present);
 }
 
 } // namespace vkengine

@@ -10,6 +10,42 @@ namespace vkengine
 // Number of directional-light shadow cascades (matches renderer's kShadowCascades).
 inline constexpr uint32_t kVkShadowCascades = 3;
 
+// Graph pass slots, in registration order. Renderer::build_graph() registers the
+// passes in this order; PassId::Count also drives the per-pass timestamp table and
+// the debug overlay, so adding a pass in one place and forgetting another becomes
+// a compile error instead of a silent overflow.
+enum class PassId : uint32_t
+{
+    Cull = 0,
+    Cluster,
+    Shadow,
+    Scene,
+    Ssao,
+    Taa,
+    Bloom,
+    Post,
+    Ui,
+    Count,
+};
+
+// Cross-pass resource handoff slots. Deliberately NOT indexed by PassId: a pass can
+// publish more than one resource - the scene pass produces the resolved color, the
+// resolved velocity and the resolved depth, consumed by different passes - so a
+// per-pass slot would alias them into one entry. Each slot names its resource and
+// the pass that fills it.
+enum class OutputSlot : uint32_t
+{
+    ShadowMap = 0, // ShadowPass
+    SceneColor,    // ScenePass, resolved (TAA, AO composition)
+    SceneVelocity, // ScenePass, resolved (TAA)
+    SceneDepth,    // ScenePass, resolved single-sample (SSAO, TAA)
+    Ao,            // SsaoPass, blurred factor (TAA)
+    TaaOutput,     // TaaPass (Bloom)
+    Bloom,         // BloomPass, half-res (Post)
+    Present,       // PostPass, swapchain image (final graph resource)
+    Count,
+};
+
 // One frustum the GPU cull pass tests against. View 0 is the camera (drives the
 // opaque/transparent draw lists and LOD selection); views 1..kVkShadowCascades are
 // the light's cascades, which need their own draw lists: reusing the camera's
@@ -131,16 +167,23 @@ struct RenderState
     CullView cull_views[kVkCullViewCount];
     uint32_t cull_view_count = 0;
 
-    // Cross-pass graph wiring: each pass writes its output handle here in its
-    // declare() (add order), and downstream passes read the inputs they need.
-    ResourceHandle shadow_handle = kInvalidHandle;
-    ResourceHandle scene_resolve_handle = kInvalidHandle;
-    ResourceHandle scene_velocity_handle = kInvalidHandle;
-    ResourceHandle scene_depth_resolve_handle = kInvalidHandle; // single-sample depth
-    ResourceHandle ao_handle = kInvalidHandle; // blurred SSAO factor (R8)
-    ResourceHandle taa_output_handle = kInvalidHandle;
-    ResourceHandle bloom_handle = kInvalidHandle; // half-res bloom result (RGBA16F)
-    ResourceHandle present_handle = kInvalidHandle;
+    // Cross-pass graph wiring: each pass writes its outputs here in its declare()
+    // and downstream passes read the inputs they need. storage is indexed by
+    // OutputSlot and reached through the named accessors below, so a slot cannot be
+    // confused with another pass's resource (which is what a plain set of
+    // hand-named fields could not prevent).
+    ResourceHandle outputs[static_cast<size_t>(OutputSlot::Count)]{};
 };
+
+// Named accessors. They keep the call sites readable while the storage stays one
+// array indexed by slot.
+inline ResourceHandle& pass_output(RenderState& state, OutputSlot slot)
+{
+    return state.outputs[static_cast<size_t>(slot)];
+}
+inline ResourceHandle pass_output(const RenderState& state, OutputSlot slot)
+{
+    return state.outputs[static_cast<size_t>(slot)];
+}
 
 } // namespace vkengine
