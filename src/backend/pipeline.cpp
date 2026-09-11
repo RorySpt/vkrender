@@ -7,6 +7,7 @@
 
 #include <shaderc/shaderc.hpp>
 
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -197,7 +198,38 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const s
 
     VkPipelineInputAssemblyStateCreateInfo input_assembly = input_assembly_ci();
     VkPipelineViewportStateCreateInfo viewport_state = viewport_state_ci();
-    VkPipelineRasterizationStateCreateInfo rasterization = raster_ci(VK_CULL_MODE_NONE);
+    // Front-facing geometry. The projection flips Y (see Camera::proj: the viewport
+    // has a downward Y axis), and that mirror reverses the winding of every
+    // triangle on screen, so a counter-clockwise-authored mesh arrives clockwise.
+    // Declaring CW as front is therefore what makes "front" mean "outer surface";
+    // with the previous CCW + VK_CULL_MODE_NONE combination nothing was culled and
+    // the mismatch could not show.
+    VkCullModeFlags cull_mode = VK_CULL_MODE_BACK_BIT;
+    // Alpha-blended pipelines keep both faces: the transparent objects are closed
+    // volumes and their look depends on seeing the far side through the near one.
+    if (blend)
+        cull_mode = VK_CULL_MODE_NONE;
+    // Diagnostic override so the three modes can be compared from one build
+    // (0 = none, 1 = back, 2 = front).
+    if (const char* override_value = std::getenv("VKENGINE_CULL_MODE"))
+    {
+        switch (std::atoi(override_value))
+        {
+            case 0:
+                cull_mode = VK_CULL_MODE_NONE;
+                break;
+            case 1:
+                cull_mode = VK_CULL_MODE_BACK_BIT;
+                break;
+            case 2:
+                cull_mode = VK_CULL_MODE_FRONT_BIT;
+                break;
+            default:
+                break;
+        }
+    }
+    VkPipelineRasterizationStateCreateInfo rasterization = raster_ci(cull_mode);
+    rasterization.frontFace = VK_FRONT_FACE_CLOCKWISE;
     rasterization.depthBiasEnable = (depthBiasConstant != 0.0f || depthBiasSlope != 0.0f) ? VK_TRUE : VK_FALSE;
     rasterization.depthBiasConstantFactor = depthBiasConstant;
     rasterization.depthBiasSlopeFactor = depthBiasSlope;
