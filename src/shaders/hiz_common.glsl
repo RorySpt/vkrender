@@ -1,19 +1,23 @@
 #ifndef VKENGINE_HIZ_COMMON_GLSL
 #define VKENGINE_HIZ_COMMON_GLSL
 
-// The conservative occlusion test, shared between the pass that uses it to reject
-// (cull.comp.glsl) and the pass that re-tests every rejection against the current frame
-// (hiz_validate.comp.glsl). One copy on purpose: a validation that re-implements the thing
-// it validates agrees with it by construction and proves nothing.
+// The conservative occlusion test: one bounding sphere against one frame's Hi-Z pyramid.
 //
-// The pyramid holds *distances*, not depths. Distance is what makes the test expressible:
-// an instance's extent is a world-space length, and the same NDC depth offset means a
-// different length at every distance. hiz_build.comp.glsl does the conversion once per
-// pixel, so the comparison here is a plain number against a plain number.
+// It is used by hiz_decide.comp.glsl, at the end of the frame whose depth it tests. There is
+// deliberately no second copy of this code anywhere -- a validation pass that re-implemented
+// the test would agree with it by construction, and one that merely calls it (which is what
+// this engine used to have) can only confirm that the code equals itself. What this test is
+// checked against instead is the rendered result: --dump-depth and --dump-shadow-map compare
+// a frame with the decisions applied against the same frame without them, texel by texel.
+//
+// The pyramid holds *distances*, not depths. Distance is what makes the test expressible: an
+// instance's extent is a world-space length, and the same NDC depth offset means a different
+// length at every distance. hiz_build.comp.glsl does the conversion once per pixel, so the
+// comparison here is a plain number against a plain number.
 
 // Conservative screen-space rectangle (in pixels) covered by a bounding sphere, plus the
 // distance to its nearest point along the view axis. Both are upper bounds: the rectangle
-// is enlarged, and the distance is the farthest of the candidates, so any error in this
+// is enlarged, and the distance is the nearest the sphere can be, so any error in this
 // function makes the test *less* likely to reject -- the safe direction.
 struct HiZQuery
 {
@@ -70,13 +74,15 @@ void hiz_accumulate(inout HiZQuery q, mat4 view_proj, mat4 proj, vec3 centre, fl
     q.near_dist = max(q.near_dist, axial - radius);
 }
 
-// The whole query for one instance: the sphere in the current frame and the sphere in the
-// previous frame. The second one is what makes camera motion and instance motion safe --
-// the pyramid was built from the previous frame's depth, in which this instance stood
-// where the previous model matrix put it. Testing only the current footprint would compare
-// a moved instance against its own stale pixels.
-HiZQuery hiz_query(mat4 view_proj, mat4 prev_view_proj, mat4 proj, mat4 prev_model, vec3 local_centre,
-                   vec3 world_centre, float radius, float near_plane, vec2 viewport)
+// The query for one instance under one view, in one frame: its bounding sphere projected
+// with the same matrix the pyramid was built from.
+//
+// There is no second frame to bound for, and that absence is the design: this used to
+// project the sphere under both the current and the previous frame's matrix, because the
+// pyramid it tested against was the previous frame's. Deciding at the end of the frame the
+// depth belongs to removes both the second projection and the error it was compensating for.
+HiZQuery hiz_query(mat4 view_proj, mat4 proj, mat4 model, vec3 local_centre, vec3 world_centre, float radius,
+                   float near_plane, vec2 viewport)
 {
     HiZQuery q;
     q.lo = vec2(1e30);
@@ -84,7 +90,10 @@ HiZQuery hiz_query(mat4 view_proj, mat4 prev_view_proj, mat4 proj, mat4 prev_mod
     q.near_dist = 0.0;
     q.valid = true;
     hiz_accumulate(q, view_proj, proj, world_centre, radius, near_plane, viewport);
-    hiz_accumulate(q, prev_view_proj, proj, (prev_model * vec4(local_centre, 1.0)).xyz, radius, near_plane, viewport);
+    // The radius is a bound in the instance's local space, so the centre it encloses is the
+    // one the model matrix produces. The world centre the frustum test used is separate:
+    // for a scaled instance the two differ, and the sphere belongs to the model's space.
+    hiz_accumulate(q, view_proj, proj, (model * vec4(local_centre, 1.0)).xyz, radius, near_plane, viewport);
     // A rectangle that does not intersect the viewport has nothing to test against, and an
     // instance whose centre projects off screen but whose sphere still touches the frustum
     // must not be rejected on the strength of pixels it does not occupy.
@@ -96,8 +105,9 @@ HiZQuery hiz_query(mat4 view_proj, mat4 prev_view_proj, mat4 proj, mat4 prev_mod
     return q;
 }
 
-// True when every texel the rectangle touches is farther than the instance's nearest
-// point, i.e. the instance is completely behind what the previous frame left on screen.
+// True when every texel the rectangle touches holds a surface nearer than the instance's
+// nearest point: everything the frame recorded under this rectangle is in front of the
+// instance, so drawing the instance could not have changed any depth value there.
 //
 // The mip level is chosen so the rectangle spans at most two texels per axis. Coarser
 // levels mean larger texels and therefore a larger (more conservative) maximum, so the

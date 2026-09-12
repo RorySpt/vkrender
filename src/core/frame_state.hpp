@@ -9,17 +9,27 @@
 namespace vkengine
 {
 
-// Number of directional-light shadow cascades (matches renderer's kShadowCascades).
-inline constexpr uint32_t kVkShadowCascades = 3;
+// Number of directional-light shadow cascades and the cull views that follow from it live
+// in hiz_config.hpp with the other constants the shaders also see (kVkShadowCascades,
+// kVkCullViewCount, kVkCameraCullView).
 
 // Per-view cull data, as the shader sees it. A storage buffer rather than a push
-// constant: the six planes plus the matrix are per *view* and there are four views, so
+// constant: the six planes plus the two matrices are per *view* and there are four views, so
 // they do not fit in the guaranteed 128-byte push-constant block.
+//
+// The layout is mirrored by CullViewData in src/shaders/scene_types.glsl, field for field
+// and in the same order. The size is pinned here because a field that exists on one side
+// only does not fail to compile -- it shifts every view after the first, and the shader then
+// tests against another view's planes. That is exactly what happened while this pass was
+// being moved to the end of the frame: the GLSL struct lost prev_view_proj and this one kept
+// it, so view 0 looked right (its planes and matrix are at the start) while the cascades
+// rejected arbitrary things.
 struct CullViewData
 {
     glm::vec4 planes[6]{};
-    // The same matrix the planes were extracted from, so the occlusion estimate projects
-    // an instance centre into the same screen space the depth buffer was rendered in.
+    // The same matrix the planes were extracted from. The occlusion estimate projects an
+    // instance centre with it, and the decision pass uses it to place an instance's screen
+    // rectangle in the space the pyramid was built in.
     glm::mat4 view_proj{1.0f};
     // The projection alone. Turning a sampled depth back into a distance needs the
     // projection's Z coefficients, and they cannot be read off view_proj: the element
@@ -28,14 +38,11 @@ struct CullViewData
     // either: an instance's extent is a world-space length, and the same NDC offset means
     // a different length at every distance.
     glm::mat4 proj{1.0f};
-    // The view-projection one frame earlier, so the occlusion tests can bound an instance
-    // where the frame they compare against actually drew it: an instance that moved, or a
-    // camera that moved, has its footprint somewhere else in that frame's depth.
-    glm::mat4 prev_view_proj{1.0f};
-    // xy = viewport extent in pixels, z = 1 to run the occlusion estimate, w = the
-    // relative depth bias both occlusion tests apply.
+    // xy = viewport extent in pixels, z = 1 to run the occlusion estimate (camera view
+    // only), w = the relative depth bias the occlusion test applies.
     glm::vec4 viewport{0.0f};
 };
+static_assert(sizeof(CullViewData) == 240, "CullViewData must match the std430 layout in scene_types.glsl");
 
 // Spatial chunk bounds, as the cull pass sees them. min/max rather than a centre and
 // radius: the coarse test is a box against the view's planes, and a sphere around a
@@ -58,10 +65,10 @@ enum class PassId : uint32_t
     Scene,
     DepthCopy,
     HiZBuild,
+    HiZDecide,
     Ssao,
     Taa,
     Bloom,
-    HiZValidate,
     Post,
     Ui,
     Count,
@@ -91,43 +98,44 @@ enum class OutputSlot : uint32_t
 // opaque/transparent draw lists and LOD selection); views 1..kVkShadowCascades are
 // the light's cascades, which need their own draw lists: reusing the camera's
 // would both miss casters behind the camera and drag the camera's LOD choice into
-// the shadow map.
-inline constexpr uint32_t kVkCullViewCount = 1 + kVkShadowCascades;
-inline constexpr uint32_t kVkCameraCullView = 0;
+// the shadow map. The count and the camera index are in hiz_config.hpp, because the
+// decision pass exports the count to GLSL.
 
 // Counters the cull pass keeps per view, in one block per view: the diagnostic funnel
 // ([0] slots considered, [1] coarse-cell rejections, [2] sphere rejections, [3] transparent,
-// [4] emitted, [5] the single-sample occlusion estimate), the Hi-Z rejection count ([6]),
-// and the three numbers the validation pass writes ([7] decisions re-tested, [8] rejections
-// the current frame says were visible after all, [9] of those, ones whose transform did not
-// change). The block is a stride, not just a size: the counters of view v start at
-// v * kCullStatCount, so the four dispatches write four separate funnels instead of
-// overwriting each other's, and the cull shader is told where its block starts.
+// [4] emitted, [5] the single-sample occlusion estimate), the occlusion rejections this view
+// applied ([6]), the decisions the decision pass made for it ([7], which the *next* frame to
+// use this slot applies), and the decisions it withheld because the instance had moved since
+// ([8]). The block is a stride, not just a size: the counters of view v start at
+// v * kCullStatCount, so the per-view dispatches and the decision pass write separate
+// funnels instead of overwriting each other's.
 inline constexpr uint32_t kCullStatCount = 10;
 
 struct CullView
 {
     glm::vec4 planes[6]{};     // world space: xyz = inward normal, w = distance
     glm::mat4 view_proj{1.0f}; // the matrix those planes were derived from
-    // The same matrix one frame earlier. The occlusion tests compare an instance against
-    // the depth of the previous frame, in which it stood where *that* matrix put it, so
-    // they need both projections to bound where its footprint can be. For a cascade this is
-    // the previous frame's light matrix, which moves with the camera: the cascades follow
-    // the view.
-    glm::mat4 prev_view_proj{1.0f};
     // The projection alone, which the occlusion tests need for two things: turning a sampled
     // depth back into a distance, and bounding an instance's size on screen. It is the
     // camera's perspective projection for view 0 and the light's orthographic one for the
     // cascades, and the tests tell them apart by proj[2][3] (perspective keeps -1 there,
     // orthographic 0) rather than by a flag that could disagree with the matrix.
     glm::mat4 proj{1.0f};
-    // xy = viewport extent in pixels, z = 1 to run the occlusion estimate, w = the
-    // estimate's relative depth bias. The estimate needs the previous frame's depth,
-    // which only the camera view has.
+    // xy = viewport extent in pixels, z = 1 to run the occlusion estimate (camera view
+    // only), w = the occlusion test's relative depth bias.
     glm::vec4 viewport{0.0f};
     VkBuffer indirect = VK_NULL_HANDLE;
     VkBuffer count = VK_NULL_HANDLE;
 };
+
+// One instance's occlusion decision, as the decision pass leaves it for the next frame to
+// apply. Mirrors HizDecision in src/shaders/scene_types.glsl.
+struct HizDecision
+{
+    glm::uvec4 bits{0u};   // one bit per cull view; bit v set = view v proved it hidden
+    glm::mat4 model{1.0f}; // the transform the decision was made with (the guard)
+};
+static_assert(sizeof(HizDecision) == 80, "HizDecision must match the std430 layout in scene_types.glsl");
 
 // Per-frame GPU resources: command buffer, semaphores/fence, and the host-visible
 // UBO + object/indirect/draw-count buffers with their descriptor sets.
@@ -180,13 +188,6 @@ struct Frame
     VmaAllocation cull_stats_alloc = VK_NULL_HANDLE;
     void* cull_stats_mapped = nullptr;
     uint32_t cull_stats_capacity = 0;
-    // Storage slots the Hi-Z test rejected this frame, in rejection order, so the
-    // validation pass can re-test exactly the decisions that were made. The count lives in
-    // cullStats[6], incremented by the same atomicAdd that produced each index.
-    VkBuffer hiz_reject_buffer = VK_NULL_HANDLE;
-    VmaAllocation hiz_reject_alloc = VK_NULL_HANDLE;
-    void* hiz_reject_mapped = nullptr;
-    uint32_t hiz_reject_capacity = 0;
     VkBuffer indirect_buffer = VK_NULL_HANDLE; // VkDrawIndexedIndirectCommand[] (GPU)
     VmaAllocation indirect_alloc = VK_NULL_HANDLE;
     VkBuffer draw_count_buffer = VK_NULL_HANDLE; // uint32 draw count (GPU)
@@ -257,10 +258,10 @@ struct RenderState
     VkImageView depth_copy_view = VK_NULL_HANDLE;
 
     // This frame's Hi-Z pyramid: one distance per texel, the farthest of each 2x2 block,
-    // one level per halving. HiZBuildPass builds it from *this* frame's resolved depth and
-    // the cull pass of a later frame with the same slot reads it -- the current frame's
-    // depth does not exist yet when cull runs, which is the whole reason the pyramid is a
-    // cross-frame resource.
+    // one level per halving. HiZBuildPass builds it from *this* frame's resolved depth, and
+    // HiZDecidePass tests against it in the same frame: the decision is made from the depth
+    // the frame itself produced, which is what makes it a proof rather than a prediction.
+    // The next frame to use this slot applies the decision.
     VkImage hiz_image = VK_NULL_HANDLE;
     VkImageView hiz_view = VK_NULL_HANDLE;        // the whole chain, sampled by level
     VkImageView hiz_level_views[kMaxHiZLevels]{}; // one view per level, for imageStore
@@ -269,22 +270,29 @@ struct RenderState
     // Published by the cull pass (the frame's first user of it), written by HiZBuildPass.
     ResourceHandle hiz_handle = kInvalidHandle;
 
-    // One pyramid per shadow cascade, built from the previous frame's shadow map layer for
-    // that cascade and tested with the light's projection. Same per-slot lifetime as the
-    // camera's pyramid and the same reason: the cascade cull of a later frame reads it.
+    // One pyramid per shadow cascade, built from this frame's shadow map layer for that
+    // cascade and tested with the light's projection in the same frame.
     VkImage hiz_cascade_images[kVkShadowCascades] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkImageView hiz_cascade_views[kVkShadowCascades] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkImageView hiz_cascade_level_views[kVkShadowCascades][kMaxHiZLevels]{};
     uint32_t hiz_cascade_levels = 0;
     ResourceHandle hiz_cascade_handles[kVkShadowCascades] = {kInvalidHandle, kInvalidHandle, kInvalidHandle};
-    // Whether the cascade views may reject. Separate from hiz_enabled so the two paths can
-    // be measured apart: they answer different questions (what the camera cannot see, what
-    // the light cannot reach) and their costs land in different passes.
-    bool hiz_cascades_enabled = true;
-    // VKENGINE_NO_HIZ turns the rejection off. The pyramid is still built, so a run with
-    // and without the rejection differs in exactly one thing.
+
+    // The occlusion decisions. Two buffers are in play per frame: the one this frame's
+    // decision pass writes (`hiz_decision_write_buffer`, for the next frame to use this slot
+    // to apply) and the one it applies, written by the previous frame
+    // (`hiz_decision_buffer`). One frame of latency, which is what "decided from the current
+    // depth, applied to the next frame" means: the buffer is long-lived per slot, and the
+    // frames that touch it are the ones the slot's fence serializes.
+    VkBuffer hiz_decision_buffer = VK_NULL_HANDLE;
+    VkBuffer hiz_decision_write_buffer = VK_NULL_HANDLE;
+    uint32_t hiz_decision_capacity = 0;
+    // Whether the decisions may drop instances. The pyramids and the decisions are still
+    // built, so a run with and without the rejection differs in exactly one thing.
     bool hiz_enabled = true;
-    bool hiz_validate = false;
+    // The cascade views have their own switch, because the two paths answer different
+    // questions and their costs land in different passes.
+    bool hiz_cascades_enabled = true;
 
     // per-frame
     Frame* frame = nullptr;

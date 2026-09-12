@@ -107,16 +107,24 @@ view per shadow cascade, which culls against the light frustum and always uses
 full-detail geometry. Tiled light lists are built by compute and consumed by the
 scene fragment shader.
 
-The camera view also carries an **occlusion estimate and rejection**. `HiZBuildPass`
-turns the scene pass's depth into a pyramid of distances (half resolution at level 0, each
-texel the farthest of the 2x2 it covers), and the cull pass drops an instance when every
-texel of its screen rectangle is nearer than its own nearest point. The rectangle is the
-union of the instance's footprint in the current frame and in the previous frame, because
-the pyramid is built from the previous frame's depth: an instance that moved, or a camera
-that moved, would otherwise be compared against stale pixels. The pyramid is one image per
-frame in flight, like the depth copy and for the same reason (the frames that touch one
-slot's pyramid are the ones its fence serializes), and it is cleared to a very large
-distance at creation so the first frames cannot reject from uninitialized memory.
+The camera view also carries an **occlusion decision**, and it is made at the *end* of the
+frame rather than the start. `HiZBuildPass` turns the scene pass's depth into a pyramid of
+distances (half resolution at level 0, each texel the farthest of the 2x2 it covers), and
+`HiZDecidePass` -- in the same frame, a few passes later -- tests every instance against it:
+the instance is marked occluded when every texel of its screen rectangle holds a surface
+nearer than its own nearest point. The decisions are written to a per-frame buffer with the
+transform they were made about, and the *next* frame's cull pass applies them: it drops the
+instances whose bit is set and whose transform is unchanged.
+
+Deciding from the frame's own depth is what makes each rejection a statement about that
+frame -- drawing the instance could not have changed a single depth value under its
+rectangle -- rather than a prediction about it. It also removes the failure the earlier
+design had: an instance that *was* drawn this frame has its own pixels in the pyramid, so it
+can never be rejected, and the decision cannot oscillate because a previous rejection
+thinned the buffer it is tested against. The cost is timing: the decision is one frame old
+when applied, which is why the guard exists (an instance that moved since is drawn), and why
+the camera's own motion makes the certificate an approximation bounded by one frame instead
+of three.
 
 Each **shadow cascade uses the same test** against a pyramid built from that cascade's own
 shadow map layer, with the light's orthographic projection. Two parts of the shared test
@@ -124,28 +132,30 @@ have to branch on the projection: the depth-to-distance conversion (perspective 
 `d = b / (ndc + a)`; orthographic recovers the distance from the NDC depth,
 `d = (b - ndc) / a`) and the screen radius of a bounding sphere (perspective divides by
 range, orthographic does not). Which one applies comes from `proj[2][3]`, not from a
-separate flag that could disagree with the matrix. A caster that is completely hidden from
-the light cannot change the shadow map, so dropping it is free by construction -- and the
-measurement that says so is a texel-by-texel comparison of the shadow map with the test on
-and off, not an inspection of the picture.
+separate flag that could disagree with the matrix.
 
-`VKENGINE_CULL_STATS` reports what each view rejected (`hiz_rejected`, one counter block
-per view), and `VKENGINE_HIZ_VALIDATE` re-tests every rejection against the *current*
-frame's pyramid with the same code: an instance the cull removed that the current depth
-says was visible is reported as a false reject, and `false_rejects_unmoved` narrows that to
-the instances that did not move and whose own footprint is not covered either. That check
-is the reason the technique is trustworthy here rather than merely plausible -- it is what
-found a sampler clamping the whole mip chain to level 1, and a pre-existing draw-command
-bug where the instance -> slot table was indexed by a value that was already a slot (every
-scene whose content is not static-first was drawing instances with other instances'
-transforms). Measured at 50000 objects: the camera view rejects 76% of the instances that
-pass its frustum and the three cascades reject 41% each, which takes the scene pass
-8.86 -> 4.24 ms and the shadow pass 16.7 -> 10.7 ms; with the camera and the instances held
-still, every rejection of both paths is confirmed by the current frame (0 false rejects).
-Shadowing changes by 3 texels out of 12.6 million in the worst measured configuration
-(50000 objects, orbiting camera) and by none at all when the camera is still. The 8
-instances that flicker between frames are documented in docs/scene_architecture.md
-stage 5, along with the two designs that would remove them.
+The verification is a **texel-by-texel comparison of the rendered result**: `--dump-depth`
+and `--dump-shadow-map` write the camera's depth and the shadow map out as raw 32-bit
+values, and `tools/compare_dump.ps1` compares two runs. Rendering with the decisions and
+without them produces byte-identical depth and shadow maps in every configuration measured
+(camera still or orbiting at up to 0.02 rad/frame, 20000 and 50000 objects, instances moving
+or frozen), and two runs of the same configuration are identical as well, so the comparison
+is not measuring noise. `VKENGINE_FIXED_TIMESTEP` makes the stress scene's motion
+frame-deterministic, which is what lets two runs be compared at all -- the scene's orbit is
+otherwise driven by the wall clock, so runs with different frame rates render different
+scenes. This replaced a validation pass that re-ran the same test against the current frame:
+it could not fail, and a check that cannot fail is worse than none.
+
+`VKENGINE_CULL_STATS` reports the funnel per view, the decisions each frame makes and what
+the cull pass applied. Measured at 50000 objects: the camera view rejects 76% of the
+instances that pass its frustum and the three cascades reject around 41% each, which takes
+the scene pass 9.1 -> 5.8 ms and the shadow pass 18.0 -> 11.5 ms. That includes the guard's
+price: instances that moved are not culled, worth 2.8 ms of the frame in the stress scene,
+where 20% of the instances orbit. With the guard disabled (`VKENGINE_HIZ_IGNORE_MOTION`) the
+comparison above still finds zero changed texels, so the guard is insurance rather than a
+measured necessity -- it keeps the certificate a statement about a position. See
+docs/scene_architecture.md stage 7 for that trade and for the refinement (certifying an
+inflated sphere) that would remove it.
 
 HDR scene color flows through SSAO, TAA, bloom and ACES tonemapping. Exposure,
 bloom, AO, contrast, saturation and sharpening are adjustable in the debug UI.

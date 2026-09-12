@@ -19,6 +19,18 @@ inline constexpr uint32_t kMaxHiZLevels = 12;
 // tool's) add it from here.
 inline constexpr const char* kHiZLevelMacro = "kMaxHiZLevels";
 
+// Number of directional-light shadow cascades (matches the renderer's kMaxShadowCascades),
+// and the cull views that follow from it: view 0 is the camera, 1.. are the cascades.
+//
+// These are here rather than in frame_state.hpp because the decision pass declares one
+// sampler per view and indexes them in a loop, so the count is a GLSL array bound that the
+// C++ side has to size its descriptor pool with -- and because the build-time shader checker
+// must be able to see it without depending on the whole rendering state.
+inline constexpr uint32_t kVkShadowCascades = 3;
+inline constexpr uint32_t kVkCullViewCount = 1 + kVkShadowCascades;
+inline constexpr uint32_t kVkCameraCullView = 0;
+inline constexpr const char* kCullViewMacro = "kCullViewCount";
+
 // Side of the pyramid's level 0, given the full render extent: half resolution, rounded
 // up so an odd extent still covers its last column and row.
 inline constexpr uint32_t hiz_level0_dimension(uint32_t full)

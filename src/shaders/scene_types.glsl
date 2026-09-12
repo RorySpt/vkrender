@@ -32,9 +32,24 @@ struct CullViewData {
     vec4 planes[6];      // world space, xyz = inward normal, w = distance
     mat4 view_proj;      // the matrix the planes came from
     mat4 proj;           // the projection alone: its Z coefficients turn depth into distance
-    mat4 prev_view_proj; // one frame earlier, for where the previous frame drew an instance
-    vec4 viewport;       // xy = extent in pixels, z = 1 to run the occlusion tests,
-                         // w = the relative depth bias they apply
+    vec4 viewport;       // xy = extent in pixels, z = 1 to run the occlusion estimate,
+                         // w = the relative depth bias the occlusion test applies
+};
+
+// One instance's occlusion decision, as the decision pass leaves it for the next frame.
+//
+// `bits` has one bit per cull view: set means "this view's test proved the instance fully
+// hidden, using this frame's own depth". `model` is the transform the decision was made
+// with, and the cull pass only honours a bit when the instance still has it -- a decision
+// belongs to the instance it was made about, and one that moved out from behind its
+// occluder since then must be drawn. That guard is what makes a decision that is one frame
+// old safe to apply, and it costs nothing for the instances that never move.
+//
+// The vec4 with three unused lanes is deliberate: std430 gives the matrix 16-byte
+// alignment, and the C++ mirror (HizDecision in core/frame_state.hpp) has the same shape.
+struct HizDecision {
+    uvec4 bits;
+    mat4 model;
 };
 
 #endif // VKENGINE_SCENE_TYPES_GLSL

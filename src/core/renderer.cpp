@@ -19,8 +19,8 @@
 #include <filesystem>
 #include <fstream>
 
-constexpr const char* kPassNames[] = {"cull",      "cluster",     "shadow", "scene", "depthCopy", "hizBuild",
-                                      "ssao",      "taa",         "bloom",  "hizValidate", "post", "ui"};
+constexpr const char* kPassNames[] = {"cull",  "cluster", "shadow", "scene",     "depthCopy", "hizBuild",
+                                      "hizDecide", "ssao", "taa",   "bloom",     "post",      "ui"};
 
 // The overlay indexes kPassNames by the pass's timestamp slot, which follows
 // build_graph()'s registration order and therefore PassId. Pin the mapping at
@@ -32,8 +32,8 @@ static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::
 static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Scene)]) == "scene");
 static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::DepthCopy)]) == "depthCopy");
 static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::HiZBuild)]) == "hizBuild");
+static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::HiZDecide)]) == "hizDecide");
 static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Taa)]) == "taa");
-static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::HiZValidate)]) == "hizValidate");
 static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Ui)]) == "ui");
 
 constexpr const char* kShaderFiles[] = {"scene.vert.glsl", "scene.frag.glsl", "shadow.vert.glsl", "shadow.frag.glsl",
@@ -41,7 +41,7 @@ constexpr const char* kShaderFiles[] = {"scene.vert.glsl", "scene.frag.glsl", "s
                                         "sky.vert.glsl",   "sky.frag.glsl",   "taa.vert.glsl",    "taa.frag.glsl",
                                         "ssao.frag.glsl",  "ssao_blur.frag.glsl", "bloom_down.frag.glsl",
                                         "bloom_up.frag.glsl", "depth_copy.frag.glsl", "hiz_build.comp.glsl",
-                                        "hiz_validate.comp.glsl"};
+                                        "hiz_decide.comp.glsl"};
 
 namespace vkengine
 {
@@ -133,20 +133,15 @@ bool Renderer::init(App& app)
 
     // Occlusion rejection is on by default: it is the point of the pyramid. The switch
     // exists so a run with it off is one flag away, which is what makes "the picture did
-    // not change" and "the draw list shrank" two measurements of the same code.
+    // not change" and "the draw list shrank" two measurements of the same code. The
+    // decisions are still computed and written either way.
     hiz_enabled_ = read_env("VKENGINE_NO_HIZ").empty();
-    hiz_validate_ = !read_env("VKENGINE_HIZ_VALIDATE").empty();
-    if (hiz_validate_)
-    {
-        hiz_enabled_ = true; // re-testing the rejections of a run that makes none is empty
-    }
     // The cascade views have their own switch, because the two paths answer different
     // questions and their costs land in different passes: attributing a change in the
-    // shadow pass to the cascade test needs the camera's test left exactly as it was.
+    // shadow pass to the cascade decisions needs the camera's left exactly as it was.
     hiz_cascades_enabled_ = hiz_enabled_ && read_env("VKENGINE_NO_HIZ_CASCADE").empty();
-    spdlog::info("Hi-Z occlusion rejection: {}{}{}", hiz_enabled_ ? "on" : "off",
-                 hiz_enabled_ ? (hiz_cascades_enabled_ ? " (camera + shadow cascades)" : " (camera only)") : "",
-                 hiz_validate_ ? ", with every rejection re-tested against the current frame" : "");
+    spdlog::info("Hi-Z occlusion decisions: {}{}", hiz_enabled_ ? "on" : "off (computed, not applied)",
+                 hiz_enabled_ ? (hiz_cascades_enabled_ ? " (camera + shadow cascades)" : " (camera only)") : "");
 
     if (!create_swapchain())
         return false;
@@ -181,6 +176,7 @@ bool Renderer::init(App& app)
     build_geometry();
     build_mesh_data();
     create_object_buffers();
+    create_hiz_decisions();
     create_passes();
     create_frames();
     init_im_gui();
@@ -320,8 +316,10 @@ void Renderer::destroy()
     destroy_shadow_map();
     destroy_depth_copy();
     destroy_hiz_pyramids();
+    destroy_hiz_decisions();
     destroy_capture_buffer();
     destroy_shadow_dump_buffer();
+    destroy_depth_dump_buffer();
     if (timestamp_pool_)
     {
         vkDestroyQueryPool(ctx_.device(), timestamp_pool_, nullptr);
@@ -345,7 +343,9 @@ void Renderer::create_depth_copy()
     {
         VkImageCreateInfo image_info =
             image_ci(VK_FORMAT_R32_SFLOAT, state_.extent,
-                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | // --dump-depth copies it out
+                         VK_IMAGE_USAGE_SAMPLED_BIT,
                      VK_SAMPLE_COUNT_1_BIT);
         VmaAllocationCreateInfo alloc_info{};
         alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -621,6 +621,56 @@ void Renderer::destroy_hiz_pyramids()
     hiz_cascade_levels_ = 0;
 }
 
+// One decision buffer per frame in flight, cleared to "no decision" at creation.
+//
+// The clear matters for the same reason the pyramids' does: the first frames have no
+// previous frame to inherit decisions from, and a buffer full of garbage would be a set of
+// rejections made about instances nobody tested. Zero bits mean "nothing is occluded", which
+// is the honest state before anything has been decided.
+void Renderer::create_hiz_decisions()
+{
+    hiz_decision_capacity_ = object_capacity_;
+    const VkDeviceSize size = static_cast<VkDeviceSize>(object_capacity_) * sizeof(HizDecision);
+    for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
+    {
+        // STORAGE_BUFFER for the pass that writes it and the cull pass that reads it,
+        // TRANSFER_DST for the clear, and no host visibility: nothing reads it back.
+        VkBufferCreateInfo buffer_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        buffer_ci.size = size;
+        buffer_ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VmaAllocationCreateInfo alloc_info{};
+        alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        VK_CHECK(vmaCreateBuffer(ctx_.allocator(), &buffer_ci, &alloc_info, &hiz_decision_buffers_[i],
+                                 &hiz_decision_allocs_[i], nullptr));
+    }
+    ctx_.immediate_submit(
+        [&](VkCommandBuffer cmd)
+        {
+            for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
+            {
+                vkCmdFillBuffer(cmd, hiz_decision_buffers_[i], 0, size, 0);
+            }
+        });
+    spdlog::info("Hi-Z decision buffers created ({} instances, {} frames in flight, {:.1f} MB)",
+                 object_capacity_, kMaxFramesInFlight,
+                 static_cast<double>(size) * kMaxFramesInFlight / (1024.0 * 1024.0));
+}
+
+void Renderer::destroy_hiz_decisions()
+{
+    for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
+    {
+        if (hiz_decision_buffers_[i])
+        {
+            vkDestroyBuffer(ctx_.device(), hiz_decision_buffers_[i], nullptr);
+            vmaFreeMemory(ctx_.allocator(), hiz_decision_allocs_[i]);
+            hiz_decision_buffers_[i] = VK_NULL_HANDLE;
+            hiz_decision_allocs_[i] = VK_NULL_HANDLE;
+        }
+    }
+    hiz_decision_capacity_ = 0;
+}
+
 void Renderer::create_shadow_map()
 {
     VkDevice device = ctx_.device();
@@ -717,6 +767,7 @@ void Renderer::recreate_swapchain()
     destroy_passes(); // rebuild pipelines + swapchain-sized TAA history
     destroy_depth_copy();
     destroy_hiz_pyramids(); // extent-sized, like the TAA history
+    destroy_hiz_decisions();
     destroy_cluster_buffers(); // tile grid is sized from the old extent
     destroy_present_semaphores();
     swap_.destroy(ctx_);
@@ -730,6 +781,7 @@ void Renderer::recreate_swapchain()
     create_cluster_buffers();
     create_depth_copy();
     create_hiz_pyramids();
+    create_hiz_decisions(); // sized from the object capacity, which a resize does not change
     create_passes();
     create_present_semaphores();
     spdlog::info("Swapchain recreated: {}x{}", swap_.extent().width, swap_.extent().height);
@@ -1316,6 +1368,119 @@ bool Renderer::save_shadow_map_dump(std::string& error)
     return true;
 }
 
+// Copies this frame's depth copy -- the camera view's depth, one float per pixel -- into a
+// host-visible staging buffer.
+//
+// Same shape as dump_shadow_map and for the same reason: the camera's occlusion decisions
+// are made from this depth, and the only way to say "the decisions did not change what was
+// drawn" without appealing to the counters is to render the frame twice, once with them and
+// once without, and compare the depth texel by texel. The copy is the right source rather
+// than the resolved scene depth: it already exists for the estimate, it is one colour-aspect
+// float image rather than a depth image, and it is this slot's own, so no layout games are
+// needed beyond what the depth copy pass already does.
+void Renderer::dump_depth(VkCommandBuffer cmd)
+{
+    if (depth_dump_path_.empty() || state_.depth_copy_image == VK_NULL_HANDLE || state_.extent.width == 0)
+    {
+        return;
+    }
+    const VkDeviceSize required = static_cast<VkDeviceSize>(state_.extent.width) * state_.extent.height * sizeof(float);
+    if (depth_dump_buffer_ == VK_NULL_HANDLE || depth_dump_size_ < required)
+    {
+        destroy_depth_dump_buffer();
+        create_host_buffer(ctx_, required, VK_BUFFER_USAGE_TRANSFER_DST_BIT, depth_dump_buffer_, depth_dump_alloc_,
+                           depth_dump_mapped_);
+        depth_dump_size_ = required;
+    }
+
+    VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+    // COLOR_ATTACHMENT_OPTIMAL, not SHADER_READ_ONLY: the depth copy pass writes this image
+    // as a colour attachment and nothing reads it afterwards within the frame, so that is
+    // where the graph leaves it, and that is the state the next frame's cull pass declares
+    // it enters in.
+    barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = state_.depth_copy_image;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 1;
+    dep.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(cmd, &dep);
+
+    VkBufferImageCopy region{};
+    region.bufferOffset = 0;
+    region.bufferRowLength = 0;
+    region.bufferImageHeight = 0;
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageOffset = {0, 0, 0};
+    region.imageExtent = {state_.extent.width, state_.extent.height, 1};
+    vkCmdCopyImageToBuffer(cmd, state_.depth_copy_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, depth_dump_buffer_, 1,
+                           &region);
+
+    // Back to the layout the next frame with this slot expects to find it in, which is the
+    // one the cull pass declares as its entry: the depth copy is written as a colour
+    // attachment, and a dump that left it in TRANSFER_SRC would make that declaration a lie.
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkDependencyInfo restore{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    restore.imageMemoryBarrierCount = 1;
+    restore.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(cmd, &restore);
+    depth_dump_ready_ = true;
+}
+
+void Renderer::destroy_depth_dump_buffer()
+{
+    if (depth_dump_buffer_)
+    {
+        vkDestroyBuffer(ctx_.device(), depth_dump_buffer_, nullptr);
+        vmaFreeMemory(ctx_.allocator(), depth_dump_alloc_);
+        depth_dump_buffer_ = VK_NULL_HANDLE;
+        depth_dump_alloc_ = VK_NULL_HANDLE;
+        depth_dump_mapped_ = nullptr;
+        depth_dump_size_ = 0;
+    }
+}
+
+bool Renderer::save_depth_dump(std::string& error)
+{
+    if (depth_dump_path_.empty())
+    {
+        error = "no depth dump was requested";
+        return false;
+    }
+    if (!depth_dump_ready_ || depth_dump_mapped_ == nullptr)
+    {
+        error = "no depth was dumped (the run may have rendered none)";
+        return false;
+    }
+    VK_CHECK(vkDeviceWaitIdle(ctx_.device()));
+
+    const size_t pixels = static_cast<size_t>(state_.extent.width) * state_.extent.height;
+    const auto* source = static_cast<const uint8_t*>(depth_dump_mapped_);
+    std::vector<uint8_t> packed(pixels * 4u);
+    std::memcpy(packed.data(), source, packed.size());
+
+    if (!write_png_rgba8(depth_dump_path_, state_.extent.width, state_.extent.height, packed.data(),
+                         static_cast<size_t>(state_.extent.width) * 4u, error))
+    {
+        return false;
+    }
+    spdlog::info("Depth written to '{}' ({}x{}, raw 32-bit depths in RGBA)", depth_dump_path_, state_.extent.width,
+                 state_.extent.height);
+    return true;
+}
+
 void Renderer::create_dynamic_buffers()
 {
     for (Frame& frame : frames_)
@@ -1401,13 +1566,11 @@ void Renderer::create_object_buffers()
                            frame.cull_stats_buffer, frame.cull_stats_alloc, frame.cull_stats_mapped);
         frame.cull_stats_capacity = kCullViewCount * kCullStatCount;
 
-        // The lists of Hi-Z rejections, one segment per cull view, re-tested by the
-        // validation pass. Each segment is sized like the object buffers because every
-        // instance of a view could in principle be rejected by it.
-        create_host_buffer(ctx_, kCullViewCount * object_capacity_ * sizeof(uint32_t),
-                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, frame.hiz_reject_buffer, frame.hiz_reject_alloc,
-                           frame.hiz_reject_mapped);
-        frame.hiz_reject_capacity = object_capacity_;
+        // The occlusion decisions are per (instance, view) and per frame slot, not per
+        // frame in flight like the rest of this block: the cull pass reads the buffer the
+        // *previous* frame wrote, so the buffers rotate with the frames rather than with
+        // the slots they belong to. They are created with the pyramids, and sized like the
+        // object buffers because every instance gets a decision every frame.
 
         // One indirect/count pair per shadow cascade. These are GPU-written and
         // reset by vkCmdFillBuffer at the start of every cull dispatch, so their
@@ -1453,8 +1616,7 @@ void Renderer::create_object_buffers()
         VkDescriptorBufferInfo instance_chunk_info{frame.instance_chunk_buffer, 0, VK_WHOLE_SIZE};
         VkDescriptorBufferInfo stats_info{frame.cull_stats_buffer, 0, VK_WHOLE_SIZE};
         VkDescriptorBufferInfo views_info{frame.cull_view_buffer, 0, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo reject_info{frame.hiz_reject_buffer, 0, VK_WHOLE_SIZE};
-        VkWriteDescriptorSet writes[10] = {
+        VkWriteDescriptorSet writes[9] = {
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 0, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &objects_info, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 1, 0, 1,
@@ -1473,10 +1635,8 @@ void Renderer::create_object_buffers()
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &stats_info, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 8, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &views_info, nullptr},
-            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.object_set, 9, 0, 1,
-             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &reject_info, nullptr},
         };
-        vkUpdateDescriptorSets(ctx_.device(), 10, writes, 0, nullptr);
+        vkUpdateDescriptorSets(ctx_.device(), 9, writes, 0, nullptr);
     }
     upload_instance_slots();
     upload_chunks();
@@ -1593,14 +1753,6 @@ void Renderer::destroy_object_buffers()
             frame.cull_stats_buffer = VK_NULL_HANDLE;
             frame.cull_stats_mapped = nullptr;
             frame.cull_stats_capacity = 0;
-        }
-        if (frame.hiz_reject_buffer)
-        {
-            vkDestroyBuffer(ctx_.device(), frame.hiz_reject_buffer, nullptr);
-            vmaFreeMemory(ctx_.allocator(), frame.hiz_reject_alloc);
-            frame.hiz_reject_buffer = VK_NULL_HANDLE;
-            frame.hiz_reject_mapped = nullptr;
-            frame.hiz_reject_capacity = 0;
         }
         if (frame.transparent_indirect_buffer)
         {
@@ -1818,20 +1970,15 @@ void Renderer::create_descriptors()
     // else; a storage buffer is also where per-view data belongs.
     VkDescriptorSetLayoutBinding view_binding =
         desc_set_layout_binding(8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
-    // Binding 9: the Hi-Z rejections of this frame, appended by the cull pass and re-tested
-    // by the validation pass.
-    VkDescriptorSetLayoutBinding reject_binding =
-        desc_set_layout_binding(9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
-    VkDescriptorSetLayoutBinding object_bindings[10] = {object_binding,         mesh_binding,      indirect_binding,
-                                                        count_binding,          slot_binding,      chunk_binding,
-                                                        instance_chunk_binding, stats_binding,     view_binding,
-                                                        reject_binding};
+    VkDescriptorSetLayoutBinding object_bindings[9] = {object_binding,         mesh_binding,      indirect_binding,
+                                                       count_binding,          slot_binding,      chunk_binding,
+                                                       instance_chunk_binding, stats_binding,     view_binding};
     VkDescriptorSetLayoutCreateInfo object_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    object_layout_ci.bindingCount = 10;
+    object_layout_ci.bindingCount = 9;
     object_layout_ci.pBindings = object_bindings;
     VK_CHECK(vkCreateDescriptorSetLayout(device, &object_layout_ci, nullptr, &state_.scene_object_layout));
 
-    const uint32_t object_descriptors_per_set = 8 + 2 * kCullViewCount;
+    const uint32_t object_descriptors_per_set = 7 + 2 * kCullViewCount;
     VkDescriptorPoolSize object_pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                           kMaxFramesInFlight * object_descriptors_per_set};
     VkDescriptorPoolCreateInfo object_pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -2026,8 +2173,8 @@ void Renderer::create_passes()
     scene_pass_.create(ctx_, state_);
     depth_copy_pass_.create(ctx_, state_);
     hiz_build_pass_.create(ctx_, state_);
+    hiz_decide_pass_.create(ctx_, state_);
     ssao_pass_.create(ctx_, state_);
-    hiz_validate_pass_.create(ctx_, state_);
     taa_pass_.create(ctx_, state_);
     bloom_pass_.create(ctx_, state_);
     post_pass_.create(ctx_, state_);
@@ -2043,7 +2190,7 @@ void Renderer::destroy_passes()
     ssao_pass_.destroy(ctx_);
     depth_copy_pass_.destroy(ctx_);
     hiz_build_pass_.destroy(ctx_);
-    hiz_validate_pass_.destroy(ctx_);
+    hiz_decide_pass_.destroy(ctx_);
     scene_pass_.destroy(ctx_);
     shadow_pass_.destroy(ctx_);
     cluster_pass_.destroy(ctx_);
@@ -2493,15 +2640,14 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
         extract_frustum_planes(cascade_vps[cascade], view.planes);
         view.count = frame.cascade_count_buffer[cascade];
         view.indirect = frame.cascade_indirect_buffer[cascade];
-        // The occlusion test of a cascade needs the same three things the camera's does, and
-        // one of them differs in kind: the projection is orthographic, so the test derives a
-        // distance from the shadow depth with the other of its two formulas and bounds an
-        // instance's screen size without dividing by range. The previous matrix is the light's
-        // own from the frame before, because the cascades follow the camera and their boxes
-        // move with it. z = 0: the single-sample occlusion estimate needs the camera's depth
-        // buffer and has no meaning here.
+        // The occlusion test of a cascade needs the same things the camera's does, and one of
+        // them differs in kind: the projection is orthographic, so the test derives a distance
+        // from the shadow depth with the other of its two formulas and bounds an instance's
+        // screen size without dividing by range. There is no second matrix any more: the
+        // decision is made from this frame's shadow map with this frame's matrix, so nothing
+        // has to be carried over from the frame before. z = 0: the single-sample occlusion
+        // estimate needs the camera's depth buffer and has no meaning here.
         view.proj = cascade_light_projs[cascade];
-        view.prev_view_proj = prev_cascade_light_vps_[cascade];
         view.viewport = glm::vec4(static_cast<float>(config_.shadow_map_size),
                                   static_cast<float>(config_.shadow_map_size), 0.0f, occlusion_bias);
     }
@@ -2541,9 +2687,6 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     // The camera view's planes come from the same jittered matrix the vertex
     // shader uses, so a culled object can never be one the rasterizer would draw.
     state_.cull_views[kVkCameraCullView].view_proj = ubo->view_proj;
-    // The previous frame's matrix, for the occlusion tests: they compare against the
-    // previous frame's depth, in which an instance stood where *this* matrix put it.
-    state_.cull_views[kVkCameraCullView].prev_view_proj = prev_view_proj_;
     // The projection, for turning a sampled depth back into a distance. The TAA jitter
     // that Camera::proj folds in lands in the matrix's x and y rows, not in the Z
     // coefficients this is read for, so the jittered matrix is the right one to hand over.
@@ -2573,12 +2716,6 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
 
     prev_view_proj_ = ubo->view_proj;
     prev_jitter_ = jitter_ndc;
-    for (uint32_t cascade = 0; cascade < active_shadow_cascades_ && cascade < kVkShadowCascades; ++cascade)
-    {
-        // The light matrices move with the camera, so the cascade tests need the frame
-        // before this one to bound where a caster stood in the shadow map they read.
-        prev_cascade_light_vps_[cascade] = cascade_vps[cascade];
-    }
 }
 
 void Renderer::draw_frame()
@@ -2671,7 +2808,18 @@ void Renderer::draw_frame()
     // drifting once the user stops moving the mouse.
     update_camera(app_->consume_input());
     update_scene_uniforms(frame, aspect, camera_.eye());
-    fill_objects(frame, app_->time());
+    // The scene's own motion is driven by the clock, which makes two runs of the same
+    // command render *different* scenes: the frame rate depends on what is being measured,
+    // so "with the culling" and "without it" drift apart in scene phase as much as in work.
+    // VKENGINE_FIXED_TIMESTEP replaces the clock with the frame counter, which is what makes
+    // those comparisons meaningful (and is why the occlusion verification under motion is
+    // done with it set).
+    float scene_time = app_->time();
+    if (const char* fixed_step = std::getenv("VKENGINE_FIXED_TIMESTEP"))
+    {
+        scene_time = static_cast<float>(frame_counter_) * static_cast<float>(std::atof(fixed_step));
+    }
+    fill_objects(frame, scene_time);
     begin_im_gui_frame();
 
     // Fill the per-frame render state handed to every pass.
@@ -2693,11 +2841,18 @@ void Renderer::draw_frame()
     state_.hiz_levels = hiz_levels_;
     state_.hiz_enabled = hiz_enabled_;
     state_.hiz_cascades_enabled = hiz_cascades_enabled_;
-    state_.hiz_validate = hiz_validate_;
     for (uint32_t level = 0; level < kMaxHiZLevels; ++level)
     {
         state_.hiz_level_views[level] = level < hiz_levels_ ? hiz_level_views_[frame_index_][level] : VK_NULL_HANDLE;
     }
+    // The decisions: this frame's pass writes the slot this frame owns, and the cull pass
+    // applies the slot before it -- the one the immediately preceding frame wrote. Casting
+    // the subtraction in unsigned arithmetic is what makes it wrap to the last slot on the
+    // first frame, whose contents are the all-zero buffer created for exactly that case.
+    state_.hiz_decision_write_buffer = hiz_decision_buffers_[frame_index_];
+    state_.hiz_decision_buffer =
+        hiz_decision_buffers_[(frame_index_ + kMaxFramesInFlight - 1) % kMaxFramesInFlight];
+    state_.hiz_decision_capacity = hiz_decision_capacity_;
     // This slot's cascade pyramids, published the same way and for the same reason: the
     // cascade cull of the next frame with this slot tests against them.
     state_.hiz_cascade_levels = hiz_cascade_levels_;
@@ -2727,6 +2882,7 @@ void Renderer::draw_frame()
     taa_pass_.advance(); // next frame reads the history this frame wrote
     capture_frame(cmd, swap_.images()[image_index_]);
     dump_shadow_map(cmd);
+    dump_depth(cmd);
 
     VK_CHECK(vkEndCommandBuffer(cmd));
 
@@ -2846,18 +3002,11 @@ void Renderer::print_frame_statistics() const
     // with it -- the same input at two different strengths, which is what makes the pair
     // worth printing together.
     //
-    // `hiz_false` / `hiz_false_static` come from the validation pass
-    // (VKENGINE_HIZ_VALIDATE): rejections that the *current* frame's pyramid says were
-    // visible after all. The static count is the one that indicates a defect -- an instance
-    // that did not move and a camera that did not move have no innocent explanation for one.
-    //
-    // Either switch opens the printout. Asking for the validation and then seeing nothing is
-    // the one combination that must not happen: the counters it spends GPU time producing
-    // are the whole point of turning it on, and until now they were printed only when
-    // VKENGINE_CULL_STATS was set as well.
+    // `decided` comes from the decision pass at the end of the frame and `frustum_passed` is
+    // again emitted + hiz_rejected, because nothing between the light-frustum test and the
+    // draw command filters.
     const bool want_cull_stats = read_env("VKENGINE_CULL_STATS").length() > 0;
-    const bool want_hiz_validate = read_env("VKENGINE_HIZ_VALIDATE").length() > 0;
-    if ((want_cull_stats || want_hiz_validate) && frames_.size() > 0)
+    if (want_cull_stats && frames_.size() > 0)
     {
         // The counters live in host-visible memory the GPU writes, so reading them needs
         // the GPU to be done: without this wait the read lands on whichever frame
@@ -2882,14 +3031,13 @@ void Renderer::print_frame_statistics() const
             const uint32_t emitted = counter(kCamera, 4);
             const uint32_t occluded = counter(kCamera, 5);
             const uint32_t hiz_rejected = counter(kCamera, 6);
-            const uint32_t hiz_validated = counter(kCamera, 7);
-            const uint32_t hiz_false = counter(kCamera, 8);
-            const uint32_t hiz_false_static = counter(kCamera, 9);
+            const uint32_t hiz_decided = counter(kCamera, 7);
+            const uint32_t hiz_withheld = counter(kCamera, 8);
             const float chunk_share =
                 considered > 0 ? 100.0f * static_cast<float>(chunk_rejected) / considered : 0.0f;
             // Both denominators are the instances that passed the exact frustum test:
             // nothing filters between that test and the draw command, so `emitted` counts
-            // exactly those, and the Hi-Z test runs on the same set.
+            // exactly those, and the decisions were made about the same set.
             const uint32_t frustum_passed = emitted + hiz_rejected;
             const float occluded_share =
                 frustum_passed > 0 ? 100.0f * static_cast<float>(occluded) / frustum_passed : 0.0f;
@@ -2900,18 +3048,13 @@ void Renderer::print_frame_statistics() const
                          considered, chunk_rejected, static_cast<double>(chunk_share), sphere_rejected, transparent,
                          frustum_passed, emitted, occluded, static_cast<double>(occluded_share), hiz_rejected,
                          static_cast<double>(rejected_share));
-            if (hiz_validate_)
-            {
-                spdlog::info("STAT_HIZ validated={} false_rejects={} false_rejects_unmoved={}", hiz_validated, hiz_false,
-                             hiz_false_static);
-            }
+            // The decision pass runs at the end of the frame, so `decided` describes what the
+            // *next* frame with this slot will apply; `withheld` is what the guard refused to
+            // apply this frame because the instance had moved since its decision.
+            spdlog::info("STAT_HIZ_DECIDE decided={} withheld_moved={}", hiz_decided, hiz_withheld);
 
             // The cascades, one line per cascade: the numbers that say what the shadow pass
-            // was asked to draw. `frustum_passed` is again emitted + hiz_rejected, because
-            // nothing between the light-frustum test and the draw command filters.
-            uint32_t cascade_validated = 0;
-            uint32_t cascade_false = 0;
-            uint32_t cascade_false_static = 0;
+            // was asked to draw.
             for (uint32_t cascade = 0; cascade < active_shadow_cascades_ && cascade < kVkShadowCascades; ++cascade)
             {
                 const uint32_t view = 1 + cascade;
@@ -2919,17 +3062,10 @@ void Renderer::print_frame_statistics() const
                 const uint32_t c_rejected = counter(view, 6);
                 const uint32_t c_passed = c_emitted + c_rejected;
                 const float c_share = c_passed > 0 ? 100.0f * static_cast<float>(c_rejected) / c_passed : 0.0f;
-                cascade_validated += counter(view, 7);
-                cascade_false += counter(view, 8);
-                cascade_false_static += counter(view, 9);
-                spdlog::info("STAT_CULL_CASCADE view={} slots={} frustum_passed={} emitted={} hiz_rejected={} ({:.1f}%)",
-                             view, counter(view, 0), c_passed, c_emitted, c_rejected,
-                             static_cast<double>(c_share));
-            }
-            if (hiz_validate_)
-            {
-                spdlog::info("STAT_HIZ_CASCADE validated={} false_rejects={} false_rejects_unmoved={}",
-                             cascade_validated, cascade_false, cascade_false_static);
+                spdlog::info("STAT_CULL_CASCADE view={} slots={} frustum_passed={} emitted={} hiz_rejected={} ({:.1f}%) "
+                             "decided={} withheld_moved={}",
+                             view, counter(view, 0), c_passed, c_emitted, c_rejected, static_cast<double>(c_share),
+                             counter(view, 7), counter(view, 8));
             }
         }
     }
@@ -2967,15 +3103,17 @@ ResourceHandle Renderer::build_graph(VkImage swapImage, VkImageView swapView)
     // Immediately after the scene pass: it copies the depth the scene pass just wrote, so
     // the next frame's cull can read it. It is not a consumer of anything downstream.
     add(depth_copy_pass_);
-    // Also right after the scene pass, for the same reason: the pyramid is built from the
-    // depth that pass just produced, and the next frame's cull tests against it.
+    // Also right after the scene pass: the pyramids are built from the depth and the shadow
+    // map this frame just produced.
     add(hiz_build_pass_);
+    // And immediately after the build, still inside this frame: the occlusion decisions are
+    // made from those pyramids, and the next frame applies them. This is the pass that used
+    // to be split between the cull pass (deciding from an old frame's depth) and a validation
+    // pass (re-checking the decision against the current one).
+    add(hiz_decide_pass_);
     add(ssao_pass_);
     add(taa_pass_);
     add(bloom_pass_);
-    // Re-tests this frame's Hi-Z rejections against this frame's own pyramid. Always in
-    // the graph; dispatched with zero groups unless the check is requested.
-    add(hiz_validate_pass_);
     add(post_pass_);
     add(ui_pass_);
 

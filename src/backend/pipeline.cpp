@@ -1,6 +1,7 @@
 #include "backend/pipeline.hpp"
 
 #include "backend/shader_includer.hpp"
+#include "core/frame_state.hpp"
 #include "core/hiz_config.hpp"
 #include "core/log.hpp"
 #include "core/paths.hpp"
@@ -49,6 +50,7 @@ shaderc::CompileOptions make_compile_options()
     // Shader-side array bounds come from the same constant the C++ side uses, so the
     // descriptor array and the GLSL array cannot drift apart.
     options.AddMacroDefinition(kHiZLevelMacro, std::to_string(kMaxHiZLevels));
+    options.AddMacroDefinition(kCullViewMacro, std::to_string(kVkCullViewCount));
     return options;
 }
 

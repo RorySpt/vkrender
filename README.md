@@ -124,24 +124,27 @@ Compare those with TAA history off (`VKENGINE_TAA_FEEDBACK=0`): with history on,
 diverge through the temporal filter and differ in pixels that neither culling nor shading
 touched, which reads as "the optimization changed the image" when it did not.
 
-The frame's picture is not the sharpest instrument for the shadow map, though: at
-1280x720 a handful of wrong texels in a 2048x2048 cascade can be invisible, and the picture
-is not bit-reproducible anyway (the demo's async streamed instances and its wall-clock
-frame delta both vary run to run). The shadow map itself can be dumped and compared
-exactly, which is what makes "the cascade rejections cost no shadow" a measurement:
+The picture is not the sharpest instrument for the shadow map, though: at 1280x720 a handful
+of wrong texels in a 2048x2048 cascade can be invisible. The depth buffer and the shadow map
+themselves can be dumped and compared exactly, which is what makes "the culling cost no
+geometry" a measurement rather than an impression:
 
 ```bash
-vkengine --smoke-test --frames 20 --stress 50000 --dump-shadow-map on.png
-VKENGINE_NO_HIZ_CASCADE=1 vkengine --smoke-test --frames 20 --stress 50000 --dump-shadow-map off.png
-pwsh tools/compare_shadow_map.ps1 -Reference on.png -Test off.png
+VKENGINE_FIXED_TIMESTEP=0.0166667 vkengine --smoke-test --frames 20 --stress 50000 \
+    --dump-depth depth_on.png --dump-shadow-map shadow_on.png
+VKENGINE_FIXED_TIMESTEP=0.0166667 VKENGINE_NO_HIZ=1 vkengine --smoke-test --frames 20 \
+    --stress 50000 --dump-depth depth_off.png --dump-shadow-map shadow_off.png
+pwsh tools/compare_dump.ps1 -Reference depth_on.png -Test depth_off.png
+pwsh tools/compare_dump.ps1 -Reference shadow_on.png -Test shadow_off.png
 ```
 
-Each file holds the live cascade layers stacked vertically, one depth per texel written as
-its raw 32-bit pattern across the four channels, so the comparison is exact and a reported
-delta is a real world-space distance. Run it with `VKENGINE_FREEZE_MOTION=1` for a
-reproducible scene: the same configuration then produces a byte-identical file, and turning
-the cascade test off produces a byte-identical file too -- 50954 rejected casters, 0 of
-12.6M shadow texels changed.
+Each file holds raw 32-bit values, one per channel, so the comparison is exact and a reported
+delta is a real distance. The two runs must render the *same* scene, which is what
+`VKENGINE_FIXED_TIMESTEP` is for: the stress scene's motion otherwise follows the wall clock,
+and two runs whose frame rates differ (which is exactly what culling changes) drift apart in
+scene phase. Measured this way at 50000 objects with the camera orbiting, the culling changes
+**0 of 921600** depth texels and **0 of 12582912** shadow texels, and two runs of the same
+configuration are byte-identical as well.
 
 ## Installing and packaging
 
@@ -259,9 +262,8 @@ The run also reports what it writes and how the scene divides spatially:
 STAT_UPLOAD bytes_per_frame=... mb_per_frame=... per_object=... static_instances=... dynamic_instances=...
 STAT_CHUNKS chunks=88 grid=6x3x6 occupancy=0.81 per_chunk min=24 mean=1153.5 max=5656 dynamic=13413 histogram=[...]
 STAT_CULL slots=... chunk_rejected=... sphere_rejected=... transparent=... frustum_passed=... emitted=... occluded=... hiz_rejected=...   (VKENGINE_CULL_STATS)
-STAT_CULL_CASCADE view=1..3 slots=... frustum_passed=... emitted=... hiz_rejected=...                                                            (VKENGINE_CULL_STATS)
-STAT_HIZ validated=... false_rejects=... false_rejects_unmoved=...                                                                        (VKENGINE_HIZ_VALIDATE)
-STAT_HIZ_CASCADE validated=... false_rejects=... false_rejects_unmoved=...                                                                 (VKENGINE_HIZ_VALIDATE)
+STAT_CULL_CASCADE view=1..3 slots=... frustum_passed=... emitted=... hiz_rejected=... decided=... withheld_moved=...                       (VKENGINE_CULL_STATS)
+STAT_HIZ_DECIDE decided=... withheld_moved=...                                                                                             (VKENGINE_CULL_STATS)
 ```
 
 Instance data is partitioned static-first, so only the dynamic tail is rewritten each frame -- at
@@ -272,43 +274,49 @@ would make every cell's bounds the scene's bounds).
 
 With `VKENGINE_CULL_STATS`, a run also reports where culling actually stands (camera view, 50000
 objects): the coarse level rejects 0.1%, the per-object frustum test 5.9%, and `hiz_rejected` is how
-many of the survivors the Hi-Z test removed. `occluded` is the older, weaker measurement (one sample
-at the bounding-sphere centre, an upper bound, rejects nothing) and stays because comparing it with
-`hiz_rejected` is what shows how much of the prize the conservative test actually collects:
+many of the survivors an occlusion decision removed. `decided` is what the decision pass at the end
+of the frame concluded (the next frame applies it) and `withheld_moved` is how many of those
+decisions could not be applied because the instance had moved since. `occluded` is the older, weaker
+measurement (one sample at the bounding-sphere centre, an upper bound, rejects nothing) and stays
+because comparing it with `hiz_rejected` is what shows how much of the prize the conservative test
+actually collects:
 
 | Scene | `frustum_passed` | `occluded` | `hiz_rejected` | drawn (Hi-Z off -> on) | scene pass |
 |---|---|---|---|---|---|
-| curated demo | 45 | 8 (17.8%) | 0 | 45 -> 45 | 0.146 -> 0.147 ms |
-| `--stress 5000` | 3912 | 3510 (89.7%) | 2509 (64.1%) | 3912 -> 1403 | 1.434 -> 0.859 ms |
-| `--stress 20000` | 15751 | 14939 (94.8%) | 11539 (73.2%) | 15751 -> 4212 | 3.923 -> 1.940 ms |
-| `--stress 50000` | 39512 | 37973 (96.1%) | 30183 (76.4%) | 39512 -> 9329 | 9.124 -> 3.923 ms |
+| curated demo | 45 | 7 (15.9%) | 0 | 45 -> 45 | 0.146 -> 0.147 ms |
+| `--stress 5000` | 3913 | 3510 (89.7%) | 2510 (64.2%) | 3913 -> 1403 | 1.434 -> 0.859 ms |
+| `--stress 20000` | 15751 | 14939 (94.8%) | 11539 (73.3%) | 15751 -> 4212 | 3.923 -> 1.940 ms |
+| `--stress 50000` | 39513 | 37973 (96.1%) | 30184 (76.4%) | 39513 -> 9329 | 9.124 -> 3.923 ms |
 
 The stress scene's numbers are its own composition, not a property of the renderer: 5% of its instances
 are radius-3-to-5 opaque spheres ringing the scene centre at distance 6, and they hide most of what is
 inside. That is why 1000 instances score as high as 50000. The curated demo scene is the control: a
-hand-placed scene has nothing completely hidden, and Hi-Z correctly rejects nothing there, so its
-picture is unchanged by construction.
+hand-placed scene has nothing completely hidden, and the occlusion test correctly rejects nothing
+there, so its picture is unchanged by construction.
 
-The counts in both tables come from `VKENGINE_FREEZE_MOTION=1` runs, which reproduce exactly; the times
-are medians of three ordinary runs with the test off and on (the stress scene's own motion is driven by
-the wall clock, so it is the one input that differs between two runs of the same build).
+The counts above come from `VKENGINE_FREEZE_MOTION=1` runs, which reproduce exactly; the times are
+medians of three ordinary runs with the culling off and on. In a moving scene the applied count is
+lower than `decided` by `withheld_moved` (the guard): at 50000 objects with 4000 orbiting instances,
+22412 of 30730 camera decisions are applied.
 
-The three shadow cascades run the same test against a pyramid built from their own shadow map layer:
+The three shadow cascades make their own decisions against a pyramid built from their own shadow map
+layer:
 
-| Scene | cascade 1 / 2 / 3 (`frustum_passed` -> drawn) | shadow pass (Hi-Z off -> on) | GPU frame (off -> on) |
+| Scene | cascade 1 / 2 / 3 (`frustum_passed` -> drawn) | shadow pass (off -> on) | GPU frame (off -> on) |
 |---|---|---|---|
 | curated demo | 45 -> 45, 45 -> 45, 45 -> 45 (0%) | 0.023 -> 0.022 ms | — (too small to read) |
-| `--stress 5000` | 4255 -> 3137 / 3170 / 3136 (26 / 25 / 26%) | 2.70 -> 1.35 ms | 4.48 -> 2.62 ms |
-| `--stress 20000` | 17005 -> 11733 / 11856 / 11577 (31 / 30 / 32%) | 6.91 -> 5.39 ms | 11.28 -> 7.72 ms |
-| `--stress 50000` | 42505 -> 25118 / 24977 / 24803 (41 / 41 / 42%) | 16.74 -> 10.67 ms | 26.49 -> 14.91 ms |
+| `--stress 5000` | 4255 -> 3136 / 3169 / 3135 (26 / 26 / 26%) | 2.70 -> 1.35 ms | 4.48 -> 2.62 ms |
+| `--stress 20000` | 17005 -> 11733 / 11856 / 11577 (31 / 30 / 32%) | 6.71 -> 5.68 ms | 12.03 -> 8.80 ms |
+| `--stress 50000` | 42505 -> 25117 / 24976 / 24802 (41 / 41 / 42%) | 18.01 -> 11.47 ms | 27.96 -> 17.93 ms |
 
-The shadow map is checked directly rather than through the picture: `--dump-shadow-map` writes the
-live cascade layers out and `tools/compare_shadow_map.ps1` compares two runs texel by texel. With the
-scene frozen and the camera still, the maps with and without the cascade test are byte-identical
-(0 of 12582912 texels differ) -- as are two runs of the same configuration, so the comparison is not
-measuring noise. With the camera orbiting at 0.004 rad/frame at 50000 objects, 50954 rejected casters
-change 3 texels, by at most 0.0078 world units. See `docs/scene_architecture.md` stage 6 for the
-rejection counters and for what the pixel comparison could *not* resolve.
+The rendered result is checked directly rather than through the picture: `--dump-depth` and
+`--dump-shadow-map` write the depth buffer and the shadow map out, and `tools/compare_dump.ps1`
+compares two runs texel by texel. With the camera orbiting at 0.02 rad/frame at 50000 objects, with
+moving instances and with them frozen, the run with the decisions and the run without them are
+byte-identical -- **0 of 921600 depth texels and 0 of 12582912 shadow texels** -- and two runs of the
+same configuration are byte-identical too, so the comparison is not measuring noise. `VKENGINE_FIXED_TIMESTEP`
+is what makes the two runs render the same scene at all. See `docs/scene_architecture.md` stage 7 for
+the decision pass, the guard's measured cost, and what the earlier pixel comparison could *not* resolve.
 
 Two conclusions worth keeping: CPU work stays under a quarter of the GPU cost even
 at 50000 objects, so CPU-side work (parallel command recording) is not the
@@ -330,14 +338,15 @@ a rendering artifact or judge a tradeoff without rebuilding:
 | `VKENGINE_NO_SSAO` | Set to anything to make the SSAO pass emit an unoccluded buffer, isolating it from the rest of the chain. |
 | `VKENGINE_LOD_THRESHOLD` | Overrides the angular radius at which the reduced mesh is used. `99` forces the LOD everywhere; `0` disables it. |
 | `VKENGINE_SHARPEN_MOTION` | Constant in the motion attenuation of the unsharp mask (`1.0` default, `0` disables the attenuation). |
-| `VKENGINE_CULL_STATS` | Prints `STAT_CULL` and `STAT_CULL_CASCADE`: the reject reasons and how many instances the Hi-Z test removed, per view (the counter blocks are per view, so the camera's funnel and each cascade's are separate numbers). Waiting for the GPU before the readback is part of this: the counters live in host-visible memory, so reading them while frames are still in flight reports whichever frame happened to have finished. |
-| `VKENGINE_OCCLUSION_BIAS` | The relative depth slack both occlusion tests use, as a fraction of the instance's centre distance (default `0.01`). |
-| `VKENGINE_NO_HIZ` | Turns the occlusion rejection off for every view. The pyramids are still built, so a run with and without it differs in exactly one thing: whether the rejections are applied. This is how "the draw list shrank" and "the picture did not change" are measured separately. |
-| `VKENGINE_NO_HIZ_CASCADE` | Turns the rejection off for the shadow cascades only, leaving the camera's exactly as it was. This is how a change in the shadow pass is attributed to the cascade test rather than to the camera's. |
-| `VKENGINE_HIZ_VALIDATE` | Re-tests every rejection against the *current* frame's pyramid of the same view, with the same code the cull pass used, and prints `STAT_HIZ` / `STAT_HIZ_CASCADE` (on its own: asking for the validation and being shown nothing was a trap this used to have). A rejection the current frame says was visible is counted as a false reject, and `false_rejects_unmoved` narrows that to the instances that did not move *and* whose own footprint is not covered either; with the camera and the scene both still, both counts must be zero. It is the check that found the sampler bug and the draw-command bug in `docs/scene_architecture.md` stage 5. |
-| `VKENGINE_HIZ_COUNT_ONLY` | Runs the Hi-Z test without applying it, for every view. The pyramids then contain every instance, which separates "is the test right" from "what do the rejections do to the depth they test against". |
-| `VKENGINE_FREEZE_MOTION` | Skips the scene's motion drivers, so consecutive frames render identical geometry. Together with `VKENGINE_NO_JITTER` this is the only configuration in which the previous-frame comparison is exact and a non-zero false-reject count is unambiguously a defect. |
-| `VKENGINE_NO_JITTER` | Pins the TAA jitter to zero, making frames' depth buffers identical. It makes TAA alias (that is what the jitter is for), so it is a diagnostic for the occlusion tests rather than a setting. |
+| `VKENGINE_CULL_STATS` | Prints `STAT_CULL`, `STAT_CULL_CASCADE` and `STAT_HIZ_DECIDE`: the reject reasons, the occlusion decisions this frame made (per view) and how many of them the cull pass applied. The counter blocks are per view, so the camera's funnel and each cascade's are separate numbers. Waiting for the GPU before the readback is part of this: the counters live in host-visible memory, so reading them while frames are still in flight reports whichever frame happened to have finished. |
+| `VKENGINE_OCCLUSION_BIAS` | The relative depth slack the occlusion test uses, as a fraction of the instance's centre distance (default `0.01`). |
+| `VKENGINE_NO_HIZ` | Turns the occlusion decisions off for every view. The pyramids and the decisions are still computed, so a run with and without it differs in exactly one thing: whether the decisions are applied. This is how "the draw list shrank" and "what was drawn did not change" are measured separately. |
+| `VKENGINE_NO_HIZ_CASCADE` | Turns the decisions off for the shadow cascades only, leaving the camera's exactly as it was. This is how a change in the shadow pass is attributed to the cascade decisions rather than to the camera's. |
+| `VKENGINE_HIZ_COUNT_ONLY` | Counts the decisions without applying them, for every view. Every instance is then drawn, which separates "is the decision right" from "what do the rejections do to the depth they were decided from". |
+| `VKENGINE_HIZ_IGNORE_MOTION` | Applies a decision even to instances that moved since it was made -- the thing the guard exists to prevent. It is how the guard's cost and its benefit are measured (`docs/scene_architecture.md` stage 7): worth 2.8 ms at 50000 objects, and byte-identical output in every configuration tested, i.e. insurance rather than a measured necessity. |
+| `VKENGINE_FIXED_TIMESTEP` | Drives the scene's motion from the frame counter (`time = frame * value`) instead of the wall clock. Without it two runs of the same command render different scenes whenever their frame rates differ -- which is exactly what a performance change causes -- so it is what makes the dump comparisons above, and any cross-build comparison of the rejection counts, meaningful. |
+| `VKENGINE_FREEZE_MOTION` | Skips the scene's motion drivers, so consecutive frames render identical geometry. Together with `VKENGINE_NO_JITTER` this is the fully still configuration the decisions are exact in. |
+| `VKENGINE_NO_JITTER` | Pins the TAA jitter to zero, making frames' depth buffers identical. It makes TAA alias (that is what the jitter is for), so it is a diagnostic for the occlusion passes rather than a setting. |
 | `VKENGINE_NO_CHUNK_CULL` | Runs the per-object test only. Comparing the emitted count against a two-level run is how the coarse level is checked for rejecting something it should not; the two agree exactly. |
 | `VKENGINE_SHADOW_CASCADES` | How many cascade layers the shadow pass actually renders, out of the three the shading path assumes. Exists to split the shadow cost per cascade; the image is deliberately wrong, so the pass timing is the measurement (`3` → 17.25 ms, `1` → 5.19 ms, `0` → 0.00 ms at 50000 objects). |
 
@@ -351,7 +360,7 @@ src/scene/    scene content: engine-independent IR, builders, file format, runti
 src/graph/    render graph (DAG, barriers, timestamps)
 src/rhi/      transient resource pool, texture
 src/backend/  pipelines, camera, geometry+textures, model, IBL, shaderc compilation
-src/passes/   twelve passes (cull/cluster/shadow/scene/depthCopy/hizBuild/ssao/taa/bloom/hizValidate/post/ui)
+src/passes/   twelve passes (cull/cluster/shadow/scene/depthCopy/hizBuild/hizDecide/ssao/taa/bloom/post/ui)
 src/shaders/  GLSL sources (hot-reloadable)
 third_party/  vendored + cached dependencies
 ```

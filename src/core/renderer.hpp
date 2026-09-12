@@ -79,6 +79,11 @@ public:
     // rejections did not cost any shadow" becomes a measurement instead of a hope.
     void request_shadow_map_dump(const std::string& path) { shadow_dump_path_ = path; }
     bool save_shadow_map_dump(std::string& error);
+    // And the same for the camera view's depth, which is what the camera's occlusion
+    // decisions are made from: comparing a frame with the decisions against one without is
+    // the direct answer to "did the culling change what was drawn".
+    void request_depth_dump(const std::string& path) { depth_dump_path_ = path; }
+    bool save_depth_dump(std::string& error);
 
 private:
     struct SceneUBO
@@ -198,6 +203,8 @@ private:
     void destroy_capture_buffer();
     void dump_shadow_map(VkCommandBuffer cmd);
     void destroy_shadow_dump_buffer();
+    void dump_depth(VkCommandBuffer cmd);
+    void destroy_depth_dump_buffer();
     // The per-frame-in-flight copies of the resolved depth that the cull pass reads for
     // its occlusion estimate. Extent-sized, so they are recreated with the swapchain.
     void create_depth_copy();
@@ -205,6 +212,8 @@ private:
     // The per-frame-in-flight Hi-Z pyramids, built from the same depth. Also extent-sized.
     void create_hiz_pyramids();
     void destroy_hiz_pyramids();
+    void create_hiz_decisions();
+    void destroy_hiz_decisions();
     void update_camera(const App::Input& input);
     void fill_objects(Frame& frame, float time);
     // Polls the async loader; returns the number of meshes injected this call.
@@ -320,7 +329,7 @@ private:
     ScenePass scene_pass_;
     DepthCopyPass depth_copy_pass_;
     HiZBuildPass hiz_build_pass_;
-    HiZValidatePass hiz_validate_pass_;
+    HiZDecidePass hiz_decide_pass_;
     SsaoPass ssao_pass_;
     TaaPass taa_pass_;
     BloomPass bloom_pass_;
@@ -349,11 +358,14 @@ private:
     uint32_t hiz_cascade_levels_ = 0;
     bool hiz_enabled_ = true;
     bool hiz_cascades_enabled_ = true;
-    bool hiz_validate_ = false;
-    // The light view-projection of each cascade one frame earlier, for the cascade
-    // occlusion tests: the cascades follow the camera, so their matrices move with it, and
-    // the pyramid they test against was built with the matrices of the frame before.
-    glm::mat4 prev_cascade_light_vps_[kVkShadowCascades] = {glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)};
+
+    // One decision buffer per frame in flight. The pass at the end of a frame writes the
+    // slot's buffer; the cull pass of the next frame reads the buffer of the slot before it,
+    // which is the one the immediately preceding frame wrote. See CullPass::record for why
+    // that read is ordered by submission order rather than by the slot's fence.
+    VkBuffer hiz_decision_buffers_[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VmaAllocation hiz_decision_allocs_[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    uint32_t hiz_decision_capacity_ = 0;
 
     // Screenshot support: the presented image is copied here on the GPU and written out
     // when the run ends. Extent-sized, so it is recreated with the swapchain, and created
@@ -377,6 +389,15 @@ private:
     VkDeviceSize shadow_dump_size_ = 0;
     uint32_t shadow_dump_layers_ = 0;
     bool shadow_dump_ready_ = false;
+
+    // Depth dump: the camera view's ground truth, the counterpart of the shadow-map dump.
+    // Same mechanism, same raw-float encoding, one image instead of a stack of layers.
+    std::string depth_dump_path_;
+    VkBuffer depth_dump_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation depth_dump_alloc_ = VK_NULL_HANDLE;
+    void* depth_dump_mapped_ = nullptr;
+    VkDeviceSize depth_dump_size_ = 0;
+    bool depth_dump_ready_ = false;
 
     std::array<Frame, kMaxFramesInFlight> frames_;
     // One "rendering finished" semaphore per swapchain image: a semaphore is only

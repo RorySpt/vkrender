@@ -37,24 +37,24 @@ layout(set = 0, binding = 6) readonly buffer InstanceChunkBuffer { uint instance
 // Diagnostic counters, written only when pc.collect_stats is set. One block of
 // kCullStatCount counters per cull view, at pc.stats_base (which the CPU sets to
 // view * kCullStatCount), so every view's funnel can be read separately instead of the
-// four dispatches overwriting each other. Layout within the block:
+// per-view dispatches overwriting each other. Layout within the block:
 //   [0] slots considered   [1] rejected by the coarse chunk test
 //   [2] rejected by the per-object sphere test   [3] rejected as transparent   [4] emitted
 //   [5] occluded, by the depth estimate below (camera view only)
-//   [6] rejected by the Hi-Z test (also the length of this view's reject segment below)
-//   [7..9] written by the validation pass, not here
+//   [6] dropped by an occlusion decision (this view's, applied here)
+//   [7] decided by this frame's decision pass (written there, not here)
+//   [8] decisions withheld because the instance moved since they were made (written here)
+//   [9] unused, kept for the stride
 layout(set = 0, binding = 7) buffer StatsBuffer { uint cullStats[]; };
-// The slots the Hi-Z test rejected, one segment per view starting at pc.reject_base. Only
-// written when the validation pass is enabled: it is the list that pass re-tests, so the
-// cost is paid only where the answer is read.
-layout(set = 0, binding = 9) writeonly buffer RejectBuffer { uint hizRejected[]; };
 layout(set = 0, binding = 8) readonly buffer CullViewBuffer { CullViewData views[]; };
 // The previous frame's resolved depth (one copy per frame in flight, so the copy read
 // here is the one this frame slot wrote last time it was used). Depth is 0 at the near
 // plane and 1 at the far plane, matching the projection; the sky leaves the clear value.
+// It is read for the diagnostic estimate below, not for the rejection any more.
 layout(set = 1, binding = 0) uniform sampler2D prevDepth;
-// The Hi-Z pyramid built from that same frame's depth: distances, farthest per texel.
-layout(set = 1, binding = 1) uniform sampler2D hiz;
+// The occlusion decisions the previous frame made for this one. See HizDecision: one bit
+// per view, plus the transform the decision was made with.
+layout(set = 1, binding = 1) readonly buffer DecisionBuffer { HizDecision decisions[]; };
 
 // One dispatch culls the scene against a single view. The planes are extracted on
 // the CPU so the shader does not have to redo it per invocation, and so the
@@ -66,18 +66,12 @@ layout(push_constant, std430) uniform CullPC {
     int  view_index;  // which indirect/count buffer this dispatch writes
     int  collect_stats; // 1 = accumulate the diagnostic counters of this view's block
     int  use_chunk_cull; // 1 = test the spatial cell before the object
-    int  use_hiz;     // 0 = off, 1 = reject, 2 = count without rejecting (validation)
-    int  count_hiz;   // 1 = count this view's rejections in cullStats[stats_base + 6]
-    int  write_reject_list; // 1 = append rejections to this view's reject segment
-    float near_plane; // the projection's near plane, for the screen-radius bound
+    int  use_hiz;     // 0 = ignore the decisions, 1 = apply them, 2 = count without applying,
+                      // 3 = apply them to moved instances too (a diagnostic)
+    int  count_hiz;   // 1 = count this view's applied decisions in cullStats[stats_base + 6]
     uint stats_base;  // first counter of this view's block in cullStats
-    uint reject_base; // first slot of this view's segment in hizRejected
-    // 60 bytes of members, 15 words. std430 rounds the block up to 64, but the members end
-    // at 60 and that is what the push constant range has to cover. The C++ side has a
-    // static_assert on the same number.
+    // 48 bytes of members, 12 words. The C++ side has a static_assert on the same number.
 } pc;
-
-#include "hiz_common.glsl"
 
 bool sphereVisible(vec3 center, float radius) {
     for (int i = 0; i < 6; ++i) {
@@ -205,41 +199,38 @@ void main() {
         }
     }
 
-    // The Hi-Z rejection: the instance is dropped when every texel of its footprint in the
-    // previous frame's depth is nearer than its nearest point, i.e. when the frame before
-    // this one proved it completely hidden. The denominator here is "what the previous
-    // frame actually left on screen", which is why the test has to be conservative about
-    // motion (hiz_common.glsl bounds the footprint under both frames) rather than trusting
-    // the current one.
+    // The occlusion decision, made by the previous frame against *its* depth and applied
+    // here. Two things have to hold for a bit to be honoured:
     //
-    // Every view has its own pyramid: the camera's is built from its depth copy, each
-    // cascade's from that cascade's shadow map layer. A cascade's pyramid answers a
-    // different question -- what the *light* cannot reach -- and its projection is
-    // orthographic, which hiz_common.glsl tells apart from the camera's by the matrix.
+    //   * the decision was about this instance: the transform recorded with it is the one
+    //     the object still has. An instance that moved since the decision -- out from behind
+    //     whatever hid it -- must be drawn, and one frame is not long enough for the
+    //     alternative to be defensible: the mask says nothing about where it is now.
+    //   * the view is the one that was tested: view_index selects the bit, so the camera's
+    //     decisions and each cascade's are separate, and a view whose test is switched off
+    //     has no bit set to begin with.
+    //
+    // There is no test here any more. This pass used to compute the occlusion test itself
+    // against the depth of three slots back, which is what made a visible instance able to
+    // be dropped: the buffer it tested against was one its own rejections had thinned.
     if (pc.use_hiz != 0) {
-        const CullViewData view = views[pc.view_index];
-        const HiZQuery query = hiz_query(view.view_proj, view.prev_view_proj, view.proj, obj.prev_model,
-                                         meshes[obj.mesh_id].bounds.xyz, obj.bounds.xyz, obj.bounds.w,
-                                         pc.near_plane, view.viewport.xy);
-        if (hiz_occluded(hiz, query, view.viewport.w)) {
-            uint index = 0u;
-            if (pc.count_hiz != 0) {
-                // One atomic produces both the count and this rejection's index in the
-                // list the validation pass re-tests.
-                index = atomicAdd(cullStats[pc.stats_base + 6u], 1u);
-            }
-            if (pc.write_reject_list != 0) {
-                // `i` is the storage slot: this dispatch covers the object array, which
-                // is written in storage order (static prefix first), so the invocation
-                // index and the slot are the same number. The validation pass reads
-                // objects[i] back, and has to name the instance this test decided about
-                // rather than the instance that happens to carry that content index.
-                hizRejected[pc.reject_base + index] = i;
-            }
-            // Mode 2 counts without rejecting: the pyramid then keeps every instance, which is
-            // how the test is judged separately from the effect of the rejections themselves.
-            if (pc.use_hiz == 1) {
-                return;
+        const HizDecision decision = decisions[i];
+        if ((decision.bits.x & (1u << pc.view_index)) != 0u) {
+            if (decision.model == obj.model || pc.use_hiz == 3) {
+                if (pc.count_hiz != 0) {
+                    atomicAdd(cullStats[pc.stats_base + 6u], 1u);
+                }
+                // Mode 2 counts without applying: the instance is still drawn, which is how
+                // the cost of a decision is measured apart from the decision itself. Mode 3
+                // applies it to instances that moved as well, which is the diagnostic the
+                // guard is measured against.
+                if (pc.use_hiz == 1 || pc.use_hiz == 3) {
+                    return;
+                }
+            } else if (pc.collect_stats != 0) {
+                // [8]: a decision that could not be applied because the instance had moved.
+                // It is the price of the guard, and it is reported next to what was applied.
+                atomicAdd(cullStats[pc.stats_base + 8u], 1u);
             }
         }
     }

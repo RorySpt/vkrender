@@ -36,6 +36,9 @@ struct Options
     // each texel's depth as its raw 32-bit pattern. Two runs' dumps compare exactly, which
     // is what makes "the culling did not change the shadows" checkable.
     std::string dump_shadow_map;
+    // And the camera view's depth, the counterpart for the camera's own occlusion decisions:
+    // the same raw-float encoding, one image instead of a stack of layers.
+    std::string dump_depth;
     // Stress scene: 0 keeps the curated demo scene. See docs/architecture.md for
     // what each number exercises.
     uint32_t stress_objects = 0;
@@ -54,7 +57,7 @@ void print_usage()
               "                [--require-validation] [--dump-render-graph FILE]\n"
               "                [--scene FILE | --stress N [--stress-lights N]] [--dump-scene FILE]\n"
               "                [--shadow-map-size N] [--shadow-cascades N] [--samples N] [--exposure F]\n"
-              "                [--screenshot FILE] [--dump-shadow-map FILE]");
+              "                [--screenshot FILE] [--dump-shadow-map FILE] [--dump-depth FILE]");
 }
 
 // Upper bound on --stress. The per-frame object SSBO is 208 bytes per object per
@@ -144,6 +147,12 @@ bool parse_options(int argc, char** argv, Options& options)
             if (++i >= argc)
                 return false;
             options.dump_shadow_map = argv[i];
+        }
+        else if (std::strcmp(argv[i], "--dump-depth") == 0)
+        {
+            if (++i >= argc)
+                return false;
+            options.dump_depth = argv[i];
         }
         else if (std::strcmp(argv[i], "--shadow-map-size") == 0)
         {
@@ -324,6 +333,7 @@ int main(int argc, char** argv)
 
     renderer.request_capture(options.screenshot);
     renderer.request_shadow_map_dump(options.dump_shadow_map);
+    renderer.request_depth_dump(options.dump_depth);
     uint32_t rendered_frames = 0;
     while (!app.should_close() && (options.max_frames == 0 || rendered_frames < options.max_frames))
     {
@@ -355,6 +365,18 @@ int main(int argc, char** argv)
             renderer.destroy();
             ctx.destroy();
             return 9;
+        }
+    }
+
+    if (!options.dump_depth.empty())
+    {
+        std::string error;
+        if (!renderer.save_depth_dump(error))
+        {
+            spdlog::error("Failed to write depth to '{}': {}", options.dump_depth, error);
+            renderer.destroy();
+            ctx.destroy();
+            return 10;
         }
     }
 
