@@ -296,19 +296,31 @@ there, so its picture is unchanged by construction.
 
 The counts above come from `VKENGINE_FREEZE_MOTION=1` runs, which reproduce exactly; the times are
 medians of three ordinary runs with the culling off and on. An instance that has left the sphere its
-decision was certified about is drawn, and `withheld_moved` reports how many decisions that was.
+decision was certified about is drawn, and `withheld_moved` reports how many decisions that was. After
+the seeding fix below, `withheld_moved` is 0 in every configuration measured: at these motion rates the
+2x margin always covers the one frame of displacement, so the guard's correctness rests on the texel
+comparison rather than on that counter ever firing.
 
-> **The late-decision design has an unresolved problem.** Deciding at the end of the frame, from the
-> frame's own depth, is what makes each rejection a statement about that frame -- and its ground truth
-> comparison is exact. But the decisions are not stable: they swing with a period of three frames
-> (one frame slot decides 2964 instances where the other two decide 11540, in the frozen 20000-object
-> scene), which the temporal design this replaced did not do. The renders are byte-identical across
-> both phases, so nothing visible is wrong, but the *performance* is worse than the design it replaced:
-> 23.72 ms vs 14.91 ms per frame at 50000 objects with a moving scene. `docs/scene_architecture.md`
-> stage 8 has the per-frame numbers, what has been ruled out (the pyramids, the depth, the shadow map
-> are all byte-identical across slots) and the recommendation, which is to put the decision back at
-> the start of the frame until the instability is understood -- keeping this section's verification
-> tooling either way.
+> **The late-decision design's three-frame swing was a seeding bug, and it is fixed.** The decisions
+> used to swing with a period of three frames -- one slot deciding 2964 instances where the other two
+> decided 11540, in the frozen 20000-object scene -- and the frame was slower than the design this
+> replaced: 24.2 ms against 14.9 ms at 50000 objects with a moving scene. The cause was not the decision
+> timing. `Renderer::fill_objects` seeds its table of previous transforms with the instance's own
+> transform when the table's size changes; it used to seed the identity matrix, which says the instance
+> stood at the world origin last frame. A frame slot uploads its object buffer's static prefix exactly
+> once, so the slot filled on the very first frame kept those identity matrices for the whole run --
+> 40001 of 50000 instances -- while the two slots filled a frame later carried real ones. `prev_model`
+> has two readers and both then saw a teleport: the occlusion certificate's motion margin, which
+> inflated that slot's spheres by the distance to the origin until they proved only 2964 rejections
+> instead of 11540 (so a third of the frames were nearly unculled), and the motion vectors. Seeding with
+> the instance's own transform makes the three slots agree -- 11540 / 11540 / 11540 in the frozen scene,
+> 29871-30030 in the moving 50000 one -- and takes the same measurement from 24.21 ms to **14.93 ms**,
+> which is the temporal design's 14.91 ms while still paying for the decide pass and the guard. The
+> picture is unchanged: 0 depth and 0 shadow texels before the fix and 0 after it, and the render graph
+> is byte-identical. `docs/scene_architecture.md` stage 8 has the A/B, the per-slot counters and the one
+> claim this round could *not* measure (that slot's velocity buffer, which the depth and shadow dumps
+> cannot see). The earlier recommendation to put the decision back at the start of the frame is
+> withdrawn.
 
 The three shadow cascades make their own decisions against a pyramid built from their own shadow map
 layer:
@@ -328,7 +340,9 @@ decisions and the run without them are byte-identical -- **0 of 921600 depth tex
 shadow texels** -- and two runs of the same configuration are byte-identical too, so the comparison is
 not measuring noise. `VKENGINE_FIXED_TIMESTEP` is what makes the two runs render the same scene at
 all. See `docs/scene_architecture.md` stages 7 and 8 for the decision pass, the certified-sphere
-guard, and what the earlier pixel comparison could *not* resolve.
+guard, and the seeding defect that made one frame slot out of three decide differently from the other
+two -- a defect no image comparison can see, because it made a third of the frames cull less rather
+than draw differently.
 
 Two conclusions worth keeping: CPU work stays under a quarter of the GPU cost even
 at 50000 objects, so CPU-side work (parallel command recording) is not the

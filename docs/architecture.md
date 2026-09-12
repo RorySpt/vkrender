@@ -149,21 +149,37 @@ it could not fail, and a check that cannot fail is worse than none.
 `VKENGINE_CULL_STATS` reports the funnel per view, the decisions each frame makes and what
 the cull pass applied. Measured at 50000 objects: the camera view rejects 76% of the
 instances that pass its frustum and the three cascades reject around 41% each, which takes
-the scene pass 9.1 -> 5.8 ms and the shadow pass 18.0 -> 11.5 ms.
+the scene pass 9.1 -> 5.8 ms and the shadow pass 18.0 -> 11.5 ms. Post-fix medians under a
+stricter protocol (40 frames, fixed timestep, 5 runs) give 18.4 -> 11.0 ms for the shadow pass
+and 9.8 -> 3.9 ms for the scene pass; the shadow column is comparable across the two protocols
+and the scene column is not, because it moves with which scene state the sampled frame lands
+on while the instances are orbiting. The rejection counts are the stable part: frozen, the
+camera view decides 30184 and the cascades 17388 / 17529 / 17703 on every frame slot.
 
-**The decision timing is not settled.** Deciding at the end of the frame is what makes each
-rejection a statement about that frame, and the ground truth comparison above is exact
-either way -- but the decisions swing with a period of three frames (one frame slot decides
-2964 instances where the other two decide 11540, in the frozen 20000-object scene), and the
-temporal design this replaced did not. Both phases render byte-identically, so nothing
-visible is wrong, but the frame is *slower* than the design it replaced: 23.7 ms against
-14.9 ms at 50000 objects with a moving scene, medians of three. The per-frame counters, what
-has been ruled out (the pyramid, the depth and the shadow map dumps are byte-identical
-across slots) and the recommendation -- put the test back at the start of the frame until
-this is understood -- are in docs/scene_architecture.md stage 8. The verification tooling
-(`--dump-depth`, `--dump-shadow-map`, `--dump-hiz`, `VKENGINE_FIXED_TIMESTEP`,
-tools/compare_dump.ps1) is worth keeping either way: it is what makes any of these claims
-checkable rather than plausible.
+**The three-frame swing in the decisions was a seeding bug, and it is fixed.** The decisions used to
+swing with a period of three frames (one frame slot deciding 2964 instances where the other two decided
+11540, in the frozen 20000-object scene), and the frame was slower than the temporal design this
+replaced: 24.2 ms against 14.9 ms at 50000 objects with a moving scene. The cause was not the decision
+timing. `Renderer::fill_objects` seeds its table of previous transforms with the instance's own
+transform when the table's size changes; it used to seed the identity matrix, which says the instance
+stood at the world origin last frame. A frame slot uploads its object buffer's static prefix exactly
+once, so the slot that filled its buffer on the very first frame kept those identity matrices for the
+whole run -- 40001 of 50000 instances -- while the two slots filled a frame later carried real ones.
+`prev_model` has two readers, and both of them then saw a teleport: the occlusion certificate's motion
+margin, which inflated that slot's sphere by the distance to the origin until it could only prove 2964
+rejections instead of 11540 (a third of the frames were nearly unculled, which is what the shadow pass
+shows), and the motion vectors. After the fix the three slots decide identically -- 11540 in the frozen
+scene, 29871-30030 in the moving 50000 one -- and the same measurement that gave 24.21 ms before the
+change gives 14.93 ms after it, which is the temporal design's 14.91 ms while still paying for the extra
+decide pass and the guard. The picture is unchanged (0 depth and 0 shadow texels, before and after) and
+the render graph is byte-identical: the fix removes work, it does not draw differently. What it also
+fixes, without having measured it, is that slot's velocity buffer -- `scene.vert.glsl` reads `prev_model`
+for the motion vectors too, and the depth and shadow dumps cannot see that path. The verification tooling
+(`--dump-depth`, `--dump-shadow-map`, `--dump-hiz`, `VKENGINE_FIXED_TIMESTEP`, tools/compare_dump.ps1)
+was worth keeping either way: it is what makes any of these claims checkable rather than plausible. What
+it could *not* see, and what found this bug, is the per-frame counter -- a defect that makes one frame
+slot out of three cull less is invisible to an image comparison and shows up only as a timing
+difference.
 
 HDR scene color flows through SSAO, TAA, bloom and ACES tonemapping. Exposure,
 bloom, AO, contrast, saturation and sharpening are adjustable in the debug UI.

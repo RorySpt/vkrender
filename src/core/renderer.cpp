@@ -2408,7 +2408,28 @@ void Renderer::fill_objects(Frame& frame, float time)
 
     if (prev_models_.size() != instances.size())
     {
-        prev_models_.assign(instances.size(), glm::mat4(1.0f));
+        // A new instance has no previous transform, so seed the table with its *current* one.
+        //
+        // The identity matrix is the obvious-looking wrong answer, and it is wrong in a way
+        // that hides for a long time: it says the instance stood at the world origin last
+        // frame, which for anything in this scene is a displacement of metres. Two consumers
+        // read prev_model as a real previous position -- the motion vectors, and the occlusion
+        // certificate's motion margin -- and both then behave as if every instance were
+        // teleporting.
+        //
+        // The reason it persisted is the static/dynamic split: a frame slot's object buffer
+        // uploads its static prefix exactly once, so the slot that filled its buffer on the
+        // very first frame kept these identity matrices for the whole run while the other two
+        // slots, filled a frame later, carried real ones. That made the three slots disagree
+        // about the same scene: the occlusion decisions on one slot out of three were made
+        // with a sphere inflated by the distance from the origin (which is why that slot
+        // dropped 2964 instances where the others dropped 11540), and its motion vectors
+        // described a motion nobody performed. See docs/scene_architecture.md stage 8.
+        prev_models_.resize(instances.size());
+        for (size_t i = 0; i < instances.size(); ++i)
+        {
+            prev_models_[i] = instances[i].transform;
+        }
     }
 
     // The instance array is in storage order: a static prefix that never changes,
