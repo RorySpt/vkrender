@@ -83,7 +83,17 @@ void main() {
         // (larger z, less negative) than the hemisphere sample point. Equal depth
         // means it's the same surface -> not occluding.
         float rangeCheck = smoothstep(0.0, 1.0, pc.params.x / max(abs(samplePos.z - sampleZ), 1e-4));
-        ao += (sampleZ > samplePos.z ? 1.0 : 0.0) * rangeCheck;
+        // The accumulator counts *unoccluded* samples, because that is what outAo means
+        // everywhere else: the background early-out and the diagnostic bypass both write
+        // 1.0 for it, and TAA mixes toward it (mix(1.0, ao, strength)). So an occluded
+        // sample contributes 1 - rangeCheck: nothing when the occluder is inside the
+        // radius, a full count when it is too far away to matter. Counting *occlusion*
+        // into the same accumulator inverted the whole pass -- a flat open floor came out
+        // at 1 - strength (0.60 at the default 0.40, uniformly, in four probes) while
+        // every crevice, contact and corner stayed at 1.00, i.e. ambient occlusion
+        // darkened exactly the surfaces that nothing occludes.
+        float occluded = (sampleZ > samplePos.z) ? 1.0 : 0.0;
+        ao += 1.0 - occluded * rangeCheck;
     }
     ao /= float(kSamples);
     ao = pow(ao, pc.params.y);
