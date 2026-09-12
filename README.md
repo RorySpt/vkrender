@@ -101,10 +101,25 @@ For a local Vulkan/Validation Layer smoke run:
 # Linux: ./build/linux-clang-multi/Debug/vkengine --smoke-test --frames 8
 ```
 
-Pass `-DVKENGINE_ENABLE_GPU_TESTS=ON` at configure time to register the smoke
-run with CTest. CI builds and runs the platform-neutral suite on Windows and
-Ubuntu; GPU validation remains opt-in because hosted runners do not provide a
-representative hardware driver.
+Pass `-DVKENGINE_ENABLE_GPU_TESTS=ON` at configure time to register the tests that need a
+Vulkan device and a display server -- the validation smoke run, and the three culling checks
+below. They return CTest's skip code rather than failing on a machine where the engine cannot
+start at all. CI builds and runs the platform-neutral suite on Windows and Ubuntu; GPU
+validation remains opt-in because hosted runners do not provide a representative hardware
+driver.
+
+The three culling checks run the engine binary and assert on what it reports, because what
+they check only exists after a frame has been rendered:
+
+| Test | What it asserts |
+|---|---|
+| `cull_slots` | Three runs that end on three different frame slots decide the same number of instances, and in a frozen scene each slot applies exactly what it decided. This is the regression for the seeding defect in `docs/scene_architecture.md` stage 8 (one slot out of three certified spheres inflated by the distance to the world origin): the rendered image was byte-identical, so no comparison of pictures could see it, and only the per-frame counters could. |
+| `cull_guard` | With the certified region reduced to the instance's own sphere (`VKENGINE_HIZ_MOTION_MARGIN=0`) the cull pass withholds decisions instead of applying them -- the branch that runs in no other configuration -- and with the scene frozen it withholds nothing. |
+| `cull_ground_truth` | Four configurations -- nothing moving; instances frozen with the camera orbiting; both moving; and the guard-firing case above -- rendered with the decisions and without them, are identical in the depth buffer and the shadow map: 0 of 921600 and 0 of 12582912 texels. Plus the control that a comparison which cannot fail is worthless: 50000 instances against 1000 differ by millions of bytes. |
+
+Reverting the seeding fix makes `cull_slots` fail (`decided` 2964 / 11540 / 11540 across the
+slots) while `cull_ground_truth` still passes on all four configurations -- measured, not
+assumed, and the clearest statement of why the counters needed a test of their own.
 
 The smoke command can also emit the compiled graph for regression/debugging:
 

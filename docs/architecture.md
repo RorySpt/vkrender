@@ -181,6 +181,17 @@ it could *not* see, and what found this bug, is the per-frame counter -- a defec
 slot out of three cull less is invisible to an image comparison and shows up only as a timing
 difference.
 
+That is why the counter invariants are tests now, not a habit. `cull_slots` runs the engine three
+times, ending on three different frame slots, and asserts they decide the same number of instances
+and that each applied what it decided; reverting the seeding fix makes it fail (2964 / 11540 / 11540)
+while the ground-truth test keeps passing, which is the whole point. `cull_guard` exercises the branch
+that withholds a decision when the instance has left the certified region: with the region's margin
+forced to 0 that branch runs (7907 decisions withheld of the camera view's ~30200, 4017 / 3761 / 4168
+in the cascades) and the dumps stay at 0 differing texels, which is the conservative direction shown
+rather than assumed. `cull_ground_truth` fixes the texel comparison itself, including the control that
+50000 instances against 1000 must differ. All three are registered under `VKENGINE_ENABLE_GPU_TESTS`
+and skip rather than fail where there is no device.
+
 HDR scene color flows through SSAO, TAA, bloom and ACES tonemapping. Exposure,
 bloom, AO, contrast, saturation and sharpening are adjustable in the debug UI.
 Albedo textures are sampled through sRGB formats (the normal map stays linear), and

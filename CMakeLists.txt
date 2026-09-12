@@ -205,6 +205,41 @@ add_test(NAME screenshot COMMAND test_screenshot)
 if(VKENGINE_ENABLE_GPU_TESTS)
   add_test(NAME validation_smoke COMMAND vkengine --smoke-test)
   set_tests_properties(validation_smoke PROPERTIES TIMEOUT 120 LABELS "gpu;validation")
+
+  # The cull tests run the engine binary rather than linking it: what they assert -- the
+  # per-frame counters, the depth and shadow dumps -- only exists once a frame has been
+  # rendered. They take the binary as an argument, so they never have to guess a build
+  # directory, and they return 77 (SKIP_RETURN_CODE) on a machine where the engine cannot start
+  # at all, which is the difference between "no device here" and "the culling broke".
+  #
+  # cull_slots is the regression for the frame-slot seeding defect of stage 8: three runs that
+  # end on three different slots must report the same decisions. Nothing else in the suite
+  # could see that defect -- the rendered image was byte-identical -- so this is the only
+  # automated check that would catch it coming back.
+  add_executable(test_cull_counters
+    tests/test_cull_counters.cpp
+  )
+  target_include_directories(test_cull_counters PRIVATE "${CMAKE_SOURCE_DIR}/src")
+  vkengine_enable_warnings(test_cull_counters)
+  add_dependencies(test_cull_counters vkengine)
+
+  add_test(NAME cull_slots COMMAND test_cull_counters "$<TARGET_FILE:vkengine>" slots)
+  add_test(NAME cull_guard COMMAND test_cull_counters "$<TARGET_FILE:vkengine>" guard)
+  set_tests_properties(cull_slots cull_guard PROPERTIES TIMEOUT 600 LABELS "gpu;cull" SKIP_RETURN_CODE 77)
+
+  # The ground truth, as a test: with the decisions and without them, the depth buffer and the
+  # shadow map must be identical texel for texel, in four configurations, plus a sensitivity
+  # control that must differ.
+  add_executable(test_cull_ground_truth
+    tests/test_cull_ground_truth.cpp
+  )
+  target_include_directories(test_cull_ground_truth PRIVATE "${CMAKE_SOURCE_DIR}/src")
+  target_link_libraries(test_cull_ground_truth PRIVATE stb)
+  vkengine_enable_warnings(test_cull_ground_truth)
+  add_dependencies(test_cull_ground_truth vkengine)
+
+  add_test(NAME cull_ground_truth COMMAND test_cull_ground_truth "$<TARGET_FILE:vkengine>")
+  set_tests_properties(cull_ground_truth PROPERTIES TIMEOUT 900 LABELS "gpu;cull" SKIP_RETURN_CODE 77)
 endif()
 
 # ---- Install / package ----
