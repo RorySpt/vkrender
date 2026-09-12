@@ -37,7 +37,14 @@ automatically. Runs on Vulkan 1.3+ (dynamic rendering, no `VkRenderPass`/subpass
 
 ## Building
 
-Requirements: CMake >= 3.28, Ninja, a Vulkan 1.3+ driver/loader.
+Requirements: CMake >= 3.28, Ninja, a Vulkan 1.3+ driver/loader, and **clang/clang-cl 22**.
+
+The compiler version is a requirement rather than a preference: the tree is formatted with
+**clang-format 22**, whose output differs between majors (22 indents inner namespaces and
+collapses short functions that 18 leaves alone), so a check run with another version reports
+diffs on every file. CI installs `clang-format==22.1.3` and fails if the version it gets is
+not 22.x. The measurements and reference dumps in this repository were produced with LLVM
+22.1.3.
 
 **Windows** — clang-cl (MSVC ABI) from Visual Studio or standalone LLVM:
 ```bash
