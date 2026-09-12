@@ -76,21 +76,41 @@ float geometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
            geometrySchlickGGX(max(dot(N, L), 0.0), roughness);
 }
 
-// One cascade's shadow lookup: 4-tap PCF over the depth-array layer.
+// One cascade's shadow lookup: 4-tap PCF over the depth-array layer, faded out at the edge
+// of the cascade's shadow volume.
+//
+// That volume is the light-space box the cascade was fitted to, and it is fitted to a slice
+// of the *camera's* frustum -- so its edge is a property of where the camera stands, not of
+// the scene. Outside it there is no depth to compare against, and returning "fully lit" there
+// is right in value; what was wrong is the shape: the ground plane is far larger than any
+// cascade, so a shadow that reaches the box edge stops along a hard line across the floor
+// that belongs to the frustum. Turning the camera makes that line sweep across the scene,
+// which is how it was identified (see the README). Fading the lookup out over the last few
+// texels of the box turns the line into a gradient; the fade is measured in the shadow map's
+// own texels, so it is the same amount of penumbra whatever the cascade covers.
 float sampleCascade(vec3 worldPos, mat4 lvp, int layer) {
     vec4 lightPos = lvp * vec4(worldPos, 1.0);
     vec3 ndc = lightPos.xyz / lightPos.w;
     vec3 uvz = vec3(ndc.xy * 0.5 + 0.5, ndc.z);
-    if (uvz.x < 0.0 || uvz.x > 1.0 || uvz.y < 0.0 || uvz.y > 1.0 || uvz.z < 0.0 || uvz.z > 1.0) {
+    float texel = ubo.cascade_splits.w; // 1 / shadow map size
+    // How far inside the box this sample is, on whichever axis is nearest its edge, in UV
+    // units (negative when outside). One value for all three axes: the x/y faces are what the
+    // ground plane crosses, the z faces are what a light's near/far planes cut.
+    vec3 to_edge = min(uvz, 1.0 - uvz);
+    float edge = min(min(to_edge.x, to_edge.y), to_edge.z);
+    if (edge <= 0.0) {
         return 1.0; // outside the cascade shadow volume -> fully lit
     }
-    float texel = ubo.cascade_splits.w; // 1 / shadow map size
     const vec2 kOffsets[4] = vec2[4](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
     float sum = 0.0;
     for (int i = 0; i < 4; ++i) {
         sum += texture(uShadowMap, vec4(uvz.xy + kOffsets[i] * texel * 0.5, float(layer), uvz.z));
     }
-    return sum * 0.25;
+    // 32 texels of the shadow map: at 2048 over a cascade that spans tens of metres this is
+    // under a metre on the ground, and it is paid only in the outermost band of the box.
+    const float kFadeTexels = 32.0;
+    float fade = smoothstep(0.0, kFadeTexels * texel, edge);
+    return mix(1.0, sum * 0.25, fade);
 }
 
 // Cascade shadow sampling: pick the cascade from the view-space depth (from the

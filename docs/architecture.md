@@ -145,6 +145,21 @@ have to branch on the projection: the depth-to-distance conversion (perspective 
 range, orthographic does not). Which one applies comes from `proj[2][3]`, not from a
 separate flag that could disagree with the matrix.
 
+The shadow lookup itself now fades out at the edge of the cascade's light-space box. That box is
+fitted to a slice of the *camera's* frustum, and outside it there is no depth to compare
+against, so `sampleCascade` returns fully lit -- right in value, wrong in shape: the ground
+plane is far larger than any cascade, so a shadow that reaches the box edge used to stop along a
+hard line that belongs to the frustum rather than to the scene. The lookup mixes toward "lit"
+over the outermost 32 texels of the box, which turns that line into a gradient, measured in the
+shadow map's own texels so the penumbra does not change with what the cascade covers. A/B with
+the fixed timestep the engine's other comparisons use: the shadow map and the depth buffer are
+byte-identical (the fade is in the shading, not in the pass), and the frame moves only along the
+box edges -- 0 texels at 32, 65 texels by one LSB at an exaggerated 400, because in the views
+measured the floor is lit on both sides of those edges. It is a fix for the case where a shadow
+does reach the edge, and *not* the explanation of the floor's broad dark bands: those are
+independent of the shadow bias (a 5x larger slope factor leaves the floor's mean luminance
+identical) and of the shadow map's resolution (0.12/255 between 2048 and 4096).
+
 The **transparent list** is culled by the same decisions, and it needs its own pass because it
 is built differently: the CPU writes every instance with `color.a < 1` into an indirect buffer
 sorted back to front, since for a blended list the draw order is the result. Compacting that

@@ -465,6 +465,20 @@ layer:
 | `--stress 20000` | 17005 -> 11733 / 11856 / 11577 (31 / 30 / 32%) | 6.71 -> 5.68 ms | 12.03 -> 8.80 ms |
 | `--stress 50000` | 42505 -> 25117 / 24976 / 24802 (41 / 41 / 42%) | 18.01 -> 11.47 ms | 27.96 -> 17.93 ms |
 
+A boundary seen on the ground plane, and what it is not. `sampleCascade` returns "fully lit" for a
+sample outside the cascade's light-space box, and that box is fitted to a slice of the *camera's*
+frustum -- so a shadow reaching its edge used to stop along a hard, frustum-shaped line across a
+floor far larger than any cascade. The lookup now fades out over the outermost 32 texels of the box,
+which turns the line into a gradient; the A/B shows the shadow map and the depth buffer unchanged and
+the frame moving only along the box edges. The broad light and dark bands on the floor are *not*
+that, and the suspects that could be tested are cleared: SSAO's contribution is uniform across the
+floor (-32 to -45, no step), a 5x larger slope bias leaves the floor's mean luminance identical
+(48.0 / 61.3 / 43.0 at three rows, before and after), the shadow map's resolution changes it by
+0.12/255, the transparent list accounts for 1.01% of texels and they sit around the objects, and the
+occlusion culling for 0.25%. Finishing it needs the camera the observation came from:
+`VKENGINE_CAMERA_YAW` / `VKENGINE_CAMERA_PITCH` reproduce a viewpoint, and `--dump-color` plus the
+switch matrix bisects what is left from there.
+
 The rendered result is checked directly rather than through the picture: `--dump-depth`,
 `--dump-shadow-map`, `--dump-hiz` and `--dump-velocity` write the depth buffer, the shadow map, the
 camera's pyramid and the motion vectors out, and `tools/compare_dump.ps1` compares two runs texel by
