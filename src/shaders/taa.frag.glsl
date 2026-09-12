@@ -63,8 +63,25 @@ void main() {
         vec3 lower_bound = mean - sigma * kSigmaScale;
         vec3 upper_bound = mean + sigma * kSigmaScale;
 
+        // Reproject by the *motion*, not by the velocity buffer's raw value: for a
+        // static pixel that value is the projection jitter's own frame-to-frame shift
+        // (up to 0.95 of a pixel), because the jitter is in the matrix the velocity is
+        // computed from. Subtracting it is what makes the history land on the same
+        // surface; leaving it in moved the fetch nearly a pixel sideways, which on thin
+        // or high-frequency content is a different value entirely -- a tile line's
+        // neighbour is the floor -- and the accumulator degenerated into "current frame
+        // mixed with a random nearby sample" instead of averaging the jitter phases.
+        // Measured over two consecutive frames of the animated scene, as the share of
+        // edge pixels changing by more than 8/255, with the classification below (which
+        // already removed the jitter term) unchanged:
+        //
+        //     historyUv = inUv - vel                  40.06%, 90th percentile 18.9
+        //     historyUv = inUv - (vel - jitter)        0.91%, 90th percentile  1.9
+        //
+        // The same term offsets the depth the disocclusion test compares against, and
+        // the fetch for genuinely moving pixels, so those are corrected by this too.
         vec2 vel = texture(uVelocity, inUv).xy;
-        vec2 historyUv = inUv - vel;
+        vec2 historyUv = inUv - (vel - pc.params.zw);
         // Sample the history inside the viewport. A reprojected coordinate that
         // falls outside has no real predecessor, and letting the sampler clamp it
         // to the border pulls the previous frame's edge pixels inward - that is

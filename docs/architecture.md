@@ -266,7 +266,15 @@ that moves with the camera.
 TAA reprojects the history along the motion vectors, clamps it to the 3x3
 neighborhood of the current frame (in RGB; a YCoCg variance clip is not
 implemented), and rejects it outright where the reprojected position sits at a
-different depth (a disocclusion) or outside the viewport. Its feedback follows the
+different depth (a disocclusion) or outside the viewport. The motion it reprojects by
+is the velocity buffer's value *minus* the projection jitter: the jitter is part of the
+matrix the velocity is computed from, so for a static pixel the buffer holds the
+jitter's own frame-to-frame shift -- up to 0.95 of a pixel -- and fetching the history
+at that offset lands on a different surface wherever the content is thinner than a
+pixel. That is what made the accumulator behave as "the current frame mixed with a
+nearby sample" rather than an average over jitter phases, and correcting it took the
+share of edge pixels changing by more than 8/255 between two frames from 40.1% to
+0.9%. Its feedback follows the
 per-pixel motion: static pixels keep a high weight, moving ones fall back toward
 the current frame. The unsharp mask in the post pass is attenuated by the camera's
 angular speed, because it amplifies exactly the frame-to-frame edge difference the
