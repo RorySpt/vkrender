@@ -1,5 +1,7 @@
 #include "backend/pipeline.hpp"
 
+#include "backend/shader_includer.hpp"
+#include "core/hiz_config.hpp"
 #include "core/log.hpp"
 #include "core/paths.hpp"
 #include "core/vk_context.hpp"
@@ -12,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <string_view>
 
 namespace vkengine
 {
@@ -43,7 +46,53 @@ shaderc::CompileOptions make_compile_options()
     options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
     options.SetTargetSpirv(shaderc_spirv_version_1_6);
     options.SetOptimizationLevel(shaderc_optimization_level_performance);
+    // Shader-side array bounds come from the same constant the C++ side uses, so the
+    // descriptor array and the GLSL array cannot drift apart.
+    options.AddMacroDefinition(kHiZLevelMacro, std::to_string(kMaxHiZLevels));
     return options;
+}
+
+// Every shader this source includes, transitively, resolved against the shader directory.
+//
+// This exists for the cache key. The alternative -- keying on the including source alone --
+// means editing a shared header keeps serving a binary built from the previous version of
+// it, which is indistinguishable from "the change had no effect". Only `#include "..."` is
+// understood, which is the only form the shaders use; anything else is left to shaderc,
+// which reports it.
+std::vector<std::string> collect_included_sources(const std::string& source,
+                                                  const std::filesystem::path& shader_dir, int depth)
+{
+    std::vector<std::string> collected;
+    if (depth > 8)
+    {
+        return collected;
+    }
+    constexpr std::string_view kDirective = "#include \"";
+    size_t position = 0;
+    while ((position = source.find(kDirective, position)) != std::string::npos)
+    {
+        const size_t name_start = position + kDirective.size();
+        const size_t name_end = source.find('"', name_start);
+        if (name_end == std::string::npos)
+        {
+            break;
+        }
+        const std::string name = source.substr(name_start, name_end - name_start);
+        position = name_end + 1;
+
+        std::ifstream file(shader_dir / name, std::ios::binary);
+        if (!file)
+        {
+            continue; // shaderc reports the missing include, with a line number
+        }
+        std::string content{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        for (std::string& nested : collect_included_sources(content, shader_dir, depth + 1))
+        {
+            collected.push_back(std::move(nested));
+        }
+        collected.push_back(std::move(content));
+    }
+    return collected;
 }
 
 } // namespace
@@ -52,6 +101,8 @@ std::vector<uint32_t> compile_glsl_only(const std::string& source, VkShaderStage
 {
     shaderc::Compiler compiler;
     shaderc::CompileOptions options = make_compile_options();
+    ShaderIncluder includer(shader_directory());
+    options.SetIncluder(std::make_unique<ShaderIncluder>(shader_directory()));
     shaderc::SpvCompilationResult result =
         compiler.CompileGlslToSpv(source.data(), source.size(), shader_kind_for_stage(stage), filename, options);
     if (result.GetCompilationStatus() != shaderc_compilation_status_success)
@@ -85,6 +136,12 @@ std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagB
         }
     };
     hash_bytes(source.data(), source.size());
+    // Includes are part of the source in every sense that matters here, so they are part
+    // of the key: a shader is not identified by its own text once it can pull in a header.
+    for (const std::string& included : collect_included_sources(source, shader_directory(), 0))
+    {
+        hash_bytes(included.data(), included.size());
+    }
     const int32_t source_size = static_cast<int32_t>(source.size());
     hash_bytes(&source_size, sizeof(source_size));
     const int32_t stage_value = static_cast<int32_t>(shader_kind);
@@ -129,6 +186,8 @@ std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagB
 
     shaderc::Compiler compiler;
     shaderc::CompileOptions options = make_compile_options();
+    ShaderIncluder includer(shader_directory());
+    options.SetIncluder(std::make_unique<ShaderIncluder>(shader_directory()));
 
     shaderc::SpvCompilationResult result =
         compiler.CompileGlslToSpv(source.data(), source.size(), shader_kind, filename, options);

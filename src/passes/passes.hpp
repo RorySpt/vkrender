@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/hiz_config.hpp"
 #include "graph/pass.hpp"
 #include "backend/pipeline.hpp"
 
@@ -24,10 +25,10 @@ public:
     // Mirrors the push_constant block in cull.comp.glsl. See the note there for why the
     // block is padded the way it is.
     //
-    // The padding is explicit because the C++ layout and the std430 block have to agree
-    // exactly: a mismatch is silently wrong values, not an error. Everything per *view*
-    // (the planes, the view-projection, the viewport) lives in binding 8 instead, which
-    // is what keeps this block at 48 bytes -- well inside the guaranteed 128.
+    // The layout has to agree with the std430 block exactly: a mismatch is silently wrong
+    // values, not an error. Everything per *view* (the planes, the matrices, the viewport)
+    // lives in binding 8 instead, which is what keeps this block at 48 bytes -- inside the
+    // guaranteed 128.
     struct CullPC
     {
         glm::vec4 camera_pos{0.0f}; // xyz = eye position (LOD distance origin)
@@ -36,9 +37,9 @@ public:
         int32_t view_index = 0;
         int32_t collect_stats = 0;  // 1 = accumulate the cull diagnostic counters
         int32_t use_chunk_cull = 1; // 1 = test the spatial cell before the object
-        // 36 bytes of members; std430 rounds the block to 48 and the C++ layout has
-        // to agree exactly, so the remainder is written out rather than inferred.
-        int32_t pad[3];
+        int32_t use_hiz = 1;        // 0 = off, 1 = reject, 2 = count only (for validation)
+        int32_t write_reject_list = 0; // 1 = record rejections for the validation pass
+        float near_plane = 0.1f;    // the projection's near plane, for the radius bound
     };
     static_assert(sizeof(CullPC) == 48);
 
@@ -61,10 +62,11 @@ private:
     std::array<VkDescriptorSet, kMaxFramesInFlight> depth_sets_{};
     VkDescriptorPool depth_pool_ = VK_NULL_HANDLE;
     VkSampler depth_sampler_ = VK_NULL_HANDLE;
-    // See TaaPass::cached_views_: skip the write when the slot's view and layout are
-    // unchanged, which after the first frame per slot is always.
-    std::array<VkImageView, kMaxFramesInFlight> cached_depth_views_{};
-    std::array<VkImageLayout, kMaxFramesInFlight> cached_depth_layouts_{};
+    // See TaaPass::cached_views_: skip the write when the slot's views and layouts are
+    // unchanged, which after the first frame per slot is always. Two entries per slot: the
+    // depth copy and the Hi-Z pyramid.
+    std::array<std::array<VkImageView, 2>, kMaxFramesInFlight> cached_depth_views_{};
+    std::array<std::array<VkImageLayout, 2>, kMaxFramesInFlight> cached_depth_layouts_{};
     // RecordContext exposes the command buffer and graph resources but not the device, and
     // the depth set is rewritten during record().
     Context* ctx_ = nullptr;
@@ -97,6 +99,83 @@ private:
     // Per frame in flight: the source is a transient whose view can change when the pool
     // reallocates, so the set is written whenever the view moves -- but never while the
     // slot's own command buffer may still be reading it.
+    std::array<VkDescriptorSet, kMaxFramesInFlight> sets_{};
+    std::array<VkImageView, kMaxFramesInFlight> cached_views_{};
+    std::array<VkImageLayout, kMaxFramesInFlight> cached_layouts_{};
+};
+
+// Builds the Hi-Z pyramid the cull pass tests against, one dispatch per level.
+//
+// The source is the scene pass's own resolved depth -- the same image the depth copy
+// copies, so the pyramid and the copy can never disagree. Reading the copy instead would
+// also work, except that the copy's frame-end layout is "color attachment" (the cull reads
+// it at the start of the next frame, the depth copy pass writes it here), and a second
+// reader after the writer would leave it in the read layout and break that assumption.
+//
+// The pyramid is persistent per frame in flight, like the depth copy, because the cull
+// pass of a later frame reads it: the frames that touch one slot's pyramid are the ones
+// serialized by that slot's fence.
+class HiZBuildPass : public Pass
+{
+public:
+    void create(Context& ctx, RenderState& state) override;
+    void destroy(Context& ctx) override;
+    void declare(ResourceBuilder& b, RenderState& state) override;
+    void record(RecordContext& ctx, RenderState& state) override;
+    const char* name() const override { return "hizBuild"; }
+
+    struct HiZBuildPC
+    {
+        // distance = b / (depth + a): the inverse of the projection's depth mapping.
+        float proj_a = 0.0f;
+        float proj_b = 0.0f;
+        int32_t level = 0;
+        int32_t levels = 0;
+    };
+    static_assert(sizeof(HiZBuildPC) == 16);
+
+private:
+    Context* ctx_ = nullptr;
+    Pipeline pipeline_;
+    VkDescriptorSetLayout layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    VkSampler depth_sampler_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kMaxFramesInFlight> sets_{};
+    std::array<VkImageView, kMaxFramesInFlight> cached_depth_views_{};
+    std::array<VkImageLayout, kMaxFramesInFlight> cached_depth_layouts_{};
+    // The pyramid's views are fixed per slot once created, so the set is written on the
+    // slot's first frame and whenever the depth view moves.
+    std::array<bool, kMaxFramesInFlight> set_initialized_{};
+};
+
+// Re-tests the cull pass's rejections against the current frame's pyramid.
+//
+// Always registered, dispatched with zero groups when the check is off: a pass that is
+// sometimes in the graph and sometimes not makes the graph dump and the timestamp table
+// differ between two runs that should be comparable.
+class HiZValidatePass : public Pass
+{
+public:
+    void create(Context& ctx, RenderState& state) override;
+    void destroy(Context& ctx) override;
+    void declare(ResourceBuilder& b, RenderState& state) override;
+    void record(RecordContext& ctx, RenderState& state) override;
+    const char* name() const override { return "hizValidate"; }
+
+    struct HiZValidatePC
+    {
+        int32_t view_index = 0;
+        float proj_scale = 1.0f;
+        float near_plane = 0.1f;
+        float bias_ratio = 0.01f;
+    };
+    static_assert(sizeof(HiZValidatePC) == 16);
+
+private:
+    Context* ctx_ = nullptr;
+    Pipeline pipeline_;
+    VkDescriptorSetLayout layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, kMaxFramesInFlight> sets_{};
     std::array<VkImageView, kMaxFramesInFlight> cached_views_{};
     std::array<VkImageLayout, kMaxFramesInFlight> cached_layouts_{};

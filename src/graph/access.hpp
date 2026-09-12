@@ -13,6 +13,7 @@ enum class ResourceUsage
     DepthWrite, // depth attachment (write)
     ShaderRead, // sampled in a shader (read)
     DepthRead, // depth image sampled as a shadow map (read)
+    ShaderWrite, // storage image written by a compute shader (imageStore)
     TransferWrite // vkCmdCopy* destination (write)
 };
 
@@ -57,7 +58,12 @@ inline UsageSpec usage_spec(ResourceUsage usage)
             break;
         case ResourceUsage::ShaderRead:
             s.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            s.stage = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT;
+            // Compute is included, like StorageRead for buffers: a sampled image is read
+            // by the cull and Hi-Z passes as well as by fragment shaders, and a barrier
+            // that only named the graphics stages would not order a compute read after
+            // the write that produced it (within one frame; across frames the frame fence
+            // does it, which is why the omission stayed invisible).
+            s.stage = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             s.access = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
             s.is_write = false;
             break;
@@ -66,6 +72,14 @@ inline UsageSpec usage_spec(ResourceUsage usage)
             s.stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
             s.access = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
             s.is_write = false;
+            break;
+        case ResourceUsage::ShaderWrite:
+            // Storage images are used in the general layout, which is the only layout
+            // imageLoad/imageStore are allowed in.
+            s.layout = VK_IMAGE_LAYOUT_GENERAL;
+            s.stage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            s.access = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            s.is_write = true;
             break;
         case ResourceUsage::TransferWrite:
             s.layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;

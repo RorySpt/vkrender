@@ -63,6 +63,16 @@ public:
     // Per-frame CPU time samples, printed as a distribution when the run ends.
     void print_frame_statistics() const;
 
+    // Asks every frame to drop a copy of the presented image into a staging buffer, so
+    // the run's last frame can be written out as a PNG. An empty path disables it, which
+    // is the normal case: the copy is one full-image transfer per frame. Both calls
+    // bracket the render loop: request before it, save after it.
+    void request_capture(const std::string& path) { capture_path_ = path; }
+    // Writes the most recently captured frame as a PNG. Waits for the device first,
+    // because the copy lands in the staging buffer on the GPU. Returns false with a
+    // message when nothing was captured or the file cannot be written.
+    bool save_capture(std::string& error);
+
 private:
     struct SceneUBO
     {
@@ -116,7 +126,7 @@ private:
     // grid changes -- a recreate would force the descriptor set to be rewritten.
     static constexpr uint32_t kMaxChunks = 4096;
     // Cull diagnostic counters per view; keep in sync with cull.comp.glsl.
-    static constexpr uint32_t kCullStatCount = 6;
+    static constexpr uint32_t kCullStatCount = 10;
     static constexpr uint32_t kMaxPointLights = 64;
     static constexpr uint32_t kClusterTileSize = 16;    // px per tile (x and y)
     static constexpr uint32_t kMaxLightsPerTile = 32;   // cap per-tile light count
@@ -175,10 +185,17 @@ private:
     void destroy_passes();
     void create_shadow_map();
     void destroy_shadow_map();
+    // Copies the presented image into the capture staging buffer, when a capture was
+    // requested for this run.
+    void capture_frame(VkCommandBuffer cmd, VkImage present_image);
+    void destroy_capture_buffer();
     // The per-frame-in-flight copies of the resolved depth that the cull pass reads for
     // its occlusion estimate. Extent-sized, so they are recreated with the swapchain.
     void create_depth_copy();
     void destroy_depth_copy();
+    // The per-frame-in-flight Hi-Z pyramids, built from the same depth. Also extent-sized.
+    void create_hiz_pyramids();
+    void destroy_hiz_pyramids();
     void update_camera(const App::Input& input);
     void fill_objects(Frame& frame, float time);
     // Polls the async loader; returns the number of meshes injected this call.
@@ -293,6 +310,8 @@ private:
     ShadowPass shadow_pass_;
     ScenePass scene_pass_;
     DepthCopyPass depth_copy_pass_;
+    HiZBuildPass hiz_build_pass_;
+    HiZValidatePass hiz_validate_pass_;
     SsaoPass ssao_pass_;
     TaaPass taa_pass_;
     BloomPass bloom_pass_;
@@ -303,6 +322,27 @@ private:
     VkImage depth_copy_images_[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
     VmaAllocation depth_copy_allocs_[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkImageView depth_copy_views_[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+
+    // One Hi-Z pyramid per frame in flight; see RenderState::hiz_image. The level views
+    // are what imageStore writes through, the chain view is what the tests sample.
+    VkImage hiz_images_[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VmaAllocation hiz_allocs_[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkImageView hiz_views_[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkImageView hiz_level_views_[kMaxFramesInFlight][kMaxHiZLevels]{};
+    VkSampler hiz_sampler_ = VK_NULL_HANDLE;
+    uint32_t hiz_levels_ = 0;
+    bool hiz_enabled_ = true;
+    bool hiz_validate_ = false;
+
+    // Screenshot support: the presented image is copied here on the GPU and written out
+    // when the run ends. Extent-sized, so it is recreated with the swapchain, and created
+    // lazily -- a run without --screenshot never allocates it.
+    std::string capture_path_;
+    VkBuffer capture_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation capture_alloc_ = VK_NULL_HANDLE;
+    void* capture_mapped_ = nullptr;
+    VkDeviceSize capture_size_ = 0;
+    bool capture_ready_ = false;
 
     std::array<Frame, kMaxFramesInFlight> frames_;
     // One "rendering finished" semaphore per swapchain image: a semaphore is only

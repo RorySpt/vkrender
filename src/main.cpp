@@ -29,6 +29,9 @@ struct Options
     // the run rendered.
     std::string scene_file;
     std::string dump_scene;
+    // Where to write the last rendered frame as a PNG. Capture is per-frame work (one
+    // image copy), so it only happens when this is set.
+    std::string screenshot;
     // Stress scene: 0 keeps the curated demo scene. See docs/architecture.md for
     // what each number exercises.
     uint32_t stress_objects = 0;
@@ -46,7 +49,8 @@ void print_usage()
     std::puts("Usage: vkengine [--smoke-test] [--frames N] [--hidden] [--no-validation]\n"
               "                [--require-validation] [--dump-render-graph FILE]\n"
               "                [--scene FILE | --stress N [--stress-lights N]] [--dump-scene FILE]\n"
-              "                [--shadow-map-size N] [--shadow-cascades N] [--samples N] [--exposure F]");
+              "                [--shadow-map-size N] [--shadow-cascades N] [--samples N] [--exposure F]\n"
+              "                [--screenshot FILE]");
 }
 
 // Upper bound on --stress. The per-frame object SSBO is 208 bytes per object per
@@ -118,6 +122,12 @@ bool parse_options(int argc, char** argv, Options& options)
             if (++i >= argc)
                 return false;
             options.scene_file = argv[i];
+        }
+        else if (std::strcmp(argv[i], "--screenshot") == 0)
+        {
+            if (++i >= argc)
+                return false;
+            options.screenshot = argv[i];
         }
         else if (std::strcmp(argv[i], "--dump-scene") == 0)
         {
@@ -302,12 +312,27 @@ int main(int argc, char** argv)
         spdlog::info("Scene written to '{}'", options.dump_scene);
     }
 
+    renderer.request_capture(options.screenshot);
     uint32_t rendered_frames = 0;
     while (!app.should_close() && (options.max_frames == 0 || rendered_frames < options.max_frames))
     {
         app.poll_events();
         renderer.draw_frame();
         ++rendered_frames;
+    }
+
+    // Before the renderer tears its Vulkan objects down: the pixels live in a staging
+    // buffer, and reading them needs the device.
+    if (!options.screenshot.empty())
+    {
+        std::string error;
+        if (!renderer.save_capture(error))
+        {
+            spdlog::error("Failed to write screenshot to '{}': {}", options.screenshot, error);
+            renderer.destroy();
+            ctx.destroy();
+            return 8;
+        }
     }
 
     const bool graph_written = options.graph_output.empty() || renderer.write_render_graph(options.graph_output);

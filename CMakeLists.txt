@@ -56,6 +56,7 @@ add_executable(vkengine
   src/core/vk_context.cpp
   src/core/swapchain.cpp
   src/core/renderer.cpp
+  src/core/screenshot.cpp
   src/rhi/resource_pool.cpp
   src/rhi/texture.cpp
   src/graph/render_graph.cpp
@@ -111,6 +112,7 @@ vkengine_enable_warnings(vkengine)
 file(GLOB VKENGINE_SHADER_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/shaders/*.glsl")
 
 add_executable(shader_check tools/shader_check.cpp)
+target_include_directories(shader_check PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(shader_check PRIVATE VKENGINE_SHADER_DIR="${CMAKE_SOURCE_DIR}/src/shaders")
 target_link_libraries(shader_check PRIVATE ShaderCompiler spdlog::spdlog)
 vkengine_enable_warnings(shader_check)
@@ -188,6 +190,17 @@ target_include_directories(test_scene_file PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_link_libraries(test_scene_file PRIVATE glm::glm nlohmann_json)
 vkengine_enable_warnings(test_scene_file)
 add_test(NAME scene_file COMMAND test_scene_file)
+
+# The PNG writer is verified by decoding its output with stb_image, an independent
+# decoder: the test target links stb rather than sharing the engine's encoder.
+add_executable(test_screenshot
+  tests/test_screenshot.cpp
+  src/core/screenshot.cpp
+)
+target_include_directories(test_screenshot PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(test_screenshot PRIVATE spdlog::spdlog stb)
+vkengine_enable_warnings(test_screenshot)
+add_test(NAME screenshot COMMAND test_screenshot)
 
 if(VKENGINE_ENABLE_GPU_TESTS)
   add_test(NAME validation_smoke COMMAND vkengine --smoke-test)

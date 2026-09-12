@@ -105,6 +105,18 @@ The smoke command can also emit the compiled graph for regression/debugging:
 vkengine --smoke-test --frames 8 --dump-render-graph render_graph.dot
 ```
 
+And it can write the last rendered frame as a PNG, which is how an optimization is checked
+for changing the picture rather than just the counters:
+
+```bash
+vkengine --smoke-test --frames 30 --stress 20000 --screenshot before.png
+VKENGINE_NO_HIZ=1 vkengine --smoke-test --frames 30 --stress 20000 --screenshot after.png
+```
+
+Compare those with TAA history off (`VKENGINE_TAA_FEEDBACK=0`): with history on, two runs
+diverge through the temporal filter and differ in pixels that neither culling nor shading
+touched, which reads as "the optimization changed the image" when it did not.
+
 ## Installing and packaging
 
 ```bash
@@ -220,7 +232,8 @@ The run also reports what it writes and how the scene divides spatially:
 ```
 STAT_UPLOAD bytes_per_frame=... mb_per_frame=... per_object=... static_instances=... dynamic_instances=...
 STAT_CHUNKS chunks=88 grid=6x3x6 occupancy=0.81 per_chunk min=24 mean=1153.5 max=5656 dynamic=13413 histogram=[...]
-STAT_CULL slots=... chunk_rejected=... sphere_rejected=... transparent=... emitted=... occluded=... (VKENGINE_CULL_STATS)
+STAT_CULL slots=... chunk_rejected=... sphere_rejected=... transparent=... frustum_passed=... emitted=... occluded=... hiz_rejected=...   (VKENGINE_CULL_STATS)
+STAT_HIZ validated=... false_rejects=... false_rejects_unmoved=...                                                                        (VKENGINE_HIZ_VALIDATE)
 ```
 
 Instance data is partitioned static-first, so only the dynamic tail is rewritten each frame -- at
@@ -230,21 +243,26 @@ from it for being too large to belong to a cell (a ground plane spans the whole 
 would make every cell's bounds the scene's bounds).
 
 With `VKENGINE_CULL_STATS`, a run also reports where culling actually stands (camera view, 50000
-objects): the coarse level rejects 0.1%, the per-object frustum test 5.9%, and 39509 instances are
-drawn. The coarse level is therefore infrastructure rather than a win at this scene's scale. The
-quantity that decides whether a Hi-Z pyramid would pay is `occluded`: instances whose bounding-sphere
-centre is behind the *previous* frame's depth, sampled from a persistent depth copy. It is an upper
-bound (a covered centre does not prove the whole instance is hidden) and it rejects nothing.
+objects): the coarse level rejects 0.1%, the per-object frustum test 5.9%, and `hiz_rejected` is how
+many of the survivors the Hi-Z test removed. `occluded` is the older, weaker measurement (one sample
+at the bounding-sphere centre, an upper bound, rejects nothing) and stays because comparing it with
+`hiz_rejected` is what shows how much of the prize the conservative test actually collects:
 
-| Scene | Drawn | `occluded` |
-|---|---|---|
-| curated demo | 45 | 3 (6.7%) |
-| `--stress 1000` | 786 | 707 (89.9%) |
-| `--stress 50000` | 39509 | 38221 (96.7%) |
+| Scene | `frustum_passed` | `occluded` | `hiz_rejected` | drawn (Hi-Z off -> on) | scene pass |
+|---|---|---|---|---|---|
+| curated demo | 44 | 7 (15.9%) | 0 | 44 -> 44 | 0.120 ms |
+| `--stress 5000` | 3913 | 3510 (89.7%) | 2274 (58.1%) | 3912 -> 1639 | 1.483 -> 0.826 ms |
+| `--stress 20000` | 15751 | 14939 (94.8%) | 10345 (65.7%) | 15751 -> 5406 | 3.749 -> 3.266 ms |
+| `--stress 50000` | 39510 | 37973 (96.1%) | 28308 (71.6%) | 39511 -> 11202 | 8.856 -> 4.242 ms |
 
-The stress scene's number is its own composition, not a property of the renderer: 5% of its instances
+The stress scene's numbers are its own composition, not a property of the renderer: 5% of its instances
 are radius-3-to-5 opaque spheres ringing the scene centre at distance 6, and they hide most of what is
-inside. That is why 1000 instances score as high as 50000. See `docs/scene_architecture.md` stage 4
+inside. That is why 1000 instances score as high as 50000. The curated demo scene is the control: a
+hand-placed scene has nothing completely hidden, and Hi-Z correctly rejects nothing there, so its
+picture is unchanged by construction. The GPU frame at 50000 objects goes from 27.3-27.8 ms to
+21.4-23.4 ms; the shadow pass (17.3 ms, three cascades of the same geometry from the light's point of
+view, where no previous-frame depth exists) is what caps the gain and is the next target. See
+`docs/scene_architecture.md` stages 4 and 5
 for the sensitivity to the depth bias and for the three defects this measurement exposed.
 
 Two conclusions worth keeping: CPU work stays under a quarter of the GPU cost even
@@ -266,8 +284,13 @@ a rendering artifact or judge a tradeoff without rebuilding:
 | `VKENGINE_NO_SSAO` | Set to anything to make the SSAO pass emit an unoccluded buffer, isolating it from the rest of the chain. |
 | `VKENGINE_LOD_THRESHOLD` | Overrides the angular radius at which the reduced mesh is used. `99` forces the LOD everywhere; `0` disables it. |
 | `VKENGINE_SHARPEN_MOTION` | Constant in the motion attenuation of the unsharp mask (`1.0` default, `0` disables the attenuation). |
-| `VKENGINE_CULL_STATS` | Prints `STAT_CULL` for the camera view: how many instances the coarse (chunk) test rejected, how many the per-object sphere test rejected, how many were emitted, and how many have their centre occluded in the previous frame's depth (an upper bound on how many are completely hidden; nothing is rejected on that basis). Waiting for the GPU before the readback is part of this: the counters live in host-visible memory, so reading them while frames are still in flight reports whichever frame happened to have finished. |
-| `VKENGINE_OCCLUSION_BIAS` | The relative depth bias of that occlusion test, as a fraction of the instance's centre distance (default `0.01`). The measured rate is an upper bound whose value depends on this, so the dependence is reported rather than fixed: at 50000 objects 96.7% (0.01), 89.8% (0.15), 67.3% (0.5). |
+| `VKENGINE_CULL_STATS` | Prints `STAT_CULL` for the camera view: the reject reasons, how many instances the Hi-Z test removed, and the centre-point occlusion measurement. Waiting for the GPU before the readback is part of this: the counters live in host-visible memory, so reading them while frames are still in flight reports whichever frame happened to have finished. |
+| `VKENGINE_OCCLUSION_BIAS` | The relative depth slack both occlusion tests use, as a fraction of the instance's centre distance (default `0.01`). |
+| `VKENGINE_NO_HIZ` | Turns the occlusion rejection off. The pyramid is still built, so a run with and without it differs in exactly one thing: whether the rejections are applied. This is how "the draw list shrank" and "the picture did not change" are measured separately. |
+| `VKENGINE_HIZ_VALIDATE` | Re-tests every rejection against the *current* frame's depth pyramid, with the same code the cull pass used, and prints `STAT_HIZ`. A rejection the current frame says was visible is counted as a false reject; with the camera and the scene both still the count must be zero. It is the check that found the sampler bug and the draw-command bug in `docs/scene_architecture.md` stage 5. |
+| `VKENGINE_HIZ_COUNT_ONLY` | Runs the Hi-Z test without applying it. The pyramid then contains every instance, which separates "is the test right" from "what do the rejections do to the depth they test against". |
+| `VKENGINE_FREEZE_MOTION` | Skips the scene's motion drivers, so consecutive frames render identical geometry. Together with `VKENGINE_NO_JITTER` this is the only configuration in which the previous-frame comparison is exact and a non-zero false-reject count is unambiguously a defect. |
+| `VKENGINE_NO_JITTER` | Pins the TAA jitter to zero, making frames' depth buffers identical. It makes TAA alias (that is what the jitter is for), so it is a diagnostic for the occlusion tests rather than a setting. |
 | `VKENGINE_NO_CHUNK_CULL` | Runs the per-object test only. Comparing the emitted count against a two-level run is how the coarse level is checked for rejecting something it should not; the two agree exactly. |
 | `VKENGINE_SHADOW_CASCADES` | How many cascade layers the shadow pass actually renders, out of the three the shading path assumes. Exists to split the shadow cost per cascade; the image is deliberately wrong, so the pass timing is the measurement (`3` → 17.25 ms, `1` → 5.19 ms, `0` → 0.00 ms at 50000 objects). |
 
@@ -276,12 +299,12 @@ a rendering artifact or judge a tradeoff without rebuilding:
 ```
 cmake/        FetchContent + compiler warnings
 scenes/       scene files (JSON); gallery.json is the exported curated scene
-src/core/     Vulkan context, swapchain, renderer, config, frame loop
+src/core/     Vulkan context, swapchain, renderer, config, frame loop, screenshot (PNG)
 src/scene/    scene content: engine-independent IR, builders, file format, runtime
 src/graph/    render graph (DAG, barriers, timestamps)
 src/rhi/      transient resource pool, texture
 src/backend/  pipelines, camera, geometry+textures, model, IBL, shaderc compilation
-src/passes/   ten passes (cull/cluster/shadow/scene/depthCopy/ssao/taa/bloom/post/ui)
+src/passes/   twelve passes (cull/cluster/shadow/scene/depthCopy/hizBuild/ssao/taa/bloom/hizValidate/post/ui)
 src/shaders/  GLSL sources (hot-reloadable)
 third_party/  vendored + cached dependencies
 ```

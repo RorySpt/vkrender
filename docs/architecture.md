@@ -107,16 +107,28 @@ view per shadow cascade, which culls against the light frustum and always uses
 full-detail geometry. Tiled light lists are built by compute and consumed by the
 scene fragment shader.
 
-The camera view also carries an **occlusion estimate** (`VKENGINE_CULL_STATS`): it
-projects each surviving instance's bounding-sphere centre, samples the previous frame's
-depth there, and counts the instance when that depth is nearer than the sphere's front.
-The depth it reads is a persistent per-frame-slot copy that `DepthCopyPass` writes after
-the scene pass, because cull runs first and reading the scene pass's own depth would be a
-cycle in the graph. The count is an upper bound on how many instances are completely
-hidden (a centre that is covered is necessary but not sufficient), and it does not reject
-anything: it is the measurement that says whether a Hi-Z pyramid would pay. Measured:
-6.7% of the drawn instances in the curated demo scene, 96.7% at `--stress 50000`, whose
-50 large opaque spheres ring the scene centre and hide most of what is inside.
+The camera view also carries an **occlusion estimate and rejection**. `HiZBuildPass`
+turns the scene pass's depth into a pyramid of distances (half resolution at level 0, each
+texel the farthest of the 2x2 it covers), and the cull pass drops an instance when every
+texel of its screen rectangle is nearer than its own nearest point. The rectangle is the
+union of the instance's footprint in the current frame and in the previous frame, because
+the pyramid is built from the previous frame's depth: an instance that moved, or a camera
+that moved, would otherwise be compared against stale pixels. The pyramid is one image per
+frame in flight, like the depth copy and for the same reason (the frames that touch one
+slot's pyramid are the ones its fence serializes), and it is cleared to a very large
+distance at creation so the first frames cannot reject from uninitialized memory.
+
+`VKENGINE_CULL_STATS` reports what it rejected (`hiz_rejected`), and `VKENGINE_HIZ_VALIDATE`
+re-tests every rejection against the *current* frame's pyramid with the same code: an
+instance the cull removed that the current depth says was visible is reported as a false
+reject. That check is the reason the technique is trustworthy here rather than merely
+plausible -- it is what found a sampler clamping the whole mip chain to level 1, and a
+pre-existing draw-command bug where the instance -> slot table was indexed by a value that
+was already a slot (every scene whose content is not static-first was drawing instances
+with other instances' transforms). Measured at 50000 objects: 28308 of 39510 instances
+rejected, 30-55 false rejects (0.1-0.2%, all of them moving instances), scene pass 8.86 ->
+4.24 ms. The 8 instances that flicker between frames are documented in
+docs/scene_architecture.md stage 5, along with the two designs that would remove them.
 
 HDR scene color flows through SSAO, TAA, bloom and ACES tonemapping. Exposure,
 bloom, AO, contrast, saturation and sharpening are adjustable in the debug UI.

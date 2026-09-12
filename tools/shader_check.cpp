@@ -15,9 +15,13 @@
 #include <shaderc/shaderc.hpp>
 #include <spdlog/spdlog.h>
 
+#include "backend/shader_includer.hpp"
+#include "core/hiz_config.hpp"
+
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -50,6 +54,8 @@ constexpr ShaderSource kShaders[] = {
     {"bloom_down.frag.glsl", shaderc_fragment_shader},
     {"bloom_up.frag.glsl", shaderc_fragment_shader},
     {"cull.comp.glsl", shaderc_compute_shader},
+    {"hiz_build.comp.glsl", shaderc_compute_shader},
+    {"hiz_validate.comp.glsl", shaderc_compute_shader},
     {"cluster.comp.glsl", shaderc_compute_shader},
     {"equirect_to_cubemap.comp.glsl", shaderc_compute_shader},
     {"irradiance.comp.glsl", shaderc_compute_shader},
@@ -77,6 +83,12 @@ int main(int argc, char** argv)
     options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
     options.SetTargetSpirv(shaderc_spirv_version_1_6);
     options.SetOptimizationLevel(shaderc_optimization_level_performance);
+    // Same shader-side constants and include resolution the renderer uses, so a shader
+    // that only compiles in one of the two places cannot pass here and fail there.
+    options.AddMacroDefinition(vkengine::kHiZLevelMacro, std::to_string(vkengine::kMaxHiZLevels));
+    // Same include resolution the renderer uses, so a shader that only compiles because a
+    // header was found cannot pass here and fail there.
+    options.SetIncluder(std::make_unique<vkengine::ShaderIncluder>(shader_dir));
 
     uint32_t checked = 0;
     uint32_t failures = 0;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/hiz_config.hpp"
 #include "core/vk_types.hpp"
 #include "backend/camera.hpp"
 #include "backend/scene.hpp"
@@ -27,7 +28,12 @@ struct CullViewData
     // either: an instance's extent is a world-space length, and the same NDC offset means
     // a different length at every distance.
     glm::mat4 proj{1.0f};
-    // xy = viewport extent in pixels, z = 1 to run the occlusion estimate.
+    // The view-projection one frame earlier, so the occlusion tests can bound an instance
+    // where the frame they compare against actually drew it: an instance that moved, or a
+    // camera that moved, has its footprint somewhere else in that frame's depth.
+    glm::mat4 prev_view_proj{1.0f};
+    // xy = viewport extent in pixels, z = 1 to run the occlusion estimate, w = the
+    // relative depth bias both occlusion tests apply.
     glm::vec4 viewport{0.0f};
 };
 
@@ -51,9 +57,11 @@ enum class PassId : uint32_t
     Shadow,
     Scene,
     DepthCopy,
+    HiZBuild,
     Ssao,
     Taa,
     Bloom,
+    HiZValidate,
     Post,
     Ui,
     Count,
@@ -91,6 +99,10 @@ struct CullView
 {
     glm::vec4 planes[6]{};     // world space: xyz = inward normal, w = distance
     glm::mat4 view_proj{1.0f}; // the matrix those planes were derived from
+    // The same matrix one frame earlier. The occlusion tests compare an instance against
+    // the depth of the previous frame, in which it stood where *that* matrix put it, so
+    // they need both projections to bound where its footprint can be.
+    glm::mat4 prev_view_proj{1.0f};
     // The projection alone; only the camera view needs it (see CullViewData::proj).
     glm::mat4 proj{1.0f};
     // xy = viewport extent in pixels, z = 1 to run the occlusion estimate, w = the
@@ -152,6 +164,13 @@ struct Frame
     VmaAllocation cull_stats_alloc = VK_NULL_HANDLE;
     void* cull_stats_mapped = nullptr;
     uint32_t cull_stats_capacity = 0;
+    // Storage slots the Hi-Z test rejected this frame, in rejection order, so the
+    // validation pass can re-test exactly the decisions that were made. The count lives in
+    // cullStats[6], incremented by the same atomicAdd that produced each index.
+    VkBuffer hiz_reject_buffer = VK_NULL_HANDLE;
+    VmaAllocation hiz_reject_alloc = VK_NULL_HANDLE;
+    void* hiz_reject_mapped = nullptr;
+    uint32_t hiz_reject_capacity = 0;
     VkBuffer indirect_buffer = VK_NULL_HANDLE; // VkDrawIndexedIndirectCommand[] (GPU)
     VmaAllocation indirect_alloc = VK_NULL_HANDLE;
     VkBuffer draw_count_buffer = VK_NULL_HANDLE; // uint32 draw count (GPU)
@@ -215,6 +234,23 @@ struct RenderState
     // copy and those are already serialized by the slot's fence.
     VkImage depth_copy_image = VK_NULL_HANDLE;
     VkImageView depth_copy_view = VK_NULL_HANDLE;
+
+    // This frame's Hi-Z pyramid: one distance per texel, the farthest of each 2x2 block,
+    // one level per halving. HiZBuildPass builds it from *this* frame's resolved depth and
+    // the cull pass of a later frame with the same slot reads it -- the current frame's
+    // depth does not exist yet when cull runs, which is the whole reason the pyramid is a
+    // cross-frame resource.
+    VkImage hiz_image = VK_NULL_HANDLE;
+    VkImageView hiz_view = VK_NULL_HANDLE;        // the whole chain, sampled by level
+    VkImageView hiz_level_views[kMaxHiZLevels]{}; // one view per level, for imageStore
+    VkSampler hiz_sampler = VK_NULL_HANDLE;
+    uint32_t hiz_levels = 0;
+    // Published by the cull pass (the frame's first user of it), written by HiZBuildPass.
+    ResourceHandle hiz_handle = kInvalidHandle;
+    // VKENGINE_NO_HIZ turns the rejection off. The pyramid is still built, so a run with
+    // and without the rejection differs in exactly one thing.
+    bool hiz_enabled = true;
+    bool hiz_validate = false;
 
     // per-frame
     Frame* frame = nullptr;

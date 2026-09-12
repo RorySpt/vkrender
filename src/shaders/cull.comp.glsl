@@ -6,23 +6,7 @@
 
 layout(local_size_x = 64) in;
 
-struct ObjectData {
-    mat4 model;
-    mat4 prev_model;
-    vec4 color;
-    vec4 params;
-    vec4 material;
-    vec4 bounds;  // xyz = world center, w = world radius
-    uint mesh_id;
-    uint pad0;
-    uint pad1;
-    uint pad2;
-};
-
-struct MeshData {
-    uvec4 counts;  // xyz = draw range, w = optional LOD mesh id
-    vec4 bounds;
-};
+#include "scene_types.glsl"
 
 struct DrawCommand {
     uint indexCount;
@@ -54,21 +38,20 @@ layout(set = 0, binding = 6) readonly buffer InstanceChunkBuffer { uint instance
 //   [0] slots considered   [1] rejected by the coarse chunk test
 //   [2] rejected by the per-object sphere test   [3] rejected as transparent   [4] emitted
 //   [5] occluded, by the depth estimate below (camera view only)
+//   [6] rejected by the Hi-Z test (also the length of the reject list below)
+//   [7..9] written by the validation pass, not here
 layout(set = 0, binding = 7) buffer StatsBuffer { uint cullStats[]; };
-// Per-view cull data: the six frustum planes, the view-projection and the viewport
-// extent, one record per cull view (0 = camera, then the cascades). A storage buffer
-// rather than a push constant so the block stays inside the guaranteed 128-byte limit.
-struct CullViewData {
-    vec4 planes[6];   // world space, xyz = inward normal, w = distance
-    mat4 view_proj;   // the matrix the planes came from, for the occlusion estimate
-    mat4 proj;        // the projection alone: its Z coefficients turn depth into distance
-    vec4 viewport;    // xy = extent in pixels, z = 1 to run the occlusion estimate
-};
+// The slots the Hi-Z test rejected, appended in rejection order. Only written when the
+// validation pass is enabled: it is the list that pass re-tests, so the cost is paid only
+// where the answer is read.
+layout(set = 0, binding = 9) writeonly buffer RejectBuffer { uint hizRejected[]; };
 layout(set = 0, binding = 8) readonly buffer CullViewBuffer { CullViewData views[]; };
 // The previous frame's resolved depth (one copy per frame in flight, so the copy read
 // here is the one this frame slot wrote last time it was used). Depth is 0 at the near
 // plane and 1 at the far plane, matching the projection; the sky leaves the clear value.
 layout(set = 1, binding = 0) uniform sampler2D prevDepth;
+// The Hi-Z pyramid built from that same frame's depth: distances, farthest per texel.
+layout(set = 1, binding = 1) uniform sampler2D hiz;
 
 // One dispatch culls the scene against a single view. The planes are extracted on
 // the CPU so the shader does not have to redo it per invocation, and so the
@@ -80,11 +63,15 @@ layout(push_constant, std430) uniform CullPC {
     int  view_index;  // which indirect/count buffer this dispatch writes
     int  collect_stats; // 1 = accumulate the diagnostic counters
     int  use_chunk_cull; // 1 = test the spatial cell before the object
-    // Written out because std430 rounds the block up to 48 and the C++ side has to
-    // agree byte for byte -- an implicit tail is how the two layouts drifted apart
-    // before (the driver read 140 bytes where C++ said 48).
-    int pad[3];
+    int  use_hiz;     // 0 = off, 1 = reject, 2 = count without rejecting (validation)
+    int  write_reject_list; // 1 = append rejections to hizRejected for the validation pass
+    float near_plane; // the projection's near plane, for the screen-radius bound
+    // 48 bytes of members, which std430 leaves at 48: the block only needs explicit
+    // padding when the members do not already fill a multiple of 16. The C++ side has a
+    // static_assert on the same number.
 } pc;
+
+#include "hiz_common.glsl"
 
 bool sphereVisible(vec3 center, float radius) {
     for (int i = 0; i < 6; ++i) {
@@ -203,12 +190,46 @@ void main() {
     }
 
     // The occlusion measurement, after the exact frustum test so its denominator is the
-    // instance that reach the draw list. It counts and does not reject: deciding whether
-    // to spend a Hi-Z pyramid on this is the point of measuring first.
+    // instance that reach the draw list. Single-point and deliberately over-counting: it
+    // answers "how much is there to win", not "what should be drawn".
     if (pc.collect_stats != 0 && views[pc.view_index].viewport.z > 0.5) {
         float centre_distance;
         if (centreOccluded(obj.bounds.xyz, obj.bounds.w, centre_distance)) {
             atomicAdd(cullStats[5], 1u);
+        }
+    }
+
+    // The Hi-Z rejection: the instance is dropped when every texel of its footprint in the
+    // previous frame's depth is farther than its nearest point, i.e. when the previous
+    // frame proved it completely hidden. The denominator here is "what the frame before
+    // this one actually left on screen", which is why the test has to be conservative
+    // about motion (hiz_common.glsl bounds the footprint under both frames) rather than
+    // trusting the current one.
+    if (pc.use_hiz != 0 && pc.view_index == 0) {
+        const CullViewData view = views[pc.view_index];
+        const HiZQuery query = hiz_query(view.view_proj, view.prev_view_proj, obj.prev_model,
+                                         meshes[obj.mesh_id].bounds.xyz, obj.bounds.xyz, obj.bounds.w,
+                                         max(abs(view.proj[0][0]), abs(view.proj[1][1])), pc.near_plane,
+                                         view.viewport.xy);
+        if (hiz_occluded(hiz, query, view.viewport.w)) {
+            if (pc.collect_stats != 0) {
+                // One atomic produces both the count and this rejection's index in the
+                // list the validation pass re-tests.
+                uint index = atomicAdd(cullStats[6], 1u);
+                if (pc.write_reject_list != 0) {
+                    // `i` is the storage slot: this dispatch covers the object array, which
+                    // is written in storage order (static prefix first), so the invocation
+                    // index and the slot are the same number. The validation pass reads
+                    // objects[i] back, and has to name the instance this test decided about
+                    // rather than the instance that happens to carry that content index.
+                    hizRejected[index] = i;
+                }
+            }
+            // Mode 2 counts without rejecting: the pyramid then keeps every instance, which is
+            // how the test is judged separately from the effect of the rejections themselves.
+            if (pc.use_hiz == 1) {
+                return;
+            }
         }
     }
 
@@ -225,9 +246,15 @@ void main() {
     cmd.instanceCount = 1;
     cmd.firstIndex = mesh.counts.y;
     cmd.vertexOffset = int(mesh.counts.z);
-    // The storage slot, not the invocation index: the object array is in storage
-    // order.
-    cmd.firstInstance = instanceSlots[i];
+    // The invocation index *is* the storage slot, because this dispatch walks the object
+    // array in the order it is written (static prefix first, then the dynamic tail). It
+    // used to look the slot up in the instance -> slot table, which is keyed by *content*
+    // index: in any scene whose content is not already static-first that returned a
+    // different instance's slot, so the mesh chosen here and the transform the vertex
+    // shader read came from two different instances. The stress scene's content is not
+    // static-first (its transparent and oversized instances are authored after the orbiting
+    // ones), so it was drawing roughly 40% of its objects with someone else's transform.
+    cmd.firstInstance = i;
     indirects[nonuniformEXT(pc.view_index)].commands[slot] = cmd;
     if (pc.collect_stats != 0) {
         atomicAdd(cullStats[4], 1u);
