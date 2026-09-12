@@ -54,15 +54,19 @@ namespace
 SceneContentInfo demo_content()
 {
     SceneContentInfo content;
-    content.procedural_textures = 7;
-    content.model_textures.resize(6);
-    for (size_t i = 0; i < content.model_textures.size(); ++i)
+    content.procedural_textures = ProceduralTexture::Count;
+    // One model, six textures, one primitive -- the shape the shipped asset has.
+    SceneContentInfo::Model model;
+    model.path = std::string();
+    model.textures.resize(6);
+    for (size_t i = 0; i < model.textures.size(); ++i)
     {
-        content.model_textures[i].role =
+        model.textures[i].role =
             (i == 5) ? SceneContentInfo::ModelTexture::Role::Linear : SceneContentInfo::ModelTexture::Role::Color;
     }
-    content.model_base_color_texture = 0;
-    content.model_meshes = 1;
+    model.base_color_texture = 0;
+    model.meshes = 1;
+    content.models.push_back(std::move(model));
     return content;
 }
 
@@ -74,7 +78,10 @@ constexpr float kPi = 3.14159265f;
 constexpr uint32_t kLegacyCubeMeshId = 0;
 constexpr uint32_t kLegacyGroundPlaneMeshId = 1;
 constexpr uint32_t kLegacyModelMeshBaseId = 2;
-constexpr size_t kLegacySceneTextureCount = 7;
+// The handwritten scenes numbered model textures after the procedural set, so this has to come
+// from the same place the IR gets it. A literal here is a second copy of that number, and it went
+// stale the moment a pattern was added to the procedural list -- which the alpha mask did.
+constexpr size_t kLegacySceneTextureCount = ProceduralTexture::Count;
 
 struct LegacyScene
 {
@@ -88,7 +95,9 @@ std::vector<LegacyObject> build_legacy_demo_objects(const SceneContentInfo& cont
 
     // The handwritten builder read these two values off the loaded model at runtime:
     // no base-colour map means the texture index falls back to slot 0.
-    const float legacy_base_color_tex = content.model_base_color_texture >= 0 ? 0.0f : -1.0f;
+    const SceneContentInfo::Model* builtin = content.builtin_model();
+    const float legacy_base_color_tex =
+        (builtin != nullptr && builtin->base_color_texture >= 0) ? 0.0f : -1.0f;
     const int32_t sphere_tex = legacy_base_color_tex >= 0.0f
         ? static_cast<int32_t>(kLegacySceneTextureCount + static_cast<size_t>(legacy_base_color_tex))
         : 0;
@@ -506,7 +515,9 @@ void test_path_on_a_non_file_texture_is_rejected()
 {
     SceneData scene = one_instance_scene();
     scene.materials[0].base_color_texture.path = "textures/brick.png";
-    expect_rejected("path on a procedural texture", scene, "only meaningful for File source");
+    // The path is meaningful for a File texture (where it lives) and a Model one (which glTF it
+    // comes from); a procedural texture is named by its pattern instead.
+    expect_rejected("path on a procedural texture", scene, "a procedural texture is named by its pattern");
 }
 
 void test_empty_scene_is_rejected() { expect_rejected("empty scene", SceneData{}, "no meshes"); }

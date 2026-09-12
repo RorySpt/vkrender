@@ -2,6 +2,20 @@
 # Only applied to our own target; third-party code keeps its defaults.
 
 function(vkengine_enable_warnings target)
+  # NOMINMAX on Windows, for every target of ours.
+  #
+  # <windows.h> defines min and max as function-like macros, and anything that includes it --
+  # spdlog's Windows sinks do -- poisons every later use of std::min, std::max and
+  # std::numeric_limits<T>::max() in the same translation unit. glm's packing header is the one
+  # that fails first here, several includes deep, with an error that names the standard library
+  # rather than the macro that caused it.
+  #
+  # Defining it on the command line rather than in a header is what makes it hold: the macro has
+  # to be absent before <windows.h> is first read, and no header of ours can promise to be
+  # included that early.
+  if(WIN32)
+    target_compile_definitions(${target} PRIVATE NOMINMAX)
+  endif()
   if(MSVC)
     # clang-cl reports MSVC=ON. /Zc:__cplusplus makes __cplusplus report the real
     # standard (clang-cl otherwise keeps MSVC's 199711L value).

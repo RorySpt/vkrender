@@ -14,6 +14,8 @@
 #include "backend/ibl.hpp"
 #include "backend/asset_job.hpp"
 #include "passes/passes.hpp"
+#include "passes/deferred.hpp"
+#include "passes/forward.hpp"
 #include "scene/scene_data.hpp"
 #include "scene/scene_manager.hpp"
 #include "scene/scene_builder.hpp"
@@ -45,11 +47,18 @@ public:
     void draw_frame();
     bool write_render_graph(const std::filesystem::path& path) const;
 
-    // The renderer's configuration (camera, sun, shadow quality, presentation).
+    // The renderer's configuration (camera, sun, shadow quality, presentation, render path).
     // Applying it before init() is what lets a file or a command line change how the
     // frame is rendered without a rebuild.
     void set_config(const RendererConfig& config) { config_ = config; }
     const RendererConfig& config() const { return config_; }
+
+    // The path this run actually took, and the sample count it resolved to. These are what the
+    // request turned into once the device was consulted -- a run that asked for "auto" and a
+    // device that cannot do what auto prefers is exactly the case worth reporting, so the
+    // difference between the two is visible rather than inferred from the image.
+    RenderPath render_path() const { return render_path_; }
+    uint32_t resolved_samples() const { return resolved_samples_; }
 
     // Replaces the scene. Must be called before init(); a scene set afterwards would
     // have to rebuild the geometry buffers, descriptors and mesh table, which the
@@ -120,6 +129,12 @@ private:
         // slot order lives in kProceduralTextureSlots, and a literal index in the
         // shader is a second copy of that table, which went stale once already.
         glm::vec4 texture_slots;
+        // The inverse of view_proj, jitter included, for the deferred resolve's world
+        // position reconstruction. Mirrored by scene_ubo.glsl; the two must stay in step.
+        glm::mat4 inv_view_proj;
+        // x = the cascade edge's fade width in shadow texels. Also mirrored; a field that exists
+        // on one side only does not fail to compile, it shifts every field after it.
+        glm::vec4 shadow_params;
     };
 
     // Per-object data consumed by both the culling compute pass and the vertex
@@ -267,6 +282,10 @@ private:
     App* app_ = nullptr;
     Swapchain swap_;
     RendererConfig config_{};
+    // What the configuration's render-path request resolved to once the device was consulted;
+    // see choose_render_path.
+    RenderPath render_path_ = RenderPath::Forward;
+    uint32_t resolved_samples_ = 1;
     // Cascades the shading path assumes, and cascades actually rendered this run. The
     // two differ only under the VKENGINE_SHADOW_CASCADES diagnostic.
     uint32_t active_shadow_cascades_ = 0;
@@ -294,7 +313,21 @@ private:
     RenderGraph graph_;
     Scene scene_;
     SceneManager scene_manager_;
-    Model model_;
+    // One loaded glTF per path the scene references, in the order the scene first names them.
+    //
+    // The order is load-bearing: a model mesh's record id is its position in the scene's mesh
+    // list, and the texture slots of each model follow one another in this order too. A map alone
+    // would not do, which is why the paths are kept as a vector alongside it.
+    std::vector<Model> models_;
+    std::vector<std::string> model_paths_;
+    std::map<std::string, uint32_t> model_index_; // scene path -> index; "" is the built-in model
+    std::vector<uint32_t> model_vertex_base_; // where each model's vertices start in the big buffer
+    // Records the model section occupies: every scene mesh that comes from a model, plus the
+    // reduced-detail copies appended after them. Streamed meshes are numbered from here.
+    uint32_t model_record_count_ = 0;
+
+    // Loads every glTF the scene names, plus the built-in one when a scene names none.
+    bool load_scene_models();
     Ibl ibl_;
     uint32_t model_tex_base_ = 0;
 
@@ -331,17 +364,40 @@ private:
     AssetLoader asset_loader_;
     uint32_t stream_job_id_ = 0;
 
-    // Point-light SSBO (host-visible, written each frame in fill_objects).
-    VkBuffer lights_buffer_ = VK_NULL_HANDLE;
-    VmaAllocation lights_alloc_ = VK_NULL_HANDLE;
-    void* lights_mapped_ = nullptr;
-
-    // Tiled-light cluster buffers (GPU-written storage): per-tile light list +
+    // Point-light SSBO (host-visible, written each frame in fill_objects) and the
+    // tiled-light cluster buffers (GPU-written storage): per-tile light list +
     // per-tile grid header, consumed by the scene fragment shader.
-    VkBuffer tile_list_buffer_ = VK_NULL_HANDLE;
-    VmaAllocation tile_list_alloc_ = VK_NULL_HANDLE;
-    VkBuffer tile_grid_buffer_ = VK_NULL_HANDLE;
-    VmaAllocation tile_grid_alloc_ = VK_NULL_HANDLE;
+    //
+    // One of each per frame in flight, not one shared set. fill_objects rewrites the
+    // lights every frame and the cluster pass rewrites the tile list/grid every frame,
+    // while up to kMaxFramesInFlight frames are still executing: a single buffer would
+    // be overwritten by the CPU (lights) or by the next frame's dispatch (tiles) while
+    // an in-flight frame is still reading it. Frames sharing a slot are serialized by
+    // that slot's fence, which is what makes the per-slot copy sufficient -- the same
+    // argument the depth copy and the Hi-Z pyramids rest on.
+    VkBuffer lights_buffers_[kMaxFramesInFlight] = {};
+    VmaAllocation lights_allocs_[kMaxFramesInFlight] = {};
+    void* lights_mapped_[kMaxFramesInFlight] = {};
+    VkDescriptorSet lights_sets_[kMaxFramesInFlight] = {};
+    VkBuffer tile_list_buffers_[kMaxFramesInFlight] = {};
+    VmaAllocation tile_list_allocs_[kMaxFramesInFlight] = {};
+    VkBuffer tile_grid_buffers_[kMaxFramesInFlight] = {};
+    VmaAllocation tile_grid_allocs_[kMaxFramesInFlight] = {};
+
+    // Cascade shadow map: one 2D array per frame in flight, for the same reason as the
+    // buffers above. The shadow pass writes a slot's map and the scene pass of that same
+    // frame samples it; the *next* frame to use the slot overwrites it only after that
+    // slot's fence has retired the earlier frame. A single shared map let frame N+1's
+    // shadow pass overwrite the cascades frame N was still sampling.
+    VkImage shadow_images_[kMaxFramesInFlight] = {};
+    VmaAllocation shadow_allocs_[kMaxFramesInFlight] = {};
+    VkImageView shadow_views_[kMaxFramesInFlight] = {};
+    VkImageView shadow_cascade_views_[kMaxFramesInFlight][kVkShadowCascades] = {};
+
+    // The scene set (set 0) is one per frame in flight because binding 1 is that slot's
+    // shadow map. The bindless textures and the IBL views it also holds are shared, so the
+    // three sets are identical apart from that one binding and are written once, at init.
+    VkDescriptorSet scene_sets_[kMaxFramesInFlight] = {};
 
     // Shared descriptor pools (owned by the renderer; the layouts/sets live in
     // RenderState and are used by the passes).
@@ -358,7 +414,17 @@ private:
     TransparentCullPass transparent_cull_pass_;
     ClusterPass cluster_pass_;
     ShadowPass shadow_pass_;
-    ScenePass scene_pass_;
+    // The scene, split along the line between recording a surface and shading one. Both paths
+    // register the sky, the occlusion and the transparent pass; they differ in what sits
+    // between them -- a G-Buffer and a resolve, or a depth prepass and a colour pass. The passes
+    // that do not belong to the active path are still registered and simply declare nothing, so
+    // PassId keeps naming the same timestamp slot on every run.
+    SkyPass sky_pass_;
+    GBufferPass gbuffer_pass_;
+    ForwardDepthPass forward_depth_pass_;
+    ForwardColorPass forward_color_pass_;
+    DeferredLightingPass deferred_lighting_pass_;
+    TransparentPass transparent_pass_;
     DepthCopyPass depth_copy_pass_;
     HiZBuildPass hiz_build_pass_;
     HiZDecidePass hiz_decide_pass_;
@@ -462,6 +528,21 @@ private:
     // re-signaled for an image after that image has been presented (acquire only
     // returns released images), so no wait is ever left pending when we signal.
     std::vector<VkSemaphore> present_semaphores_;
+    // Orders each submission after the one whose TAA history it reads.
+    //
+    // The history ping-pong pair is shared by every frame in flight, because TAA has to
+    // reproject its *immediate predecessor's* output -- a per-slot pair would hand it an
+    // image three frames old and move it by a one-frame motion vector. That rules out the
+    // ordering every other cross-frame resource uses (a slot fence), so this provides it:
+    // each submission signals the next timeline value and waits for the previous one at
+    // COLOR_ATTACHMENT_OUTPUT. The wait is deliberately at that stage rather than
+    // ALL_COMMANDS, so a frame's compute work still overlaps its predecessor's.
+    VkSemaphore frame_timeline_ = VK_NULL_HANDLE;
+    uint64_t frame_timeline_value_ = 0;
+    // How many point lights this run's buffers hold: the scene's own count, clamped to the
+    // CPU-side ceiling. Published to the UBO and used to size the per-frame light buffers, so
+    // the number the shaders iterate over and the number the CPU wrote are one value.
+    uint32_t light_capacity_ = 0;
     uint32_t frame_index_ = 0;
     uint64_t frame_counter_ = 0;
     uint32_t image_index_ = 0;

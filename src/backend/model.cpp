@@ -5,7 +5,6 @@
 #include "core/vk_context.hpp"
 #include "core/vk_helpers.hpp"
 
-#define CGLTF_IMPLEMENTATION
 #include <cgltf.h>
 
 #include <stb_image.h>
@@ -350,6 +349,9 @@ bool Model::load_from_file(Context& ctx, const std::string& path)
             MeshData mesh_data{};
             mesh_data.counts = glm::uvec4(static_cast<uint32_t>(index_count), first_index, base_vertex, UINT32_MAX);
             mesh_data.bounds = glm::vec4((min_pos + max_pos) * 0.5f, glm::length((max_pos - min_pos) * 0.5f));
+            // Which record this primitive is, recorded before the LOD below may insert one in
+            // between; see primitive_records().
+            primitive_records_.push_back(static_cast<uint32_t>(meshes_.size()));
             meshes_.push_back(mesh_data);
 
             std::vector<Vertex> lod_vertices;
@@ -397,7 +399,11 @@ bool Model::load_from_file(Context& ctx, const std::string& path)
     cpu_indices_ = std::move(indices);
     upload_geometry(ctx, cpu_vertices_.data(), cpu_vertices_.size() * sizeof(Vertex), cpu_indices_.data(),
                     cpu_indices_.size() * sizeof(uint32_t));
-    spdlog::info("Loaded model '{}': {} meshes, {} verts, {} indices, {} textures", path, meshes_.size(),
+    // Primitive count, not meshes_.size(): the table also holds the reduced-detail records, and
+    // reporting the two together made the loader's number disagree with the prober's on the same
+    // file -- "2 meshes" against "1 primitive" for an asset that has one of each.
+    spdlog::info("Loaded model '{}': {} primitives, {} verts, {} indices, {} textures", path,
+                 primitive_records_.size(),
                  cpu_vertices_.size(), cpu_indices_.size(), textures_.size());
     return true;
 }

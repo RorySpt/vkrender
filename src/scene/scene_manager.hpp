@@ -100,7 +100,12 @@ public:
         int32_t texture_slot = -1; // resolved bindless slot, or -1
         glm::vec4 color{1.0f};
         glm::vec4 params{0.0f}; // x = texture slot, y = metallic, z = roughness, w = emissive
-        glm::vec4 material_params{0.0f}; // x = normal-map strength
+        // x = normal-map strength, y = alpha cutoff, z = alpha mode (see AlphaMode). The
+        // resolved mode travels rather than the raw MaterialDesc fields so the draw-list
+        // split on the CPU and the pipeline the GPU runs cannot disagree about it.
+        glm::vec4 material_params{0.0f};
+        // The mode transparent/blend routing reads; the same value as material_params.z.
+        AlphaMode alpha_mode = AlphaMode::Opaque;
         glm::vec3 position{0.0f}; // the transparent sort compares this against the eye
         float radius_scale = 1.0f; // largest axis scale, for the LOD angular-size test
         bool is_static = true;

@@ -142,6 +142,9 @@ namespace
             for (uint32_t x = 0; x < dim; ++x)
             {
                 glm::vec3 c{0.0f};
+                // One for every pattern but the alpha mask. The alpha channel is never
+                // sRGB-encoded, so it carries the coverage the alpha test compares against.
+                float alpha = 1.0f;
                 if (kind == 0)
                 { // checkerboard: warm cream / slate
                     bool checker = ((x / 32) + (y / 32)) % 2 == 0;
@@ -188,6 +191,14 @@ namespace
                     c = nv * 0.5f + 0.5f;
                     c.z = glm::clamp(0.5f + 0.5f * depth, 0.0f, 1.0f);
                 }
+                else if (kind == 7)
+                { // alpha mask: a hard-edged disc, so the alpha test has something to cut
+                    float dx = (static_cast<float>(x) + 0.5f) / static_cast<float>(dim) - 0.5f;
+                    float dy = (static_cast<float>(y) + 0.5f) / static_cast<float>(dim) - 0.5f;
+                    float r = std::sqrt(dx * dx + dy * dy);
+                    c = glm::vec3(0.72f, 0.46f, 0.30f);
+                    alpha = r < 0.34f ? 1.0f : 0.0f;
+                }
                 else
                 { // clean neutral albedo for smooth material studies
                     c = glm::vec3(0.94f, 0.92f, 0.88f);
@@ -196,7 +207,7 @@ namespace
                 pixels[i + 0] = static_cast<uint8_t>(glm::clamp(c.r, 0.0f, 1.0f) * 255.0f);
                 pixels[i + 1] = static_cast<uint8_t>(glm::clamp(c.g, 0.0f, 1.0f) * 255.0f);
                 pixels[i + 2] = static_cast<uint8_t>(glm::clamp(c.b, 0.0f, 1.0f) * 255.0f);
-                pixels[i + 3] = 255;
+                pixels[i + 3] = static_cast<uint8_t>(glm::clamp(alpha, 0.0f, 1.0f) * 255.0f);
             }
         }
         return pixels;

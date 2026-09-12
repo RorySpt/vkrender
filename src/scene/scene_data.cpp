@@ -85,6 +85,12 @@ SceneValidationResult validate_scene_data(const SceneData& scene)
             sink.add(at("meshes", i) + ": bounds_radius must be finite and positive, got " +
                      std::to_string(mesh.bounds_radius));
         }
+        // A model path names the glTF a primitive comes from, and only a Model mesh has one. Empty
+        // is legal and means the built-in model.
+        if (mesh.source != MeshDesc::Source::Model && !mesh.model_path.empty())
+        {
+            sink.add(at("meshes", i) + ": a model path is only meaningful for a model mesh");
+        }
     }
 
     for (size_t i = 0; i < scene.materials.size(); ++i)
@@ -106,15 +112,32 @@ SceneValidationResult validate_scene_data(const SceneData& scene)
         {
             sink.add(at("materials", i) + ": emissive must be finite and non-negative");
         }
+        switch (material.alpha_mode)
+        {
+            case AlphaMode::Opaque:
+            case AlphaMode::Mask:
+            case AlphaMode::Blend:
+                break;
+            default:
+                sink.add(at("materials", i) + ": alpha_mode is not a known mode");
+                break;
+        }
+        if (!std::isfinite(material.alpha_cutoff) || material.alpha_cutoff < 0.0f || material.alpha_cutoff > 1.0f)
+        {
+            sink.add(at("materials", i) + ": alpha_cutoff must be in [0, 1], got " +
+                     std::to_string(material.alpha_cutoff));
+        }
         const TextureRef& ref = material.base_color_texture;
         const std::string name = at("materials", i) + ".base_color_texture";
         if (ref.source == TextureRef::Source::File && ref.path.empty())
         {
             sink.add(name + ": File source requires a path");
         }
-        if (ref.source != TextureRef::Source::File && !ref.path.empty())
+        // The path is meaningful for two sources: where a File texture lives, and which glTF a
+        // Model texture comes from. A Procedural one has neither.
+        if (ref.source == TextureRef::Source::Procedural && !ref.path.empty())
         {
-            sink.add(name + ": path is only meaningful for File source");
+            sink.add(name + ": a procedural texture is named by its pattern, not by a path");
         }
     }
 

@@ -2,7 +2,7 @@
 //
 // Shaders used to be compiled only at runtime, so a syntax or type error in a
 // .glsl file was invisible to the build and to CI: it surfaced the next time the
-// application started. This tool compiles every src/shaders/*.glsl with shaderc
+// application started. This tool compiles every shaders/*.glsl with shaderc
 // using the same target environment and optimization level the renderer uses, and
 // exits non-zero with the compiler diagnostics when any of them fails. It is
 // wired to the `shaders_check` target, which is part of ALL.
@@ -36,10 +36,15 @@ struct ShaderSource
 
 // Keep in sync with kShaderFiles in renderer.cpp plus the IBL/sky compute shaders.
 constexpr ShaderSource kShaders[] = {
-    {"scene.vert.glsl", shaderc_vertex_shader},
+    // The shared geometry stage, used by the G-Buffer, the depth prepass and the forward
+    // colour pass; and the three fragment stages those passes pair it with.
+    {"geometry.vert.glsl", shaderc_vertex_shader},
     {"scene.frag.glsl", shaderc_fragment_shader},
+    {"gbuffer.frag.glsl", shaderc_fragment_shader},
+    {"deferred_lighting.frag.glsl", shaderc_fragment_shader},
+    // The alpha test shared by the depth prepass and the shadow cascades.
+    {"mask_discard.frag.glsl", shaderc_fragment_shader},
     {"shadow.vert.glsl", shaderc_vertex_shader},
-    {"shadow.frag.glsl", shaderc_fragment_shader},
     {"post.vert.glsl", shaderc_vertex_shader},
     {"post.frag.glsl", shaderc_fragment_shader},
     {"sky.vert.glsl", shaderc_vertex_shader},

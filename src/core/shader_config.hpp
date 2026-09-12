@@ -51,10 +51,18 @@ inline constexpr const char* kCameraViewMacro = "kCameraCullView";
 inline constexpr uint32_t kBindlessTextureCount = 16;
 inline constexpr const char* kBindlessTextureMacro = "kBindlessTextureCount";
 
-// Point-light capacity: the size of the light SSBO, and the GLSL bound of the light array in
-// scene.frag.glsl and cluster.comp.glsl. The scene's lights are clamped to it as they are
-// uploaded.
-inline constexpr uint32_t kMaxPointLights = 64;
+// The ceiling on how many point lights this renderer will upload.
+//
+// It is no longer a shader array bound: the light buffer is declared with a runtime length and
+// the shaders iterate over lightsBuf.lights.length(), so the count they see is the count that
+// was written. What remains here is a bound on the CPU side -- per frame in flight the buffer
+// is light_capacity_ * sizeof(RuntimePointLight) bytes, and a scene that declares more lights
+// than this is reported rather than silently truncated.
+//
+// 4096 lights is 128 KiB per frame in flight, which is far below any device's
+// maxStorageBufferRange; the number is chosen so a malformed scene cannot ask for an allocation
+// that fails at creation with a less useful message.
+inline constexpr uint32_t kMaxPointLights = 4096;
 inline constexpr const char* kMaxPointLightsMacro = "kMaxPointLights";
 
 // Lights one cluster tile can hold. The per-tile list is sized from this on the CPU and the

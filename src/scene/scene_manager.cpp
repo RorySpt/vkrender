@@ -58,7 +58,9 @@ SceneManager::RuntimeInstance SceneManager::make_runtime(const MeshDesc& mesh, c
     runtime.color = material.base_color;
     runtime.params =
         glm::vec4(static_cast<float>(texture_slot), material.metallic, material.roughness, material.emissive);
-    runtime.material_params = glm::vec4(material.normal_strength, 0.0f, 0.0f, 0.0f);
+    runtime.alpha_mode = effective_alpha_mode(material);
+    runtime.material_params =
+        glm::vec4(material.normal_strength, material.alpha_cutoff, static_cast<float>(runtime.alpha_mode), 0.0f);
     runtime.position = instance.position;
     runtime.radius_scale = max_scale(instance.scale);
     runtime.is_static = instance.is_static;

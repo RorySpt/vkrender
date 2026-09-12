@@ -175,12 +175,47 @@ void RenderGraph::record_image_use(uint32_t passIndex, ResourceHandle handle, Us
         spdlog::critical("Render graph pass {} uses an invalid subresource range for '{}'", passIndex, resource.name);
         std::abort();
     }
+    // Naming a resource twice in one pass is fine when both uses describe the same access
+    // (different subresource ranges, say), but not when they disagree. RecordContext::layout()
+    // answers "what layout is this image in for this pass" from the state the pass leaves
+    // behind -- one answer per resource, so a pass that both sampled and rendered into the
+    // same image would be handed whichever use happened to come last while recording the
+    // other. That is silently wrong rather than an error, so it is rejected here. A pass
+    // that genuinely reads and writes one resource should declare a usage that says so
+    // (ColorLoadWrite, StorageReadWrite).
+    for (const Use& existing : passes_[passIndex].uses)
+    {
+        if (existing.is_buffer || existing.index != handle)
+            continue;
+        if (existing.spec.layout != spec.layout || existing.spec.access != spec.access)
+        {
+            spdlog::critical(
+                "Render graph pass '{}' uses image '{}' with two different usages; declare one usage "
+                "that describes both",
+                passes_[passIndex].name, resource.name);
+            std::abort();
+        }
+    }
     passes_[passIndex].uses.push_back(Use{false, handle, spec, normalized});
     resources_[handle].used_by.emplace_back(passIndex, spec);
 }
 
 void RenderGraph::record_buffer_use(uint32_t passIndex, BufferHandle handle, UsageSpec spec)
 {
+    // Same rule as for images above, and for the same reason.
+    for (const Use& existing : passes_[passIndex].uses)
+    {
+        if (!existing.is_buffer || existing.index != handle)
+            continue;
+        if (existing.spec.stage != spec.stage || existing.spec.access != spec.access)
+        {
+            spdlog::critical(
+                "Render graph pass '{}' uses buffer #{} with two different usages; declare one usage "
+                "that describes both",
+                passes_[passIndex].name, handle);
+            std::abort();
+        }
+    }
     passes_[passIndex].uses.push_back(Use{true, handle, spec});
     buffers_[handle].used_by.emplace_back(passIndex, spec);
 }

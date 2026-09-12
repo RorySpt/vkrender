@@ -169,7 +169,12 @@ std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagB
 
     std::ostringstream cache_name;
     cache_name << kShaderCacheVersion << "-" << std::hex << hash << ".spv";
-    std::filesystem::path cache_path = shader_cache_directory() / cache_name.str();
+    // Empty when the runtime found nowhere to write (see cache_root()). Joining a file name onto an
+    // empty path yields the bare name, which would quietly write the cache into the working
+    // directory instead of merely not caching.
+    const std::filesystem::path cache_directory = shader_cache_directory();
+    const std::filesystem::path cache_path =
+        cache_directory.empty() ? std::filesystem::path() : cache_directory / cache_name.str();
 
     // Hit: read the cached SPIR-V verbatim and skip the (slow) shaderc compile.
     std::ifstream cached(cache_path, std::ios::binary);
@@ -207,14 +212,17 @@ std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagB
 
     // Write the cache for the next launch. Best-effort: failure just means the
     // next launch recompiles.
-    std::error_code ec;
-    std::filesystem::create_directories(shader_cache_directory(), ec);
-    std::ofstream out(cache_path, std::ios::binary);
-    if (out)
-        out.write(reinterpret_cast<const char*>(spirv.data()),
-                  static_cast<std::streamsize>(spirv.size() * sizeof(uint32_t)));
-    else
-        spdlog::warn("shader cache write failed: {}", cache_path.string());
+    if (!cache_path.empty())
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(cache_directory, ec);
+        std::ofstream out(cache_path, std::ios::binary);
+        if (out)
+            out.write(reinterpret_cast<const char*>(spirv.data()),
+                      static_cast<std::streamsize>(spirv.size() * sizeof(uint32_t)));
+        else
+            spdlog::warn("shader cache write failed: {}", cache_path.string());
+    }
     return spirv;
 }
 
@@ -231,15 +239,26 @@ std::string load_shader_file(const char* filename)
     return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
 }
 
-Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const std::vector<uint32_t>& fs,
-                          const VertexLayout& vertexLayout, const std::vector<VkDescriptorSetLayout>& set_layouts,
-                          const VkPushConstantRange* pushConstants, uint32_t pcCount,
-                          const std::vector<VkFormat>& colorFormats, VkFormat depth_format,
-                          VkSampleCountFlagBits samples, float depthBiasConstant, float depthBiasSlope, bool depthTest,
-                          bool blend)
+Pipeline Pipeline::create(Context& ctx, const GraphicsPipelineDesc& desc)
 {
     VkDevice device = ctx.device();
     Pipeline result;
+
+    if (desc.vertex_shader == nullptr || desc.fragment_shader == nullptr || desc.vertex_shader->empty() ||
+        desc.fragment_shader->empty())
+    {
+        spdlog::critical("Graphics pipeline created without a compiled vertex or fragment shader");
+        std::abort();
+    }
+    // The attachment states are parallel to the colour formats, and a short vector would
+    // leave the tail attachments at the default -- for a G-Buffer pass that is "write every
+    // channel of a target the caller meant to mask off".
+    if (!desc.color_states.empty() && desc.color_states.size() != desc.color_formats.size())
+    {
+        spdlog::critical("Graphics pipeline declares {} colour formats but {} attachment states",
+                         desc.color_formats.size(), desc.color_states.size());
+        std::abort();
+    }
 
     auto create_module = [&](const std::vector<uint32_t>& spirv)
     {
@@ -251,17 +270,17 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const s
         return module;
     };
 
-    VkShaderModule vs_module = create_module(vs);
-    VkShaderModule fs_module = create_module(fs);
+    VkShaderModule vs_module = create_module(*desc.vertex_shader);
+    VkShaderModule fs_module = create_module(*desc.fragment_shader);
 
     VkPipelineShaderStageCreateInfo stages[2] = {shader_stage_ci(VK_SHADER_STAGE_VERTEX_BIT, vs_module),
                                                  shader_stage_ci(VK_SHADER_STAGE_FRAGMENT_BIT, fs_module)};
 
     VkPipelineVertexInputStateCreateInfo vertex_input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    vertex_input.vertexBindingDescriptionCount = static_cast<uint32_t>(vertexLayout.bindings.size());
-    vertex_input.pVertexBindingDescriptions = vertexLayout.bindings.data();
-    vertex_input.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertexLayout.attributes.size());
-    vertex_input.pVertexAttributeDescriptions = vertexLayout.attributes.data();
+    vertex_input.vertexBindingDescriptionCount = static_cast<uint32_t>(desc.vertex_layout.bindings.size());
+    vertex_input.pVertexBindingDescriptions = desc.vertex_layout.bindings.data();
+    vertex_input.vertexAttributeDescriptionCount = static_cast<uint32_t>(desc.vertex_layout.attributes.size());
+    vertex_input.pVertexAttributeDescriptions = desc.vertex_layout.attributes.data();
 
     VkPipelineInputAssemblyStateCreateInfo input_assembly = input_assembly_ci();
     VkPipelineViewportStateCreateInfo viewport_state = viewport_state_ci();
@@ -271,11 +290,10 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const s
     // Declaring CW as front is therefore what makes "front" mean "outer surface";
     // with the previous CCW + VK_CULL_MODE_NONE combination nothing was culled and
     // the mismatch could not show.
-    VkCullModeFlags cull_mode = VK_CULL_MODE_BACK_BIT;
-    // Alpha-blended pipelines keep both faces: the transparent objects are closed
-    // volumes and their look depends on seeing the far side through the near one.
-    if (blend)
-        cull_mode = VK_CULL_MODE_NONE;
+    // The caller decides: alpha-blended pipelines keep both faces, because the
+    // transparent objects are closed volumes and their look depends on seeing the far
+    // side through the near one, while everything opaque is back-face culled.
+    VkCullModeFlags cull_mode = desc.cull_mode;
     // Diagnostic override so the three modes can be compared from one build
     // (0 = none, 1 = back, 2 = front). -1 is not a mode, so an unset or unparsable value
     // leaves whatever was chosen above in place.
@@ -295,30 +313,39 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const s
     }
     VkPipelineRasterizationStateCreateInfo rasterization = raster_ci(cull_mode);
     rasterization.frontFace = VK_FRONT_FACE_CLOCKWISE;
-    rasterization.depthBiasEnable = (depthBiasConstant != 0.0f || depthBiasSlope != 0.0f) ? VK_TRUE : VK_FALSE;
-    rasterization.depthBiasConstantFactor = depthBiasConstant;
-    rasterization.depthBiasSlopeFactor = depthBiasSlope;
-    VkPipelineMultisampleStateCreateInfo multisample = multisample_ci(samples);
-    VkPipelineDepthStencilStateCreateInfo depth_stencil =
-        depth_stencil_ci(depth_format != VK_FORMAT_UNDEFINED && depthTest);
-    // One blend attachment state per color attachment. alpha-blended pipelines
-    // (Set blend) use source-alpha over destination for the color pass.
+    rasterization.depthBiasEnable =
+        (desc.depth_bias_constant != 0.0f || desc.depth_bias_slope != 0.0f) ? VK_TRUE : VK_FALSE;
+    rasterization.depthBiasConstantFactor = desc.depth_bias_constant;
+    rasterization.depthBiasSlopeFactor = desc.depth_bias_slope;
+    VkPipelineMultisampleStateCreateInfo multisample = multisample_ci(desc.samples);
+    // A pipeline without a depth attachment must not enable the depth test: Vulkan
+    // rejects (or silently ignores, per driver) the state rather than the format being
+    // absent, and the two are one decision here.
+    const bool has_depth = desc.depth_format != VK_FORMAT_UNDEFINED;
+    VkPipelineDepthStencilStateCreateInfo depth_stencil = depth_stencil_ci(has_depth && desc.depth_test);
+    // Test and write are separate: the transparent pass and the forward colour pass read
+    // the depth the prepass wrote without touching it, and a write there would both
+    // corrupt the shared depth and break the Hi-Z pyramid built from it.
+    depth_stencil.depthWriteEnable = (has_depth && desc.depth_write) ? VK_TRUE : VK_FALSE;
+    depth_stencil.depthCompareOp = desc.depth_compare;
+    // One blend state per colour attachment, from the description. A caller that named
+    // no states gets the opaque default (blending off, every channel written).
     std::vector<VkPipelineColorBlendAttachmentState> blend_attachments;
-    if (!colorFormats.empty())
+    if (!desc.color_formats.empty())
     {
-        blend_attachments.assign(colorFormats.size(), color_blend_attachment_ci());
-        if (blend)
+        blend_attachments.assign(desc.color_formats.size(), color_blend_attachment_ci());
+        for (size_t i = 0; i < desc.color_states.size(); ++i)
         {
-            for (VkPipelineColorBlendAttachmentState& a : blend_attachments)
-            {
-                a.blendEnable = VK_TRUE;
-                a.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-                a.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-                a.colorBlendOp = VK_BLEND_OP_ADD;
-                a.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-                a.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-                a.alphaBlendOp = VK_BLEND_OP_ADD;
-            }
+            const ColorAttachmentState& state = desc.color_states[i];
+            VkPipelineColorBlendAttachmentState& attachment = blend_attachments[i];
+            attachment.blendEnable = state.blend_enable ? VK_TRUE : VK_FALSE;
+            attachment.srcColorBlendFactor = state.src_color;
+            attachment.dstColorBlendFactor = state.dst_color;
+            attachment.colorBlendOp = state.color_op;
+            attachment.srcAlphaBlendFactor = state.src_alpha;
+            attachment.dstAlphaBlendFactor = state.dst_alpha;
+            attachment.alphaBlendOp = state.alpha_op;
+            attachment.colorWriteMask = state.write_mask;
         }
     }
     VkPipelineColorBlendStateCreateInfo color_blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
@@ -327,13 +354,15 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const s
     VkPipelineDynamicStateCreateInfo dynamic_state = dynamic_state_ci();
 
     VkPipelineLayoutCreateInfo layout_ci =
-        pipeline_layout_ci(set_layouts.data(), static_cast<uint32_t>(set_layouts.size()), pushConstants, pcCount);
+        pipeline_layout_ci(desc.set_layouts.data(), static_cast<uint32_t>(desc.set_layouts.size()),
+                           desc.push_constants.empty() ? nullptr : desc.push_constants.data(),
+                           static_cast<uint32_t>(desc.push_constants.size()));
     VK_CHECK(vkCreatePipelineLayout(device, &layout_ci, nullptr, &result.layout_));
 
     VkPipelineRenderingCreateInfo rendering_info{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-    rendering_info.colorAttachmentCount = static_cast<uint32_t>(colorFormats.size());
-    rendering_info.pColorAttachmentFormats = colorFormats.data();
-    rendering_info.depthAttachmentFormat = depth_format;
+    rendering_info.colorAttachmentCount = static_cast<uint32_t>(desc.color_formats.size());
+    rendering_info.pColorAttachmentFormats = desc.color_formats.empty() ? nullptr : desc.color_formats.data();
+    rendering_info.depthAttachmentFormat = desc.depth_format;
     rendering_info.stencilAttachmentFormat = VK_FORMAT_UNDEFINED;
 
     VkGraphicsPipelineCreateInfo pipeline_ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
@@ -355,6 +384,39 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const s
     vkDestroyShaderModule(device, fs_module, nullptr);
     vkDestroyShaderModule(device, vs_module, nullptr);
     return result;
+}
+
+Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const std::vector<uint32_t>& fs,
+                          const VertexLayout& vertexLayout, const std::vector<VkDescriptorSetLayout>& setLayouts,
+                          const VkPushConstantRange* pushConstants, uint32_t pcCount,
+                          const std::vector<VkFormat>& colorFormats, VkFormat depthFormat,
+                          VkSampleCountFlagBits samples, float depthBiasConstant, float depthBiasSlope, bool depthTest,
+                          bool blend)
+{
+    GraphicsPipelineDesc desc;
+    desc.vertex_shader = &vs;
+    desc.fragment_shader = &fs;
+    desc.vertex_layout = vertexLayout;
+    desc.set_layouts = setLayouts;
+    if (pushConstants != nullptr && pcCount > 0)
+    {
+        desc.push_constants.assign(pushConstants, pushConstants + pcCount);
+    }
+    desc.color_formats = colorFormats;
+    desc.depth_format = depthFormat;
+    desc.samples = samples;
+    desc.depth_test = depthTest;
+    // Preserved from the two-bool form this replaced: "depthTest" meant test *and* write,
+    // and a blended pipeline kept both faces. New code states the three separately.
+    desc.depth_write = depthTest;
+    desc.cull_mode = blend ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+    desc.depth_bias_constant = depthBiasConstant;
+    desc.depth_bias_slope = depthBiasSlope;
+    if (blend)
+    {
+        desc.color_states.assign(colorFormats.size(), ColorAttachmentState::alpha_blend());
+    }
+    return create(ctx, desc);
 }
 
 void Pipeline::destroy(VkDevice device)

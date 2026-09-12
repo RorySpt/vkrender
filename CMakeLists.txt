@@ -3,6 +3,34 @@ project(vkengine VERSION 0.1.0 LANGUAGES C CXX)
 
 option(VKENGINE_ENABLE_GPU_TESTS "Register tests that require a Vulkan device and display server" OFF)
 
+# Build products land in the workspace layout the runtime searches its resources through:
+# <root>/binaries/<platform>/<configure>/, with <root> three levels up. See src/core/paths.hpp.
+# This is the arrangement Unreal uses (Engine/Binaries/<Platform>/UnrealEditor.exe) and for the same
+# reasons: platforms and configurations coexist without being told apart by hand, a tool can locate a
+# binary by rule instead of by configuration, and deleting the directory is a complete clean.
+if(WIN32)
+  set(_vkengine_platform_os "windows")
+elseif(APPLE)
+  set(_vkengine_platform_os "macos")
+else()
+  set(_vkengine_platform_os "linux")
+endif()
+string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _vkengine_platform_arch)
+if(_vkengine_platform_arch MATCHES "^(x86_64|amd64)$")
+  set(_vkengine_platform_arch "x64")
+elseif(_vkengine_platform_arch MATCHES "^(aarch64|arm64)$")
+  set(_vkengine_platform_arch "arm64")
+endif()
+set(VKENGINE_PLATFORM_TAG "${_vkengine_platform_os}-${_vkengine_platform_arch}")
+
+# ${CONFIG} is empty for a single-config generator that was not given CMAKE_BUILD_TYPE, which would
+# otherwise collapse the path to .../binaries/<platform>/ and mix configurations together.
+set(VKENGINE_OUTPUT_DIR
+  "${CMAKE_SOURCE_DIR}/binaries/${VKENGINE_PLATFORM_TAG}/$<IF:$<BOOL:$<CONFIG>>,$<LOWER_CASE:$<CONFIG>>,release>")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${VKENGINE_OUTPUT_DIR}")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${VKENGINE_OUTPUT_DIR}")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${VKENGINE_OUTPUT_DIR}")
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -64,6 +92,8 @@ add_executable(vkengine
   src/scene/scene_builder.cpp
   src/scene/scene_file.cpp
   src/scene/scene_manager.cpp
+  src/scene/model_probe.cpp
+  src/scene/cgltf_impl.cpp
   src/backend/pipeline.cpp
   src/backend/camera.cpp
   src/backend/scene.cpp
@@ -72,6 +102,8 @@ add_executable(vkengine
   src/backend/asset_job.cpp
   src/backend/vma.cpp
   src/passes/passes.cpp
+  src/passes/deferred.cpp
+  src/passes/forward.cpp
 )
 
 # src/ as an include root so headers are referenced as core/..., graph/...
@@ -81,9 +113,9 @@ target_include_directories(vkengine PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_include_directories(vkengine BEFORE PRIVATE "${vulkan-headers_SOURCE_DIR}/include")
 
 target_compile_definitions(vkengine PRIVATE
-  VKENGINE_DEV_SHADER_DIR="${CMAKE_SOURCE_DIR}/src/shaders"
-  VKENGINE_DEV_SHADER_CACHE_DIR="${CMAKE_BINARY_DIR}/shader_cache"
-  VKENGINE_DEV_ASSET_DIR="${CMAKE_SOURCE_DIR}/third_party/assets"
+  # The source tree, as a resource root: a development build finds shaders/ and assets/ under it.
+  # One root rather than one path per resource kind; see core/paths.hpp.
+  VKENGINE_DEV_ROOT="${CMAKE_SOURCE_DIR}"
   GLFW_INCLUDE_VULKAN
 )
 
@@ -109,17 +141,17 @@ vkengine_enable_warnings(vkengine)
 # compiles every source with the same target environment the renderer uses and
 # fails the build on the first error. The shader list lives in the tool; the glob
 # makes any new file part of the target's dependencies.
-file(GLOB VKENGINE_SHADER_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/shaders/*.glsl")
+file(GLOB VKENGINE_SHADER_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/shaders/*.glsl")
 
 add_executable(shader_check tools/shader_check.cpp)
 target_include_directories(shader_check PRIVATE "${CMAKE_SOURCE_DIR}/src")
-target_compile_definitions(shader_check PRIVATE VKENGINE_SHADER_DIR="${CMAKE_SOURCE_DIR}/src/shaders")
+target_compile_definitions(shader_check PRIVATE VKENGINE_SHADER_DIR="${CMAKE_SOURCE_DIR}/shaders")
 target_link_libraries(shader_check PRIVATE ShaderCompiler spdlog::spdlog)
 vkengine_enable_warnings(shader_check)
 vkengine_mark_system(spdlog::spdlog)
 
 add_custom_target(shaders_check ALL
-  COMMAND shader_check "${CMAKE_SOURCE_DIR}/src/shaders"
+  COMMAND shader_check "${CMAKE_SOURCE_DIR}/shaders"
   DEPENDS shader_check ${VKENGINE_SHADER_SOURCES}
   COMMENT "Validating GLSL shaders"
   VERBATIM)
@@ -134,6 +166,17 @@ target_include_directories(test_math PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_link_libraries(test_math PRIVATE glm::glm)
 vkengine_enable_warnings(test_math)
 add_test(NAME math COMMAND test_math)
+
+# The render-path and material-alpha rules are pure functions over the configuration, so they
+# are tested without a device -- which matters most for the branches that only run on hardware
+# that cannot do something.
+add_executable(test_render_config
+  tests/test_render_config.cpp
+)
+target_include_directories(test_render_config PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(test_render_config PRIVATE glm::glm)
+vkengine_enable_warnings(test_render_config)
+add_test(NAME render_config COMMAND test_render_config)
 
 add_executable(test_aliasing
   tests/test_aliasing.cpp
@@ -185,9 +228,11 @@ add_executable(test_scene_file
   src/scene/scene_builder.cpp
   src/scene/scene_file.cpp
   src/scene/scene_manager.cpp
+  src/scene/model_probe.cpp
+  src/scene/cgltf_impl.cpp
 )
 target_include_directories(test_scene_file PRIVATE "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(test_scene_file PRIVATE glm::glm nlohmann_json)
+target_link_libraries(test_scene_file PRIVATE glm::glm nlohmann_json cgltf)
 vkengine_enable_warnings(test_scene_file)
 add_test(NAME scene_file COMMAND test_scene_file)
 
@@ -272,8 +317,8 @@ endif()
 # ---- Install / package ----
 include(GNUInstallDirs)
 install(TARGETS vkengine RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(DIRECTORY src/shaders DESTINATION ${CMAKE_INSTALL_DATADIR}/vkengine)
-install(DIRECTORY third_party/assets DESTINATION ${CMAKE_INSTALL_DATADIR}/vkengine)
+install(DIRECTORY shaders DESTINATION ${CMAKE_INSTALL_DATADIR}/vkengine)
+install(DIRECTORY assets DESTINATION ${CMAKE_INSTALL_DATADIR}/vkengine)
 install(FILES README.md docs/architecture.md docs/scene_architecture.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
 
 set(CPACK_PACKAGE_NAME "vkengine")

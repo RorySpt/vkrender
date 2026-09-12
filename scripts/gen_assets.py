@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generates a UV-sphere glTF 2.0 binary asset (sphere.glb) with an embedded
 procedural base-color texture. Self-contained so the demo needs no downloaded
-assets; the .glb is committed to third_party/assets/ and loaded by the engine
+assets; the .glb is committed to assets/ and loaded by the engine
 through the real cgltf pipeline."""
 
 import json

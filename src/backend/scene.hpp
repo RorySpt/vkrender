@@ -40,6 +40,7 @@ inline constexpr ProceduralTexture::Id kProceduralTextureSlots[] = {
     ProceduralTexture::Noise, // 4
     ProceduralTexture::Ground, // 5
     ProceduralTexture::NormalMap, // 6: the only linear (non-colour) one
+    ProceduralTexture::AlphaMask, // 7: opaque disc, transparent elsewhere
 };
 
 // Maps a ProceduralTexture id onto the slot it occupies. Returns -1 for an id the

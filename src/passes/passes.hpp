@@ -298,11 +298,19 @@ public:
     {
         glm::vec4 screen; // xy = render target size, zw = tile size px
         glm::vec4 proj; // x = tan(fov/2), y = aspect * tan(fov/2), z = near, w = far
+        // Non-zero marks every tile as overflowed; see cluster.comp.glsl. It is the diagnostic
+        // that makes the per-tile fallback reachable without a scene built to trigger it.
+        uint32_t force_overflow = 0;
+        uint32_t pad[3] = {0, 0, 0};
     };
-    static_assert(sizeof(ClusterPC) == 32);
+    static_assert(sizeof(ClusterPC) == 48);
 
 private:
     Pipeline pipeline_;
+    // A layout with no bindings. The compute stage declares the frame block at set 1 and the
+    // light buffers at set 3 -- the same indices every other stage uses for them -- so the
+    // pipeline layout needs something at sets 0 and 2 even though nothing is bound there.
+    VkDescriptorSetLayout empty_set_layout_ = VK_NULL_HANDLE;
     static constexpr uint32_t kWorkgroup = 8;
 };
 
@@ -323,36 +331,10 @@ private:
     ResourceHandle shadow_handle_ = kInvalidHandle;
 };
 
-// PBR scene pass: sky background + instanced geometry, MSAA color + motion
-// vectors resolved to single-sample targets.
-class ScenePass : public Pass
-{
-public:
-    void create(Context& ctx, RenderState& state) override;
-    void destroy(Context& ctx) override;
-    void declare(ResourceBuilder& b, RenderState& state) override;
-    void record(RecordContext& ctx, RenderState& state) override;
-    const char* name() const override { return "scene"; }
-
-private:
-    // Push constants for the sky background pass.
-    struct SkyPC
-    {
-        glm::mat4 inv_view_proj;
-        glm::mat4 prev_view_proj;
-    };
-    static_assert(sizeof(SkyPC) == 128);
-
-    Pipeline pipeline_;
-    Pipeline sky_pipeline_;
-    Pipeline transparent_pipeline_; // alpha-blended, draws transparent objects
-    ResourceHandle color_handle_ = kInvalidHandle;
-    ResourceHandle resolve_handle_ = kInvalidHandle;
-    ResourceHandle velocity_color_handle_ = kInvalidHandle;
-    ResourceHandle velocity_handle_ = kInvalidHandle;
-    ResourceHandle depth_handle_ = kInvalidHandle;
-    ResourceHandle depth_resolve_handle_ = kInvalidHandle; // single-sample depth (SSAO)
-};
+// The scene itself -- the backdrop, the G-Buffer, the shading and the transparent
+// composite -- lives in deferred.hpp and forward.hpp. It used to be one class here that drew
+// all of it in a single forward pass; the hybrid path splits it, and the split is along the
+// line between recording a surface and shading one.
 
 // Temporal anti-aliasing: composite SSAO into the current HDR sample, reproject
 // a ping-pong history along motion vectors, clamp to the current neighborhood,
@@ -366,6 +348,27 @@ public:
     void record(RecordContext& ctx, RenderState& state) override;
     const char* name() const override { return "taa"; }
 
+    // The history pair is the one extent-sized resource this pass owns, and it is the only
+    // one in the whole pass set. Splitting it out is what lets a swapchain recreate rebuild
+    // what actually depends on the extent without recompiling and recreating thirteen
+    // passes' pipelines, which do not. create()/destroy() call these; the resize path calls
+    // them directly.
+    void create_history(Context& ctx, RenderState& state);
+    void destroy_history(Context& ctx);
+
+    // Flips the ping-pong index at the end of the frame that wrote it.
+    //
+    // The pair is shared by every frame in flight rather than replicated per slot, unlike
+    // the depth copy and the Hi-Z pyramids. The reason is temporal, not structural: TAA
+    // reprojects the *immediately preceding* frame's history, and the motion vectors it
+    // reprojects by describe one frame of camera motion. A history three slots old would
+    // be a three-frame-old image moved by a one-frame motion vector, which lands it
+    // somewhere else -- that is a visible flicker, not a subtle error. Per-slot would also
+    // make each slot an independent accumulation chain, so the three chains would present
+    // different phases of the same effect on consecutive frames.
+    //
+    // What makes the shared pair safe is the frame timeline semaphore in draw_frame: it
+    // orders each submission after the one whose history it reads.
     void advance() { history_index_ ^= 1; }
 
 private:
@@ -374,6 +377,10 @@ private:
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, kMaxFramesInFlight> sets_{};
     VkSampler sampler_ = VK_NULL_HANDLE;
+    // One ping-pong pair, shared by every frame in flight; see advance() for why it is not
+    // replicated per slot. The cross-frame hazard this creates (frame N+1 reads what frame
+    // N wrote, frame N+2 writes what frame N wrote) is ordered by the frame timeline
+    // semaphore, not by a slot fence.
     VkImage history_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VmaAllocation history_alloc_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkImageView history_view_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -388,8 +395,8 @@ private:
     // because the set being written is per-frame (sets_[frame_index]); a single
     // shared cache would let frame 0's write suppress frame 1's, leaving
     // sets_[1] never initialized.
-    std::array<std::array<VkImageView, 5>, kMaxFramesInFlight> cached_views_{};
-    std::array<std::array<VkImageLayout, 5>, kMaxFramesInFlight> cached_layouts_{};
+    std::array<std::array<VkImageView, 4>, kMaxFramesInFlight> cached_views_{};
+    std::array<std::array<VkImageLayout, 4>, kMaxFramesInFlight> cached_layouts_{};
 };
 
 // Multi-stage bloom: the HDR input is downsampled through half / quarter /

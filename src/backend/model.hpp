@@ -40,6 +40,13 @@ public:
     VkBuffer vertex_buffer() const { return vertex_buffer_; }
     VkBuffer index_buffer() const { return index_buffer_; }
     const std::vector<MeshData>& meshes() const { return meshes_; }
+    // For each triangle primitive, its index in meshes().
+    //
+    // A primitive that carries a reduced-detail copy has that copy appended right after it, so a
+    // primitive's record is not at its own ordinal once one does. Mapping by ordinal silently
+    // drew the LOD of the previous primitive instead -- correct-looking geometry at the wrong
+    // detail, which is exactly the kind of error nothing reports.
+    const std::vector<uint32_t>& primitive_records() const { return primitive_records_; }
     const std::vector<Material>& materials() const { return materials_; }
     const std::vector<Texture>& textures() const { return textures_; }
 
@@ -56,6 +63,7 @@ private:
     VkBuffer index_buffer_ = VK_NULL_HANDLE;
     VmaAllocation index_alloc_ = VK_NULL_HANDLE;
     std::vector<MeshData> meshes_;
+    std::vector<uint32_t> primitive_records_;
     std::vector<Material> materials_;
     std::vector<Texture> textures_;
     std::vector<Vertex> cpu_vertices_;

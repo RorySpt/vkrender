@@ -4,6 +4,7 @@
 #include "core/paths.hpp"
 #include "core/renderer.hpp"
 #include "core/vk_context.hpp"
+#include "scene/model_probe.hpp"
 #include "scene/scene_builder.hpp"
 #include "scene/scene_file.hpp"
 
@@ -14,6 +15,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+
+// The render path is named on the command line and resolved by the renderer, so this file only
+// has to carry the request; the two names it touches are pulled in rather than qualifying every
+// use.
+using vkengine::DebugView;
+using vkengine::parse_debug_view;
+using vkengine::parse_render_path;
+using vkengine::RenderPath;
 
 namespace
 {
@@ -60,6 +69,16 @@ struct Options
     uint32_t shadow_cascades = 0;
     uint32_t samples = 0;
     float exposure = 0.0f;
+    // Auto unless named, so the default stays the configuration's decision rather than this
+    // file's.
+    RenderPath render_path = RenderPath::Auto;
+    // Which channel the deferred resolve writes instead of the shaded image.
+    DebugView debug_view = DebugView::Final;
+    // The small scene that exercises the hybrid path's decisions: mask, blend, emission, a
+    // non-uniformly scaled normal-mapped instance and overlapping lights.
+    bool hybrid_scene = false;
+    // The resource root: where shaders/ and assets/ live. Empty means "find one".
+    std::string root;
 };
 
 void print_usage()
@@ -69,6 +88,8 @@ void print_usage()
         "                [--require-validation] [--dump-render-graph FILE]\n"
         "                [--scene FILE | --stress N [--stress-lights N]] [--dump-scene FILE]\n"
         "                [--shadow-map-size N] [--shadow-cascades N] [--samples N] [--exposure F]\n"
+        "                [--root DIR] [--hybrid-scene] [--render-path auto|forward|deferred]\n"
+        "                [--debug-view final|base-color|normal|roughness|metallic|emission|depth|ao]\n"
         "                [--screenshot FILE] [--dump-shadow-map FILE] [--dump-depth FILE] [--dump-hiz FILE]\n"
         "                [--dump-velocity FILE] [--dump-color FILE]");
 }
@@ -106,6 +127,16 @@ bool parse_options(int argc, char** argv, Options& options)
             if (++i >= argc || !parse_frame_count(argv[i], options.max_frames))
                 return false;
         }
+        else if (std::strcmp(argv[i], "--render-path") == 0)
+        {
+            if (++i >= argc || !parse_render_path(argv[i], options.render_path))
+                return false;
+        }
+        else if (std::strcmp(argv[i], "--debug-view") == 0)
+        {
+            if (++i >= argc || !parse_debug_view(argv[i], options.debug_view))
+                return false;
+        }
         else if (std::strcmp(argv[i], "--hidden") == 0)
         {
             options.visible = false;
@@ -136,6 +167,16 @@ bool parse_options(int argc, char** argv, Options& options)
         {
             if (++i >= argc || !parse_frame_count(argv[i], options.stress_lights))
                 return false;
+        }
+        else if (std::strcmp(argv[i], "--root") == 0)
+        {
+            if (++i >= argc)
+                return false;
+            options.root = argv[i];
+        }
+        else if (std::strcmp(argv[i], "--hybrid-scene") == 0)
+        {
+            options.hybrid_scene = true;
         }
         else if (std::strcmp(argv[i], "--scene") == 0)
         {
@@ -238,13 +279,28 @@ int main(int argc, char** argv)
 {
     using namespace vkengine;
     init_log();
-    initialize_runtime_paths(argv[0]);
 
     Options options;
     if (!parse_options(argc, argv, options))
     {
         print_usage();
         return 2;
+    }
+
+    // The command line wins over the environment, and both win over the search. An explicit root
+    // that is not usable is an error rather than a hint: continuing would load whatever the search
+    // found instead, which is the state the single root exists to make impossible.
+    std::string root = options.root;
+    if (root.empty())
+    {
+        if (const char* from_env = std::getenv("VKENGINE_ROOT"))
+        {
+            root = from_env;
+        }
+    }
+    if (!initialize_runtime_paths(argv[0], root))
+    {
+        return 1;
     }
 
     constexpr uint32_t k_width = 1280;
@@ -286,6 +342,8 @@ int main(int argc, char** argv)
         config.shadow_cascades = options.shadow_cascades;
     if (options.samples > 0)
         config.samples = options.samples;
+    config.render_path = options.render_path;
+    config.debug_view = options.debug_view;
     if (options.exposure > 0.0f)
         config.exposure = options.exposure;
     // The camera's fixed angles, from the environment rather than from a flag: they are not a
@@ -336,15 +394,27 @@ int main(int argc, char** argv)
         // injects that instead of the builder reaching for the backend.
         SceneContentInfo content;
         content.procedural_textures = ProceduralTexture::Count;
-        // The loaded model's textures land after the procedural set, so the model's
-        // base-colour map is the first of them.
-        content.model_textures.resize(1);
-        content.model_base_color_texture = 0;
-        content.model_meshes = 1;
+        // The built-in model's contents are probed rather than assumed. A count written here by
+        // hand is a second copy of what the file holds and goes stale the moment the asset is
+        // replaced -- which is what the previous "1 mesh, 1 texture" was, and it silently limited
+        // every generated scene to the first primitive of whatever was loaded.
+        SceneContentInfo::Model builtin;
+        std::string probe_error;
+        if (!probe_model(asset_directory() / "sphere.glb", std::string(), builtin, probe_error))
+        {
+            spdlog::critical("{}", probe_error);
+            return 6;
+        }
+        spdlog::info("Built-in model: {} primitives, {} textures", builtin.meshes, builtin.textures.size());
+        content.models.push_back(std::move(builtin));
 
         if (options.stress_objects > 0)
         {
             renderer.set_scene(build_stress_scene_data(content, options.stress_objects, options.stress_lights));
+        }
+        else if (options.hybrid_scene)
+        {
+            renderer.set_scene(build_hybrid_scene_data(content));
         }
         else
         {

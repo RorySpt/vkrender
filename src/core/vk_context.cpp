@@ -222,7 +222,15 @@ void Context::pick_physical_device()
         // Everything create_device() enables must also be verified here, or a
         // device that lacks one of them passes selection and then fails at
         // vkCreateDevice (or silently misbehaves under validation).
-        if (!v13.dynamicRendering || !v13.synchronization2 || !v12.timelineSemaphore || !v12.drawIndirectCount ||
+        // shaderDemoteToHelperInvocation is required rather than optional: a fragment shader that
+        // discards compiles to OpDemoteToHelperInvocation under SPIR-V 1.6, and the alpha test in
+        // the masked-material path is a discard. Without the feature the shader module fails to
+        // create, which surfaces as "the masked pass does not exist" rather than as a message.
+        // independentBlend is required by the transparent pass, which binds two colour targets
+        // with different rules: the HDR colour blends, and the motion-vector target must be left
+        // alone (it belongs to the opaque pass) while still being resolved.
+        if (!features2.features.independentBlend || !v13.dynamicRendering || !v13.synchronization2 ||
+            !v13.shaderDemoteToHelperInvocation || !v12.timelineSemaphore || !v12.drawIndirectCount ||
             !v12.shaderSampledImageArrayNonUniformIndexing || !v12.shaderStorageBufferArrayNonUniformIndexing ||
             !v12.runtimeDescriptorArray || !v12.descriptorBindingPartiallyBound ||
             !features2.features.samplerAnisotropy)
@@ -321,11 +329,17 @@ void Context::create_device()
     VkPhysicalDeviceVulkan13Features v13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     v13.synchronization2 = VK_TRUE;
     v13.dynamicRendering = VK_TRUE;
+    // See the device-selection check: the alpha test's discard becomes a demote in SPIR-V 1.6, and
+    // the feature has to be enabled for that module to be creatable.
+    v13.shaderDemoteToHelperInvocation = VK_TRUE;
     v13.pNext = &v12;
 
     VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     features2.pNext = &v13;
     features2.features.samplerAnisotropy = VK_TRUE;
+    // See the device-selection check: the transparent pass blends one attachment and leaves the
+    // other untouched in the same draw.
+    features2.features.independentBlend = VK_TRUE;
 
     const char* device_extension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     VkDeviceCreateInfo create_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
@@ -413,6 +427,10 @@ void Context::save_pipeline_cache()
         data.resize(size);
     }
     const std::filesystem::path cache_path = pipeline_cache_path();
+    if (cache_path.empty())
+    {
+        return;
+    }
     std::error_code error;
     std::filesystem::create_directories(cache_path.parent_path(), error);
     std::ofstream file(cache_path, std::ios::binary);

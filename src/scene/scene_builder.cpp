@@ -43,15 +43,22 @@ namespace
         plane.bounds_radius = 22.0f; // half-diagonal of the 30x30 plane
         scene.meshes.push_back(plane);
 
-        for (uint32_t i = 0; i < content.model_meshes; ++i)
+        // One record per primitive per model, in the order the renderer builds its own table --
+        // this list's order *is* the mesh id, so a model that is listed second must come second
+        // here too.
+        for (const SceneContentInfo::Model& model : content.models)
         {
-            MeshDesc model{};
-            model.source = MeshDesc::Source::Model;
-            model.model_mesh = i;
-            // The builder does not measure geometry; the backend's own bounds are
-            // authoritative and are not part of the content.
-            model.bounds_radius = 1.0f;
-            scene.meshes.push_back(model);
+            for (uint32_t i = 0; i < model.meshes; ++i)
+            {
+                MeshDesc mesh{};
+                mesh.source = MeshDesc::Source::Model;
+                mesh.model_path = model.path;
+                mesh.model_mesh = i;
+                // The builder does not measure geometry; the loader's own bounds are
+                // authoritative and are not part of the content.
+                mesh.bounds_radius = 1.0f;
+                scene.meshes.push_back(mesh);
+            }
         }
     }
 
@@ -210,13 +217,35 @@ namespace
                 }
                 return static_cast<int32_t>(ref.index);
             case TextureRef::Source::Model:
-                if (ref.index >= content.model_textures.size())
+            {
+                const SceneContentInfo::Model* model =
+                    ref.path.empty() ? content.builtin_model() : content.find_model(ref.path);
+                if (model == nullptr)
                 {
-                    error = "model texture " + std::to_string(ref.index) + " is out of range (" +
-                        std::to_string(content.model_textures.size()) + " available)";
+                    error = "no model '" + ref.path +
+                        "' is supplied by this scene (name one of the loaded glTF files, or leave the path empty "
+                        "for the built-in model)";
                     return -1;
                 }
-                return static_cast<int32_t>(content.procedural_textures + ref.index);
+                if (ref.index >= model->textures.size())
+                {
+                    error = "texture " + std::to_string(ref.index) + " of model '" + model->path +
+                        "' is out of range (" + std::to_string(model->textures.size()) + " available)";
+                    return -1;
+                }
+                // Model textures follow the procedural set, one model's block after another in
+                // the order the list gives them.
+                uint32_t base = content.procedural_textures;
+                for (const SceneContentInfo::Model& previous : content.models)
+                {
+                    if (&previous == model)
+                    {
+                        break;
+                    }
+                    base += static_cast<uint32_t>(previous.textures.size());
+                }
+                return static_cast<int32_t>(base + ref.index);
+            }
             case TextureRef::Source::File:
                 error = "File texture '" + ref.path + "' has no legacy slot";
                 return -1;
@@ -242,13 +271,16 @@ TextureRef procedural_ref(uint32_t kind)
     return ref;
 }
 
-TextureRef model_texture_ref(uint32_t slot)
+TextureRef model_texture_ref(const std::string& model_path, uint32_t slot)
 {
     TextureRef ref{};
     ref.source = TextureRef::Source::Model;
     ref.index = slot;
+    ref.path = model_path;
     return ref;
 }
+
+TextureRef model_texture_ref(uint32_t slot) { return model_texture_ref(std::string(), slot); }
 
 // ---------------------------------------------------------------------------
 // Demo scene
@@ -280,12 +312,13 @@ SceneData build_demo_scene_data(const SceneContentInfo& content)
     const TextureRef noise = procedural_ref(ProceduralTexture::Noise);
     const TextureRef ground = procedural_ref(ProceduralTexture::Ground);
     const TextureRef neutral = procedural_ref(ProceduralTexture::Checker);
-    const bool has_model_base_color = content.model_base_color_texture >= 0 &&
-        static_cast<size_t>(content.model_base_color_texture) < content.model_textures.size();
-    // The hero's and the second swatch's texture. Falls back to the neutral albedo so
-    // every reference resolves even for a model without a base-colour map.
+    // The hero's and the second swatch's texture, from the built-in model's own set. Falls back to
+    // the neutral albedo so every reference resolves even for a model without a base-colour map.
+    const SceneContentInfo::Model* sphere_model = content.builtin_model();
+    const bool has_model_base_color = sphere_model != nullptr && sphere_model->base_color_texture >= 0 &&
+        static_cast<size_t>(sphere_model->base_color_texture) < sphere_model->textures.size();
     const TextureRef sphere_texture = has_model_base_color
-        ? model_texture_ref(static_cast<uint32_t>(content.model_base_color_texture))
+        ? model_texture_ref(sphere_model->path, static_cast<uint32_t>(sphere_model->base_color_texture))
         : procedural_ref(ProceduralTexture::Neutral);
 
     enum class Span
@@ -466,7 +499,7 @@ SceneData build_stress_scene_data(const SceneContentInfo& content, uint32_t obje
 
     // One shared mesh for the instanced majority. Using the model mesh when it has
     // one keeps a non-trivial mesh in play; otherwise the cube.
-    const uint32_t instance_mesh = (content.model_meshes == 0) ? cube : model;
+    const uint32_t instance_mesh = (content.model_meshes() == 0) ? cube : model;
 
     scene.instances.reserve(object_count + 1);
     scene.materials.reserve(object_count + 1);
@@ -601,6 +634,111 @@ namespace
     }
 
 } // namespace
+
+SceneData build_hybrid_scene_data(const SceneContentInfo& content)
+{
+    SceneData scene;
+    add_builtin_meshes(scene, content);
+
+    // Six materials, one per feature the hybrid path has to get right. The point of this scene is
+    // that each instance isolates something a wrong implementation would still render plausibly:
+    // a masked material that never discards, a blended one that writes depth, an emitter that is
+    // lit anyway, or a normal transformed by the model matrix instead of its inverse transpose all
+    // produce an image; they just produce the wrong one.
+    MaterialDesc ground{};
+    ground.base_color = glm::vec4(0.40f, 0.39f, 0.37f, 1.0f);
+    ground.roughness = 0.88f;
+    ground.base_color_texture = procedural_ref(ProceduralTexture::Ground);
+    scene.materials.push_back(ground);
+
+    MaterialDesc opaque{};
+    opaque.base_color = glm::vec4(0.82f, 0.80f, 0.76f, 1.0f);
+    opaque.roughness = 0.32f;
+    opaque.base_color_texture = procedural_ref(ProceduralTexture::Checker);
+    scene.materials.push_back(opaque);
+
+    // Alpha mask: the disc is cut out, and the same test runs in the G-Buffer, the depth prepass
+    // and the shadow cascades. A mismatch between any two of those shows as a hole, or as a shadow
+    // cast by something that is not drawn.
+    MaterialDesc masked{};
+    masked.base_color = glm::vec4(1.0f);
+    masked.roughness = 0.55f;
+    masked.alpha_mode = AlphaMode::Mask;
+    masked.alpha_cutoff = 0.5f;
+    masked.base_color_texture = procedural_ref(ProceduralTexture::AlphaMask);
+    scene.materials.push_back(masked);
+
+    // Alpha blend: never in the G-Buffer, never writing depth, and sorted back to front.
+    MaterialDesc glass{};
+    glass.base_color = glm::vec4(0.36f, 0.62f, 0.80f, 0.42f);
+    glass.roughness = 0.10f;
+    glass.alpha_mode = AlphaMode::Blend;
+    scene.materials.push_back(glass);
+
+    // An emitter is unlit at its own radiance: it must not darken with the scene's lighting, and
+    // the ambient occlusion must not reach it either.
+    MaterialDesc emitter{};
+    emitter.base_color = glm::vec4(1.0f, 0.74f, 0.36f, 1.0f);
+    emitter.emissive = 3.5f;
+    scene.materials.push_back(emitter);
+
+    // A normal map on a non-uniformly scaled instance. Scaling x and z by 0.55 and y by 2.4 while
+    // transforming normals by the model matrix bends every normal away from its surface; the
+    // inverse transpose is what keeps it perpendicular.
+    MaterialDesc stretched{};
+    stretched.base_color = glm::vec4(0.56f, 0.72f, 0.58f, 1.0f);
+    stretched.roughness = 0.45f;
+    stretched.normal_strength = 1.0f;
+    stretched.base_color_texture = procedural_ref(ProceduralTexture::NormalMap);
+    scene.materials.push_back(stretched);
+
+    InstanceDesc floor_instance{};
+    floor_instance.mesh = 1; // the ground plane
+    floor_instance.material = 0;
+    scene.instances.push_back(floor_instance);
+
+    constexpr float kSpacing = 2.3f;
+    for (uint32_t i = 0; i < 5; ++i)
+    {
+        InstanceDesc cube{};
+        cube.mesh = 0;
+        cube.material = 1 + i;
+        cube.position = glm::vec3((static_cast<float>(i) - 2.0f) * kSpacing, 0.5f, 0.0f);
+        if (i == 4)
+        {
+            cube.scale = glm::vec3(0.55f, 2.4f, 0.55f);
+            cube.position.y = 1.2f;
+        }
+        scene.instances.push_back(cube);
+    }
+
+    // A transparent panel in front of the mask, so the compositing order is exercised rather than
+    // just the transparent pipeline: the panel overlaps an opaque and a masked surface.
+    InstanceDesc panel{};
+    panel.mesh = 0;
+    panel.material = 3;
+    panel.position = glm::vec3(0.0f, 1.0f, 2.6f);
+    panel.scale = glm::vec3(2.4f, 1.6f, 0.08f);
+    scene.instances.push_back(panel);
+
+    // Four point lights, placed so two of them overlap the panel's tiles: that overlap is what a
+    // truncated tile list would drop, and the per-tile fallback is what keeps the image identical.
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        LightDesc light{};
+        light.type = LightDesc::Type::Point;
+        const float angle = static_cast<float>(i) * (2.0f * 3.14159265f / 4.0f);
+        light.position = glm::vec3(std::cos(angle) * 3.4f, 1.6f, 2.6f + std::sin(angle) * 1.6f);
+        light.radius = 5.0f;
+        light.color = glm::vec4(i % 2 == 0 ? 1.0f : 0.45f, i % 2 == 0 ? 0.55f : 0.85f, 1.0f, 1.0f);
+        // Modest on purpose. The scene exists to be looked at and compared, and a light bright
+        // enough to clip the HDR target hides exactly the shading differences it is there to show.
+        light.intensity = 5.0f;
+        scene.lights.push_back(light);
+    }
+
+    return scene;
+}
 
 SceneEquivalenceReport compare_scene_to_legacy(const SceneData& scene, const SceneContentInfo& content,
                                                const std::vector<LegacyObject>& objects,

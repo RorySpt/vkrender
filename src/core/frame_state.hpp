@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/renderer_config.hpp"
 #include "core/shader_config.hpp"
 #include "core/vk_types.hpp"
 #include "backend/camera.hpp"
@@ -63,11 +64,29 @@ enum class PassId : uint32_t
     TransparentCull,
     Cluster,
     Shadow,
-    Scene,
+    // The backdrop. It writes the HDR target and the background motion vectors, and runs
+    // before the geometry so the geometry simply covers the pixels it claimed -- the same
+    // order the forward path always used, now shared with the deferred one instead of
+    // being a special case inside its scene pass.
+    Sky,
+    // The deferred path's geometry pass: records the surface into the G-Buffer.
+    GBuffer,
+    // The forward path's geometry passes: depth first (so the screen-space occlusion has
+    // a depth to read and the colour pass has one to test against), then colour.
+    ForwardDepth,
+    // Screen-space occlusion, between the depth and whoever shades. One slot for both
+    // paths: it reads the same resolved depth either way.
+    Ssao,
+    // The deferred path's shading pass, and the forward path's.
+    DeferredLighting,
+    ForwardColor,
+    // Alpha-blended geometry, in both paths. It reads the opaque depth and never writes it, and
+    // it is the pass that resolves the forward path's multisampled colour and motion targets --
+    // being their last writer is what makes it the right place for that.
+    Transparent,
     DepthCopy,
     HiZBuild,
     HiZDecide,
-    Ssao,
     Taa,
     Bloom,
     Post,
@@ -83,12 +102,28 @@ enum class PassId : uint32_t
 enum class OutputSlot : uint32_t
 {
     DepthCopy = 0, // CullPass publishes it (it is the frame's first user of the copy);
-                   // DepthCopyPass writes it after the scene pass
+                   // DepthCopyPass writes it after the geometry passes
     ShadowMap, // ShadowPass
-    SceneColor, // ScenePass, resolved (TAA, AO composition)
-    SceneVelocity, // ScenePass, resolved (TAA)
-    SceneDepth, // ScenePass, resolved single-sample (SSAO, TAA, depth copy)
-    Ao, // SsaoPass, blurred factor (TAA)
+    SceneColor, // SkyPass publishes it and owns the clear; DeferredLighting/ForwardColor/
+                // Transparent append to it (TAA reads the result)
+    SceneVelocity, // SkyPass, the geometry passes overwrite the pixels they cover (TAA)
+    SceneDepth, // GBufferPass or ForwardDepthPass, resolved single-sample (SSAO, TAA, depth copy)
+    // The depth *attachment* the geometry passes test against. It is the same image as
+    // SceneDepth on the deferred path (which records at one sample) and the multisampled one
+    // on the forward path, where the colour pass rasterizes at that sample count and so must
+    // test against the depth that was rasterized with it.
+    SceneDepthAttachment,
+    // The single-sample targets the forward path's multisampled colour and motion buffers
+    // resolve into. Declared by the sky pass, which knows the sample count, and resolved by
+    // the transparent pass, which is the last writer of both.
+    SceneColorResolve,
+    SceneVelocityResolve,
+    // The deferred path's surface record. Published by GBufferPass and read by
+    // DeferredLightingPass; unused (and never declared) on the forward path.
+    GBufferBase,
+    GBufferSurface,
+    GBufferEmission,
+    Ao, // SsaoPass, blurred factor (TAA, and the forward colour pass)
     TaaOutput, // TaaPass (Bloom)
     Bloom, // BloomPass, half-res (Post)
     Present, // PostPass, swapchain image (final graph resource)
@@ -218,6 +253,14 @@ struct RenderState
     VkDescriptorSetLayout scene_ubo_layout = VK_NULL_HANDLE;
     VkDescriptorSetLayout scene_object_layout = VK_NULL_HANDLE;
     VkDescriptorSetLayout lights_layout = VK_NULL_HANDLE;
+    // The handles from here through shadow_cascade_views name a *copy that exists once per
+    // frame in flight*. The renderer publishes this frame's slot into them at the top of
+    // draw_frame(), so a pass reads the slot's own copy without indexing anything. The
+    // copies are what make it safe: up to kMaxFramesInFlight frames are executing at once,
+    // and a single shared buffer or image would be overwritten by one frame (by the CPU for
+    // the lights, by a dispatch for the tiles, by the shadow pass for the cascades) while
+    // another is still reading it. Frames sharing a slot are serialized by that slot's
+    // fence, which is what makes one copy per slot sufficient rather than one per frame.
     VkDescriptorSet scene_set = VK_NULL_HANDLE;
     VkDescriptorSet lights_set = VK_NULL_HANDLE;
     VkBuffer geometry_vertex_buffer = VK_NULL_HANDLE;
@@ -231,6 +274,13 @@ struct RenderState
     VkFormat depth_format = VK_FORMAT_UNDEFINED;
     VkFormat velocity_format = VK_FORMAT_UNDEFINED;
     VkFormat ao_format = VK_FORMAT_R8_UNORM; // SSAO factor buffer
+    // The G-Buffer's three targets. The base colour is an sRGB format so the hardware
+    // applies the same encode on write that the forward path applies when it samples an
+    // albedo -- which is why the deferred resolve reads it back as linear without an
+    // explicit conversion. The other two hold data rather than colour and stay linear.
+    VkFormat gbuffer_base_format = VK_FORMAT_R8G8B8A8_SRGB;
+    VkFormat gbuffer_surface_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    VkFormat gbuffer_emission_format = VK_FORMAT_R16G16B16A16_SFLOAT;
     VkFormat swap_format = VK_FORMAT_UNDEFINED; // present format (stable across resize)
     // True when swap_format applies the sRGB encode on write. When false the post
     // pass must apply the display curve itself, otherwise the presented image is
@@ -240,7 +290,8 @@ struct RenderState
     VkExtent2D extent{};
     VkSampler linear_sampler = VK_NULL_HANDLE; // generic linear + clamp sampler
 
-    // Directional-light cascade shadow map (2D array, kShadowCascades layers).
+    // Directional-light cascade shadow map (2D array, kShadowCascades layers). This slot's
+    // copy; see the block comment above.
     VkImage shadow_image = VK_NULL_HANDLE;
     VmaAllocation shadow_alloc = VK_NULL_HANDLE;
     VkImageView shadow_view = VK_NULL_HANDLE; // full 2D array view (sampling)
@@ -316,6 +367,11 @@ struct RenderState
     // The cascade views have their own switch, because the two paths answer different
     // questions and their costs land in different passes.
     bool hiz_cascades_enabled = true;
+
+    // Which of the two shading paths this run takes. The passes that belong to only one of
+    // them are still registered with the graph -- so PassId keeps naming the same timestamp
+    // slot on every run -- and declare nothing when this does not match.
+    RenderPath render_path = RenderPath::Forward;
 
     // per-frame
     Frame* frame = nullptr;

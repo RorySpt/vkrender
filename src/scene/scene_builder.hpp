@@ -25,7 +25,7 @@ struct SceneContentInfo
     // end of every texture reference space.
     uint32_t procedural_textures = 0;
 
-    // The loaded model's textures, in the order the backend exposes them.
+    // The textures one glTF supplies, in the order the backend exposes them.
     struct ModelTexture
     {
         enum class Role
@@ -35,22 +35,74 @@ struct SceneContentInfo
         };
         Role role = Role::Color;
     };
-    std::vector<ModelTexture> model_textures;
-    // Index into model_textures of the material's base-colour map, or -1 when the
-    // model has none.
-    int32_t model_base_color_texture = -1;
 
-    // Number of primitives in the loaded model.
-    uint32_t model_meshes = 0;
+    // One entry per glTF the scene references.
+    //
+    // The path is what ties a MeshDesc or a TextureRef to its contents: empty means the renderer's
+    // built-in model, and a scene that names no path means that one. An index into this list
+    // instead would be a second numbering system next to the file's own name, and the two would
+    // have to be kept in step by hand.
+    struct Model
+    {
+        std::string path;
+        std::vector<ModelTexture> textures;
+        // Index into textures of the material's base-colour map, or -1 when it has none.
+        int32_t base_color_texture = -1;
+        // Primitives this model contributes, in the order a builder emits them.
+        uint32_t meshes = 0;
+    };
+    std::vector<Model> models;
+
+    const Model* find_model(const std::string& path) const
+    {
+        for (const Model& model : models)
+        {
+            if (model.path == path)
+            {
+                return &model;
+            }
+        }
+        return nullptr;
+    }
+
+    // The model a reference with no path names. It is the first entry, so a scene written before
+    // models were addressable keeps meaning what it always did.
+    const Model* builtin_model() const { return models.empty() ? nullptr : &models.front(); }
+
+    // Primitives the built-in model contributes: what a builder that names no model means.
+    uint32_t model_meshes() const
+    {
+        const Model* model = builtin_model();
+        return model == nullptr ? 0 : model->meshes;
+    }
+
+    // What every model contributes together, which is what the bindless budget is spent on.
+    uint32_t model_texture_count() const
+    {
+        uint32_t total = 0;
+        for (const Model& model : models)
+        {
+            total += static_cast<uint32_t>(model.textures.size());
+        }
+        return total;
+    }
 };
 
 // Texture references by kind, so a scene body names the surface it wants rather
 // than an index whose meaning depends on table order.
 TextureRef procedural_ref(uint32_t kind);
+// A texture from a model's own set. An empty path names the built-in model.
+TextureRef model_texture_ref(const std::string& model_path, uint32_t slot);
 TextureRef model_texture_ref(uint32_t slot);
 
 // The curated material-and-lighting showcase, ported from the handwritten scene.
 SceneData build_demo_scene_data(const SceneContentInfo& content);
+
+// The scene that exercises the hybrid path's own decisions rather than its throughput: one
+// instance per feature that a wrong implementation would still render plausibly -- a masked
+// material, a blended one, an emitter, a non-uniformly scaled instance carrying a normal map,
+// and overlapping point lights. Deterministic, and small enough to compare two runs by eye.
+SceneData build_hybrid_scene_data(const SceneContentInfo& content);
 
 // Synthetic benchmark scene of `object_count` instances. Geometry is reused, so
 // the load lands on instancing, culling, lighting and the transparent sort rather

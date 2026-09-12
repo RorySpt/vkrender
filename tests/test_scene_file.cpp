@@ -100,6 +100,9 @@ bool same_scene(const SceneData& a, const SceneData& b, std::string& where)
         if (!same_vec4(x.base_color, y.base_color) || !same_float(x.metallic, y.metallic) ||
             !same_float(x.roughness, y.roughness) || !same_float(x.normal_strength, y.normal_strength) ||
             !same_float(x.emissive, y.emissive) || x.has_alpha != y.has_alpha ||
+            // The resolved mode and its threshold travel with the material now; a round trip
+            // that dropped either would change which pipeline draws it.
+            effective_alpha_mode(x) != effective_alpha_mode(y) || !same_float(x.alpha_cutoff, y.alpha_cutoff) ||
             !same_texture_ref(x.base_color_texture, y.base_color_texture))
         {
             where = "materials[" + std::to_string(i) + "]";
@@ -187,9 +190,11 @@ SceneContentInfo demo_content()
 {
     SceneContentInfo content;
     content.procedural_textures = ProceduralTexture::Count;
-    content.model_textures.resize(6);
-    content.model_base_color_texture = 0;
-    content.model_meshes = 1;
+    SceneContentInfo::Model model;
+    model.textures.resize(6);
+    model.base_color_texture = 0;
+    model.meshes = 1;
+    content.models.push_back(std::move(model));
     return content;
 }
 
@@ -468,7 +473,8 @@ void test_manager_preserves_instance_order_and_materials()
             return;
         }
         if (runtime.params.y != material.metallic || runtime.params.z != material.roughness ||
-            runtime.params.w != material.emissive || runtime.material_params.x != material.normal_strength)
+            runtime.params.w != material.emissive || runtime.material_params.x != material.normal_strength ||
+            runtime.material_params.y != material.alpha_cutoff || runtime.alpha_mode != effective_alpha_mode(material))
         {
             ++failures;
             std::printf("FAIL instances[%zu]: material params mismatch\n", content_index);

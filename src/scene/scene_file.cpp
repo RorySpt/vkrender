@@ -8,6 +8,14 @@
 namespace vkengine
 {
 
+// The scene format this build writes and the newest it reads.
+//
+// Version 2 added the material's alpha_mode/alpha_cutoff. It is a compatible addition --
+// a version 1 file simply does not carry them, and the legacy has_alpha flag still means
+// what it always did -- so the version exists to refuse a *newer* file, not to branch on
+// behaviour here.
+inline constexpr uint32_t kSceneFormatVersion = 2;
+
 namespace
 {
 
@@ -198,7 +206,7 @@ namespace
         // light type or made a typo.
         template <typename Enum>
         bool enum_field(const Json& object, const char* key, const std::string& path, Enum& out,
-                        const std::initializer_list<std::pair<const char*, Enum>>& names)
+                        const std::pair<const char*, Enum>* names, size_t count)
         {
             if (!object.contains(key))
             {
@@ -207,20 +215,31 @@ namespace
             const Json& value = object.at(key);
             if (!value.is_string())
             {
-                error(path + "." + key, "expected one of the names " + name_list(names) + " (not a number)");
+                error(path + "." + key, "expected one of the names " + name_list(names, count) + " (not a number)");
                 return false;
             }
             const std::string text = value.get<std::string>();
-            for (const auto& [name, enum_value] : names)
+            for (size_t i = 0; i < count; ++i)
             {
-                if (text == name)
+                if (text == names[i].first)
                 {
-                    out = enum_value;
+                    out = names[i].second;
                     return true;
                 }
             }
-            error(path + "." + key, "'" + text + "' is not one of " + name_list(names));
+            error(path + "." + key, "'" + text + "' is not one of " + name_list(names, count));
             return false;
+        }
+
+        // The list form forwards, for the call sites whose names are written out where they are
+        // used. A table the caller owns should be passed whole instead: the procedural pattern
+        // names used to be spelled out one index at a time here, and the copy stopped one entry
+        // short of the table -- so the last pattern could be written to a file but never read back.
+        template <typename Enum>
+        bool enum_field(const Json& object, const char* key, const std::string& path, Enum& out,
+                        const std::initializer_list<std::pair<const char*, Enum>>& names)
+        {
+            return enum_field(object, key, path, out, names.begin(), names.size());
         }
 
         bool required_object_array(const Json& root, const char* key, std::vector<Json>& out)
@@ -249,17 +268,16 @@ namespace
 
     private:
         template <typename Enum>
-        static std::string name_list(const std::initializer_list<std::pair<const char*, Enum>>& names)
+        static std::string name_list(const std::pair<const char*, Enum>* names, size_t count)
         {
             std::string text;
-            for (const auto& [name, value] : names)
+            for (size_t i = 0; i < count; ++i)
             {
-                (void)value;
                 if (!text.empty())
                 {
                     text += ", ";
                 }
-                text += name;
+                text += names[i].first;
             }
             return text;
         }
@@ -289,10 +307,10 @@ namespace
     // Pattern names, so a material says "checker" rather than 1. The ids are declared in
     // scene_data.hpp; this is the name table for them.
     constexpr std::pair<const char*, ProceduralTexture::Id> kProceduralNames[] = {
-        {"checker", ProceduralTexture::Checker}, {"stripes", ProceduralTexture::Stripes},
-        {"rings", ProceduralTexture::Rings},     {"noise", ProceduralTexture::Noise},
-        {"ground", ProceduralTexture::Ground},   {"normal_map", ProceduralTexture::NormalMap},
-        {"neutral", ProceduralTexture::Neutral},
+        {"checker", ProceduralTexture::Checker},      {"stripes", ProceduralTexture::Stripes},
+        {"alpha_mask", ProceduralTexture::AlphaMask}, {"rings", ProceduralTexture::Rings},
+        {"noise", ProceduralTexture::Noise},          {"ground", ProceduralTexture::Ground},
+        {"normal_map", ProceduralTexture::NormalMap}, {"neutral", ProceduralTexture::Neutral},
     };
 
     const char* procedural_name(ProceduralTexture::Id id)
@@ -322,11 +340,14 @@ namespace
 
     void read_mesh(Reader& reader, const Json& object, const std::string& path, MeshDesc& mesh)
     {
-        reader.check_known_keys(object, path, {"source", "model_mesh", "bounds_center", "bounds_radius"});
+        reader.check_known_keys(object, path,
+                                {"source", "model", "model_mesh", "bounds_center", "bounds_radius"});
         reader.enum_field(object, "source", path, mesh.source,
                           {{kMeshSources[0].first, kMeshSources[0].second},
                            {kMeshSources[1].first, kMeshSources[1].second},
                            {kMeshSources[2].first, kMeshSources[2].second}});
+        // Which glTF, relative to the asset directory. Absent means the built-in model.
+        reader.string_field(object, "model", path, mesh.model_path, mesh.model_path);
         reader.unsigned_int(object, "model_mesh", path, mesh.model_mesh, mesh.model_mesh);
         reader.vec3(object, "bounds_center", path, mesh.bounds_center);
         reader.number(object, "bounds_radius", path, mesh.bounds_radius, mesh.bounds_radius);
@@ -334,7 +355,7 @@ namespace
 
     void read_texture_ref(Reader& reader, const Json& object, const std::string& path, TextureRef& ref)
     {
-        reader.check_known_keys(object, path, {"source", "pattern", "slot"});
+        reader.check_known_keys(object, path, {"source", "pattern", "slot", "model"});
         TextureRef::Source source = ref.source;
         if (reader.enum_field(object, "source", path, source,
                               {{kTextureSources[0].first, kTextureSources[0].second},
@@ -351,14 +372,7 @@ namespace
                 // A pattern is named, not numbered: the ids are semantic and a bare index
                 // would be unreadable in a file.
                 ProceduralTexture::Id pattern = ProceduralTexture::Neutral;
-                if (reader.enum_field(object, "pattern", path, pattern,
-                                      {{kProceduralNames[0].first, kProceduralNames[0].second},
-                                       {kProceduralNames[1].first, kProceduralNames[1].second},
-                                       {kProceduralNames[2].first, kProceduralNames[2].second},
-                                       {kProceduralNames[3].first, kProceduralNames[3].second},
-                                       {kProceduralNames[4].first, kProceduralNames[4].second},
-                                       {kProceduralNames[5].first, kProceduralNames[5].second},
-                                       {kProceduralNames[6].first, kProceduralNames[6].second}}))
+                if (reader.enum_field(object, "pattern", path, pattern, kProceduralNames, std::size(kProceduralNames)))
                 {
                     ref.index = pattern;
                 }
@@ -375,6 +389,9 @@ namespace
                 break;
             }
             case TextureRef::Source::Model:
+                // Which glTF the texture comes from. Absent means the built-in model, which is
+                // what a file written before models were addressable meant.
+                reader.string_field(object, "model", path, ref.path, ref.path);
                 reader.unsigned_int(object, "slot", path, ref.index, ref.index);
                 break;
             case TextureRef::Source::File:
@@ -385,15 +402,36 @@ namespace
 
     void read_material(Reader& reader, const Json& object, const std::string& path, MaterialDesc& material)
     {
-        reader.check_known_keys(
-            object, path,
-            {"base_color", "metallic", "roughness", "normal_strength", "emissive", "has_alpha", "base_color_texture"});
+        reader.check_known_keys(object, path,
+                                {"base_color", "metallic", "roughness", "normal_strength", "emissive", "has_alpha",
+                                 "alpha_mode", "alpha_cutoff", "base_color_texture"});
         reader.vec4(object, "base_color", path, material.base_color);
         reader.number(object, "metallic", path, material.metallic, material.metallic);
         reader.number(object, "roughness", path, material.roughness, material.roughness);
         reader.number(object, "normal_strength", path, material.normal_strength, material.normal_strength);
         reader.number(object, "emissive", path, material.emissive, material.emissive);
+        reader.number(object, "alpha_cutoff", path, material.alpha_cutoff, material.alpha_cutoff);
         reader.boolean(object, "has_alpha", path, material.has_alpha, material.has_alpha);
+        // A named mode is the authority; the legacy flag below is only what a file written
+        // before alpha_mode existed carries. The two are kept in step here so no reader of
+        // the resulting MaterialDesc has to know which form the file used.
+        if (object.contains("alpha_mode"))
+        {
+            std::string mode_name;
+            if (reader.string_field(object, "alpha_mode", path, mode_name, std::string()) && !mode_name.empty())
+            {
+                AlphaMode mode = AlphaMode::Opaque;
+                if (parse_alpha_mode(mode_name, mode))
+                {
+                    material.alpha_mode = mode;
+                    material.has_alpha = mode == AlphaMode::Blend;
+                }
+                else
+                {
+                    reader.error(path + ".alpha_mode", "expected one of \"opaque\", \"mask\", \"blend\"");
+                }
+            }
+        }
         if (object.contains("base_color_texture"))
         {
             if (!object.at("base_color_texture").is_object())
@@ -479,6 +517,12 @@ namespace
                 break;
             case TextureRef::Source::Model:
                 object["source"] = "model";
+                // Written only when it names something: a file that means the built-in model
+                // should read as not naming one.
+                if (!ref.path.empty())
+                {
+                    object["model"] = ref.path;
+                }
                 object["slot"] = ref.index;
                 break;
             case TextureRef::Source::File:
@@ -600,6 +644,18 @@ SceneLoadResult scene_from_json(const std::string& text)
 
     reader.check_known_keys(root, "", {"format_version", "meshes", "materials", "instances", "lights", "motions"});
 
+    // A file from a newer format is refused rather than read for the fields this build
+    // happens to know: the ones it does not know are exactly the ones that would change
+    // the image, and "it loaded, but not quite" is the failure mode this avoids.
+    uint32_t format_version = 1;
+    reader.unsigned_int(root, "format_version", "", format_version, 1);
+    if (format_version > kSceneFormatVersion)
+    {
+        reader.error("format_version",
+                     "scene format version " + std::to_string(format_version) +
+                         " is newer than this build understands (up to " + std::to_string(kSceneFormatVersion) + ")");
+    }
+
     // ---- meshes ----
     std::vector<Json> meshes;
     if (reader.required_object_array(root, "meshes", meshes))
@@ -697,7 +753,7 @@ SceneLoadResult load_scene_file(const std::string& path)
 std::string scene_to_json(const SceneData& scene)
 {
     Json root;
-    root["format_version"] = 1;
+    root["format_version"] = kSceneFormatVersion;
 
     // `setprecision` matters: the round trip has to be exact, and the default
     // six significant digits loses the low bits of a float.
@@ -715,6 +771,11 @@ std::string scene_to_json(const SceneData& scene)
                 break;
             case MeshDesc::Source::Model:
                 object["source"] = "model";
+                // Only when it names something; see write_texture_ref.
+                if (!mesh.model_path.empty())
+                {
+                    object["model"] = mesh.model_path;
+                }
                 break;
         }
         object["model_mesh"] = mesh.model_mesh;
@@ -732,7 +793,14 @@ std::string scene_to_json(const SceneData& scene)
         object["roughness"] = material.roughness;
         object["normal_strength"] = material.normal_strength;
         object["emissive"] = material.emissive;
-        object["has_alpha"] = material.has_alpha;
+        // The resolved mode, not the raw fields: a material that only carried the legacy
+        // flag is written back naming what it actually rendered as, so a reader no longer
+        // has to reproduce the fallback rule to know whether this blends.
+        const AlphaMode alpha_mode = effective_alpha_mode(material);
+        object["alpha_mode"] = alpha_mode_name(alpha_mode);
+        object["alpha_cutoff"] = material.alpha_cutoff;
+        // Kept in step for readers written before alpha_mode existed.
+        object["has_alpha"] = alpha_mode == AlphaMode::Blend;
         object["base_color_texture"] = write_texture_ref(material.base_color_texture);
         root["materials"].push_back(object);
     }

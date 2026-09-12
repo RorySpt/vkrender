@@ -40,25 +40,43 @@ float dither(vec2 position) {
     return fract(52.9829189 * fract(dot(position, vec2(0.06711056, 0.00583715))));
 }
 
+// Color grading: contrast + saturation on the tonemapped result.
+//
+// A function rather than inline code because the sharpening below needs it too: what it clips
+// against has to be in the same domain as the value being clipped, and grading only one of the two
+// would leave the clip either inert or over-tight by exactly the contrast factor.
+vec3 grade(vec3 mapped) {
+    vec3 c = (mapped - 0.5) * pc.grade.x + 0.5; // contrast
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return mix(vec3(luma), c, pc.grade.y); // saturation
+}
+
 void main() {
     vec2 texel = 1.0 / vec2(textureSize(uSceneColor, 0));
-    vec3 mapped = present_color(inUv);
+    vec3 c = grade(present_color(inUv));
 
-    // Color grading: contrast + saturation on the tonemapped result.
-    vec3 c = mapped;
-    c = (c - 0.5) * pc.grade.x + 0.5; // contrast
-    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    c = mix(vec3(luma), c, pc.grade.y); // saturation
-
-    // Sharpen: unsharp mask in the same (tonemapped) domain as the image, so
-    // the high-pass detail is computed against what is actually displayed.
+    // Sharpen: unsharp mask in the same (tonemapped) domain as the image, so the high-pass
+    // detail is computed against what is actually displayed.
+    //
+    // The result is clipped to the range its own neighborhood actually contains. An unsharp mask
+    // overshoots at a step edge by construction -- that is what makes it read as sharp -- and a
+    // silhouette *is* a step, so the overshoot there is a bright line on one side of the edge and
+    // a dark one on the other. That is the black-and-white hatching along outlines: not detail
+    // being restored, but the edge ringing.
     if (pc.sharpen.x > 0.0) {
         vec3 sum = vec3(0.0);
-        for (int dy = -1; dy <= 1; ++dy)
-            for (int dx = -1; dx <= 1; ++dx)
-                sum += present_color(inUv + vec2(dx, dy) * texel);
+        vec3 lo = c;
+        vec3 hi = c;
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                vec3 neighbor = grade(present_color(inUv + vec2(dx, dy) * texel));
+                sum += neighbor;
+                lo = min(lo, neighbor);
+                hi = max(hi, neighbor);
+            }
+        }
         vec3 blurred = sum / 9.0;
-        c += (mapped - blurred) * pc.sharpen.x;
+        c = clamp(c + (c - blurred) * pc.sharpen.x, lo, hi);
     }
 
     c = max(c, 0.0);

@@ -10,7 +10,19 @@ namespace vkengine
 enum class ResourceUsage
 {
     ColorWrite, // color attachment (write)
+    // Color attachment whose contents are loaded before being written (LOAD_OP_LOAD). The
+    // load is a read of the attachment, and a barrier that named only
+    // COLOR_ATTACHMENT_WRITE would leave it outside the dependency: the earlier write's
+    // results are then not guaranteed visible to the load. The ui pass needs this -- it
+    // draws the overlay over the post pass's output.
+    ColorLoadWrite,
     DepthWrite, // depth attachment (write)
+    // Depth attachment read by the depth test without writing it: the hybrid path's
+    // colour passes (forward opaque, transparent) run against the depth a prepass or the
+    // G-Buffer pass already produced. Distinct from DepthRead, which is a *sampled* read
+    // in a shader: this one is the early/late-fragment-test stage reading the attachment,
+    // and a barrier that named only the fragment-shader stage would not order it.
+    DepthTestRead,
     ShaderRead, // sampled in a shader (read)
     DepthRead, // depth image sampled as a shadow map (read)
     ShaderWrite, // storage image written by a compute shader (imageStore)
@@ -23,6 +35,10 @@ enum class BufferUsage
 {
     StorageRead, // SSBO read in a shader
     StorageWrite, // SSBO written by a shader
+    // SSBO a shader both reads and writes -- the transparent cull walks the draw list the
+    // CPU wrote and writes back the entries a decision emptied. Declaring only the write
+    // would barrier for SHADER_STORAGE_WRITE alone and leave the reads unordered.
+    StorageReadWrite,
     IndirectRead, // read by an indirect draw (command and/or count buffer)
     TransferWrite // vkCmdFillBuffer / vkCmdCopy* destination
 };
@@ -50,11 +66,26 @@ inline UsageSpec usage_spec(ResourceUsage usage)
             s.access = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
             s.is_write = true;
             break;
+        case ResourceUsage::ColorLoadWrite:
+            s.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            s.stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            s.access = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            s.is_write = true;
+            break;
         case ResourceUsage::DepthWrite:
             s.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             s.stage = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
             s.access = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
             s.is_write = true;
+            break;
+        case ResourceUsage::DepthTestRead:
+            // The read-only layout is what makes the attachment usable as a test source
+            // while it is bound: a writable depth layout in a graphics pipeline whose
+            // depth write is disabled is a state Vulkan rejects.
+            s.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+            s.stage = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+            s.access = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+            s.is_write = false;
             break;
         case ResourceUsage::ShaderRead:
             s.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -114,6 +145,11 @@ inline UsageSpec usage_spec_buffer(BufferUsage usage)
         case BufferUsage::StorageWrite:
             s.stage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             s.access = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            s.is_write = true;
+            break;
+        case BufferUsage::StorageReadWrite:
+            s.stage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            s.access = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
             s.is_write = true;
             break;
         case BufferUsage::IndirectRead:

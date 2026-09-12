@@ -50,7 +50,13 @@ namespace ProceduralTexture
         Ground = 4, // low-contrast warm gray tiles with a faint grid
         NormalMap = 5, // tangent-space brick bump (linear, never colour-decoded)
         Neutral = 6, // clean neutral albedo for smooth material studies
-        Count = 7,
+        // A hard-edged disc in the alpha channel, opaque inside and transparent outside.
+        //
+        // It exists because every other procedural pattern is fully opaque, and an alpha test
+        // against a fully opaque texture passes whichever way it is wired: a material that
+        // discards everything and one that discards nothing look the same as one that is correct.
+        AlphaMask = 7,
+        Count = 8,
     };
 } // namespace ProceduralTexture
 
@@ -67,7 +73,15 @@ struct MeshDesc
     };
 
     Source source = Source::BuiltinCube;
-    // Model primitive index within the loaded glTF, for Source::Model.
+    // Which glTF this mesh comes from, relative to the asset directory, for Source::Model.
+    //
+    // Empty means the renderer's built-in model, which is what a scene written before models were
+    // addressable meant. It is a path rather than an index into a table because the table would be
+    // a second numbering system next to the file's own name, and anything that has to reconcile
+    // the two gets it wrong in a way nothing reports -- the same argument the material's texture
+    // reference already makes.
+    std::string model_path;
+    // Model primitive index within that glTF, for Source::Model.
     uint32_t model_mesh = 0;
     // Local-space bounding sphere. It travels with the content because culling
     // needs it before any geometry is resident; the runtime does not recompute it.
@@ -89,13 +103,62 @@ struct TextureRef
     };
 
     Source source = Source::Procedural;
-    uint32_t index = 0; // procedural pattern id, or slot in the model's textures
-    std::string path; // File only
+    uint32_t index = 0; // procedural pattern id, or slot in that model's own textures
+    // File: where the texture is. Model: which glTF it comes from, empty for the built-in one.
+    std::string path;
 };
 
 // ---------------------------------------------------------------------------
 // Materials and instances
 // ---------------------------------------------------------------------------
+
+// How a material's alpha is interpreted.
+//
+// Three modes rather than the single has_alpha bool they replace, because each one is a
+// different pipeline rather than a different value: Opaque never samples alpha at all,
+// Mask discards whole fragments before anything is written (so it belongs in the
+// G-Buffer and shadow passes, where a discarded fragment must leave no depth behind),
+// and Blend is not in either of those passes -- it is drawn last, against their depth.
+enum class AlphaMode : uint32_t
+{
+    Opaque = 0,
+    Mask = 1,
+    Blend = 2,
+};
+
+inline const char* alpha_mode_name(AlphaMode mode)
+{
+    switch (mode)
+    {
+        case AlphaMode::Mask:
+            return "mask";
+        case AlphaMode::Blend:
+            return "blend";
+        case AlphaMode::Opaque:
+        default:
+            return "opaque";
+    }
+}
+
+inline bool parse_alpha_mode(const std::string& text, AlphaMode& out)
+{
+    if (text == "opaque")
+    {
+        out = AlphaMode::Opaque;
+        return true;
+    }
+    if (text == "mask")
+    {
+        out = AlphaMode::Mask;
+        return true;
+    }
+    if (text == "blend")
+    {
+        out = AlphaMode::Blend;
+        return true;
+    }
+    return false;
+}
 
 struct MaterialDesc
 {
@@ -108,9 +171,13 @@ struct MaterialDesc
     // HDR radiance multiplier. A positive value renders the material unlit at this
     // radiance, which is how light fixtures and translucent accents are authored.
     float emissive = 0.0f;
-    // Whether the material needs alpha blending. Explicit rather than inferred from
-    // base_color.a: a transparent material is a pipeline and sort decision, and
-    // encoding it in a colour channel makes "temporarily opaque" a colour edit.
+    // How alpha is interpreted; see AlphaMode. This is the field the renderer routes on.
+    AlphaMode alpha_mode = AlphaMode::Opaque;
+    // The threshold AlphaMode::Mask discards below. Unused by the other two modes.
+    float alpha_cutoff = 0.5f;
+    // Superseded by alpha_mode, and kept because scene files written before it carry this
+    // instead. A file that names no mode and sets this means "blend"; see
+    // effective_alpha_mode, which is what turns either form into the one answer.
     bool has_alpha = false;
     // Which texture this material's albedo comes from. Inline rather than an index
     // into a table: a table index is a second numbering system next to the texture's
@@ -120,6 +187,31 @@ struct MaterialDesc
     // the renderer's business.
     TextureRef base_color_texture{};
 };
+
+// The alpha mode a material is actually rendered with.
+//
+// Two legacy forms have to keep meaning what they meant, and both are decided here rather
+// than at each use site so the CPU sort and the GPU pipelines cannot disagree:
+//
+//   * has_alpha set, no mode named   -> Blend. That is what the flag has always meant.
+//   * base colour with alpha < 1, and no flag either -> Blend. This is what the renderer
+//     actually did before alpha_mode existed (it sorted on base_color.a), so treating it
+//     as opaque now would change the image of every scene already written that way.
+//
+// A named mode wins unless it is Opaque: Opaque combined with a translucent base colour is
+// a contradiction, and the transparent reading is the one that keeps the image.
+inline AlphaMode effective_alpha_mode(const MaterialDesc& material)
+{
+    if (material.alpha_mode != AlphaMode::Opaque)
+    {
+        return material.alpha_mode;
+    }
+    if (material.has_alpha || material.base_color.a < 1.0f)
+    {
+        return AlphaMode::Blend;
+    }
+    return AlphaMode::Opaque;
+}
 
 struct InstanceDesc
 {
