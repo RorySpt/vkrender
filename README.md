@@ -213,7 +213,14 @@ before it is used to prove anything:
   -- and it is not MSAA (948 at `--samples 1`) or the depth resolve (building the pyramid from the
   farthest of four samples instead of sample zero: 1056). It is also not a case of the culled
   instances having been visible, since a visible opaque fragment would have written depth and the
-  depth buffer does not move. That is where the trail currently ends.
+  depth buffer does not move. Raising the occlusion bias was tried and is not a clean explanation
+  either: at 50000 objects it drives the difference to exactly zero by a bias of 0.15 (for 2.9%
+  fewer rejections), but at 5000 objects the number does not move at all (57 at both 0.01 and 0.15)
+  and at 20000 it only falls from 737 to 14. So there are at least two parts to it, one of which the
+  bias does not touch. What would settle it is exporting the rejected instances' screen rectangles
+  next to their real footprints and seeing which side of the boundary those texels fall on; the
+  rectangle formula itself is conservative by inspection (`r*f/(z-r)`, larger than the exact
+  projection), so the suspect is elsewhere in the chain.
 
 ## Installing and packaging
 
