@@ -283,6 +283,11 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
     // four times.
     const bool no_chunk_cull = env_enabled("VKENGINE_NO_CHUNK_CULL");
     const bool collect_stats = env_enabled("VKENGINE_CULL_STATS");
+    // Diagnostic: allocate every instance's draw command at its own slot and let the draw
+    // count say how many slots to read, instead of handing slots out with an atomic counter.
+    // The frame becomes reproducible (see the README on why it was not), at the cost of the
+    // draw issuing one command per instance instead of one per visible instance.
+    const bool deterministic = env_enabled("VKENGINE_DETERMINISTIC_ORDER");
 
     // Upload the per-view cull data. The planes and the matrices change whenever the
     // camera does, so this is per frame; the pass fills what it consumes rather than
@@ -367,8 +372,11 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
         VkDescriptorSet sets[2] = {frame.object_set, slot_set};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.layout(), 0, 2, sets, 0, nullptr);
 
-        // Reset this view's draw count before accumulating into it.
-        vkCmdFillBuffer(cmd, cull.count, 0, sizeof(uint32_t), 0);
+        // Reset this view's draw count before accumulating into it -- except in
+        // deterministic mode, where nothing accumulates into it: the count is the number of
+        // slots the draw should read, which is every instance, and empty commands for the
+        // rejected ones are already in place.
+        vkCmdFillBuffer(cmd, cull.count, 0, sizeof(uint32_t), deterministic ? state.object_count : 0u);
         VkBufferMemoryBarrier2 reset_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
         reset_barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
         reset_barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -422,6 +430,8 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
         pc.collect_stats = collect_stats ? 1 : 0;
         pc.count_hiz = (pc.use_hiz != 0) ? 1 : 0;
         pc.stats_base = view * kCullStatCount;
+        pc.deterministic = deterministic ? 1 : 0;
+        pc.object_count = state.object_count;
         if (pc.collect_stats != 0)
         {
             // Zero this view's counters before accumulating into them. Only its own block:

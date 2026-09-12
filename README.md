@@ -195,16 +195,25 @@ which is right for the depth, shadow and pyramid dumps and wrong here (a colour 
 happen to form a NaN decodes unequal to itself). Two things about this dump are worth knowing
 before it is used to prove anything:
 
-- **It is not always byte-reproducible, and the reason is draw order.** The cull pass allocates
-  the opaque draw slots with `atomicAdd` (`cull.comp.glsl`), so the order differs between runs;
-  where two instances sit at *exactly* the same depth, which of them wins is decided by that
-  order, and the depth buffer -- which agrees bit for bit -- cannot record it. Measured on two
-  runs of the same frozen configuration: 0 differing texels on the curated scene, 3 at 1000
-  instances, ~90 of 921600 at 20000 (isolated texels, mean channel delta ~5). With one sample
-  instead of four the same tie flips whole pixels instead of samples, which is why `--samples 1`
-  gives fewer differing texels that differ by more.
-- Therefore a colour comparison needs the noise floor of the same configuration measured next to
-  it, or a change that the depth dumps already cover exactly.
+- **Run-to-run it is not byte-reproducible, and that part is now explained and fixable.**
+  `VKENGINE_DETERMINISTIC_ORDER` makes two runs of one configuration identical in **0** of 921600
+  texels; without it they differ in 96-132. The cause is the obvious one once measured: the cull
+  pass hands out draw slots with an atomic counter, so the draw order varies between runs, and
+  where two instances sit at *exactly* the same depth the winner -- and therefore the colour -- is
+  decided by that order. The depth buffer cannot record it, because both surfaces are at the same
+  depth. The flag fixes it by giving every instance its own slot (rejected ones write an empty
+  command) at a cost of 1.07 ms of a 13.7 ms frame at 50000 objects.
+- **Systematically, the occlusion culling moves ~0.1% of the texels a few LSB, and that is not
+  explained.** With the order fixed, one frozen 50000-object frame culled and the same frame
+  unculled still differ in 954 texels (up to 39 LSB in a channel) while the depth and shadow
+  buffers are byte-identical. Splitting the two halves of the culling says where it is: the
+  **cascade** decisions change **0** texels (their only visible product is the shadow map, which
+  is identical), and the **camera view's** decisions change 1219. It is not the temporal or screen
+  filters -- bypassing TAA raises it to 2012 and disabling SSAO to 1674, so those were masking it
+  -- and it is not MSAA (948 at `--samples 1`) or the depth resolve (building the pyramid from the
+  farthest of four samples instead of sample zero: 1056). It is also not a case of the culled
+  instances having been visible, since a visible opaque fragment would have written depth and the
+  depth buffer does not move. That is where the trail currently ends.
 
 ## Installing and packaging
 
@@ -473,6 +482,7 @@ becoming 0 (`VKENGINE_LOD_THRESHOLD=of` is ignored rather than disabling the LOD
 | `VKENGINE_NO_HIZ` | Turns the occlusion decisions off for every view. The pyramids and the decisions are still computed, so a run with and without it differs in exactly one thing: whether the decisions are applied. This is how "the draw list shrank" and "what was drawn did not change" are measured separately. |
 | `VKENGINE_NO_HIZ_CASCADE` | Turns the decisions off for the shadow cascades only, leaving the camera's exactly as it was. This is how a change in the shadow pass is attributed to the cascade decisions rather than to the camera's. |
 | `VKENGINE_NO_HIZ_TRANSPARENT` | Turns the decisions off for the transparent draw list only, leaving the camera's opaque ones and the cascades' exactly as they were. This is how a change in the transparent pass is attributed to the transparent decisions rather than to the camera's. |
+| `VKENGINE_DETERMINISTIC_ORDER` | Writes every instance's draw command at its own slot and lets the draw count say how many slots to read, instead of handing slots out with an atomic counter. The frame becomes reproducible -- two runs of the same configuration differ in **0** of 921600 texels, against 96-132 without it -- because the visible-surface decision between two instances at *exactly* the same depth is made by draw order, and an order that comes from a race makes the colour follow the race. It costs the draw issuing one command per instance instead of one per visible instance: +0.60 ms on the scene pass and +0.44 ms on the shadow pass at 50000 objects (+1.07 ms, 7.8% of the frame). A diagnostic for now; the reason to make it the default would be a colour comparison that is exact rather than bounded. |
 | `VKENGINE_HIZ_COUNT_ONLY` | Counts the decisions without applying them, for every view. Every instance is then drawn, which separates "is the decision right" from "what do the rejections do to the depth they were decided from". |
 | `VKENGINE_HIZ_IGNORE_MOTION` | Applies a decision even to instances that have left the sphere it was certified about -- the thing the containment check exists to prevent. It is how that check's cost is measured (`docs/scene_architecture.md` stage 8). |
 | `VKENGINE_HIZ_MOTION_MARGIN` | Multiple of an instance's observed per-frame displacement that the occlusion decision adds to its radius, i.e. how much room the certified region is given to grow before the cull pass applies the decision. `2` by default, which at the scene's motion rates always covers the one frame in between: with it, `withheld_moved` is 0 and the "left the region" branch never runs. `0` certifies the instance's current sphere only, so any instance that moves is withheld instead of dropped (measured: 7907 of the camera view's decisions at 50000 objects, 4017/3761/4168 in the three cascades) -- which is how that branch is exercised and its conservatism verified rather than assumed. |

@@ -40,8 +40,15 @@ public:
         int32_t use_hiz = 1; // 0 = ignore the decisions, 1 = apply them, 2 = count only
         int32_t count_hiz = 0; // 1 = count this view's applied decisions
         uint32_t stats_base = 0; // first counter of this view's block, in cullStats
+        // 1 = write every instance's command at its own slot and let the draw count say how
+        // many slots to read, instead of compacting with the atomic counter. The draw order is
+        // then a function of the scene rather than of the race, which is what makes a frame
+        // reproducible: two instances at exactly equal depth are decided by draw order, and an
+        // order that depends on a race makes the colour depend on one too.
+        int32_t deterministic = 0;
+        uint32_t object_count = 0; // instances to process; the dispatch's tail is padding
     };
-    static_assert(sizeof(CullPC) == 48);
+    static_assert(sizeof(CullPC) == 56);
 
     // Byte size of the push-constant range this pass needs; checked against the device
     // limit before the pipeline is created.

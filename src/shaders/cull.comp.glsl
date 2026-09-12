@@ -63,8 +63,30 @@ layout(push_constant, std430) uniform CullPC {
                       // 3 = apply them to moved instances too (a diagnostic)
     int  count_hiz;   // 1 = count this view's applied decisions in cullStats[stats_base + 6]
     uint stats_base;  // first counter of this view's block in cullStats
-    // 48 bytes of members, 12 words. The C++ side has a static_assert on the same number.
+    // 1 = write every instance's command at its own slot and let the draw count say how many
+    // slots to read, instead of compacting with an atomic counter. The draw order is then
+    // fixed by the instance order rather than by whichever thread reached the counter first,
+    // which is what makes the frame reproducible: the visible-surface decision at two
+    // instances of *exactly* equal depth is made by draw order, so an order that depends on a
+    // race makes the colour depend on one too. Rejected instances write an empty command
+    // instead of leaving the slot alone.
+    int  deterministic;
+    uint object_count; // instances in the object array: the dispatch's tail is padded to a
+                       // multiple of the workgroup, and those invocations must not run
+    // 56 bytes of members, 14 words. The C++ side has a static_assert on the same number.
 } pc;
+
+// An indirect command that draws nothing. In deterministic mode every rejected instance
+// writes one, so the slot it owns holds a decision rather than last frame's command.
+void emitEmpty(uint i) {
+    DrawCommand empty;
+    empty.indexCount = 0u;
+    empty.instanceCount = 0u;
+    empty.firstIndex = 0u;
+    empty.vertexOffset = 0;
+    empty.firstInstance = i;
+    indirects[nonuniformEXT(pc.view_index)].commands[i] = empty;
+}
 
 bool sphereVisible(vec3 center, float radius) {
     for (int i = 0; i < 6; ++i) {
@@ -143,6 +165,14 @@ bool centreOccluded(vec3 centre, float radius, out float centre_distance) {
 
 void main() {
     uint i = gl_GlobalInvocationID.x;
+    // The dispatch is rounded up to a whole workgroup, so the last one can name slots past
+    // the object array. Those slots hold whatever the capacity slack holds -- and the guard
+    // is not cosmetic: the slack is zero-initialised, which reads as an instance at the
+    // origin with color.a == 0, and until this guard existed those invocations were counted
+    // in the funnel's `transparent` bucket instead of not being counted at all.
+    if (i >= pc.object_count) {
+        return;
+    }
     ObjectData obj = objects[i];
 
     if (pc.collect_stats != 0) {
@@ -162,6 +192,7 @@ void main() {
                 if (pc.collect_stats != 0) {
                     atomicAdd(cullStats[pc.stats_base + 1u], 1u);
                 }
+                if (pc.deterministic != 0) { emitEmpty(i); }
                 return;
             }
         }
@@ -173,12 +204,14 @@ void main() {
         if (pc.collect_stats != 0) {
             atomicAdd(cullStats[pc.stats_base + 3u], 1u);
         }
+        if (pc.deterministic != 0) { emitEmpty(i); }
         return;
     }
     if (!sphereVisible(obj.bounds.xyz, obj.bounds.w)) {
         if (pc.collect_stats != 0) {
             atomicAdd(cullStats[pc.stats_base + 2u], 1u);
         }
+        if (pc.deterministic != 0) { emitEmpty(i); }
         return;
     }
 
@@ -222,6 +255,7 @@ void main() {
                 // applies it outside the certified sphere as well, which is the diagnostic
                 // the containment check is measured against.
                 if (pc.use_hiz == 1 || pc.use_hiz == 3) {
+                    if (pc.deterministic != 0) { emitEmpty(i); }
                     return;
                 }
             } else if (pc.collect_stats != 0) {
@@ -232,7 +266,13 @@ void main() {
         }
     }
 
-    uint slot = atomicAdd(counts[nonuniformEXT(pc.view_index)].drawCount, 1);
+    // The slot this command goes in: the instance's own in deterministic mode, and the next
+    // free one from the atomic counter otherwise. Both are valid; the difference is whether
+    // the order the draws end up in is a function of the scene or a function of the race.
+    uint slot = i;
+    if (pc.deterministic == 0) {
+        slot = atomicAdd(counts[nonuniformEXT(pc.view_index)].drawCount, 1);
+    }
     MeshData mesh = meshes[obj.mesh_id];
     if (pc.use_lod != 0 && mesh.counts.w != 0xffffffffu) {
         float angularRadius = obj.bounds.w / max(length(pc.camera_pos.xyz - obj.bounds.xyz), 0.001);

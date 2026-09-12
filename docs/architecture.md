@@ -105,7 +105,18 @@ bounding spheres against one frustum per view and emits indexed indirect command
 the camera view (LOD-selecting, feeding the opaque and transparent draws) plus one
 view per shadow cascade, which culls against the light frustum and always uses
 full-detail geometry. Tiled light lists are built by compute and consumed by the
-scene fragment shader.
+scene fragment shader. Two details of how the commands are written matter beyond the
+culling itself. The dispatch is rounded up to a whole workgroup, so the shader skips
+invocations past the object count -- before that guard existed, those slots held the
+zero-initialised capacity slack, which reads as an instance at the origin with
+`color.a == 0` and was counted in the funnel's `transparent` bucket (50048 slots and
+7543 transparent at 50000 objects, against 50005 and 7500 with the guard). And slots
+are handed out with an atomic counter, so the draw order is a function of which
+invocation reached the counter first: that is invisible in the depth buffer (two
+instances at equal depth write the same value whichever order they come in) but not in
+the colour, where it decides which of them wins the pixel. `VKENGINE_DETERMINISTIC_ORDER`
+gives every instance its own slot instead, which makes a frame reproducible at the cost
+of the draw reading one command per instance (1.07 ms of a 13.7 ms frame at 50000).
 
 The camera view also carries an **occlusion decision**, and it is made at the *end* of the
 frame rather than the start. `HiZBuildPass` turns the scene pass's depth into a pyramid of
