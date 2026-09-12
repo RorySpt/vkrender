@@ -1,5 +1,6 @@
 #include "passes/passes.hpp"
 
+#include "core/env.hpp"
 #include "core/log.hpp"
 #include "core/vk_context.hpp"
 #include "core/vk_helpers.hpp"
@@ -278,10 +279,10 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
     const uint32_t groups = (state.object_count + kWorkgroup - 1) / kWorkgroup;
 
     // Read once per frame rather than once per view: these are diagnostics and switches,
-    // and re-reading the environment inside the view loop would be four syscalls for the
-    // same answer.
-    const bool no_chunk_cull = std::getenv("VKENGINE_NO_CHUNK_CULL") != nullptr;
-    const bool collect_stats = std::getenv("VKENGINE_CULL_STATS") != nullptr;
+    // and re-reading the environment inside the view loop would repeat the same lookup
+    // four times.
+    const bool no_chunk_cull = env_enabled("VKENGINE_NO_CHUNK_CULL");
+    const bool collect_stats = env_enabled("VKENGINE_CULL_STATS");
 
     // Upload the per-view cull data. The planes and the matrices change whenever the
     // camera does, so this is per frame; the pass fills what it consumes rather than
@@ -389,10 +390,7 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
         // Debug override: VKENGINE_LOD_THRESHOLD lets a run force the reduced mesh
         // everywhere (e.g. 99) or disable it entirely (0), without rebuilding.
         // Handy for judging LOD quality and for bisecting a suspected LOD artifact.
-        if (const char* override_value = std::getenv("VKENGINE_LOD_THRESHOLD"))
-        {
-            pc.lod_threshold = static_cast<float>(std::atof(override_value));
-        }
+        pc.lod_threshold = env_float("VKENGINE_LOD_THRESHOLD", pc.lod_threshold);
         pc.view_index = static_cast<int32_t>(view);
         // The coarse level runs for every view. It cannot reject something the object
         // test would have kept -- a cell's bounds enclose its members -- and
@@ -411,11 +409,11 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
             view == kVkCameraCullView
                 ? state.hiz_enabled
                 : (state.hiz_cascades_enabled && state.hiz_cascade_handles[view - 1] != kInvalidHandle);
-        pc.use_hiz = view_hiz ? (std::getenv("VKENGINE_HIZ_COUNT_ONLY") == nullptr ? 1 : 2) : 0;
+        pc.use_hiz = view_hiz ? (env_enabled("VKENGINE_HIZ_COUNT_ONLY") ? 2 : 1) : 0;
         // Diagnostic: apply decisions even to instances that moved since they were made,
         // which is what this design refuses to do by default. It exists to measure what the
         // guard buys (see docs/scene_architecture.md stage 7).
-        if (std::getenv("VKENGINE_HIZ_IGNORE_MOTION") != nullptr)
+        if (env_enabled("VKENGINE_HIZ_IGNORE_MOTION"))
         {
             pc.use_hiz = view_hiz ? 3 : 0;
         }
@@ -457,7 +455,7 @@ void CullPass::record(RecordContext& ctx, RenderState& state)
 // DepthCopyPass
 // ---------------------------------------------------------------------------
 
-void DepthCopyPass::create(Context& ctx, RenderState& state)
+void DepthCopyPass::create(Context& ctx, RenderState&)
 {
     ctx_ = &ctx;
 
@@ -587,7 +585,7 @@ namespace
 
 } // namespace
 
-void HiZBuildPass::create(Context& ctx, RenderState& state)
+void HiZBuildPass::create(Context& ctx, RenderState&)
 {
     ctx_ = &ctx;
     auto cs = compile_glsl(load_shader_file("hiz_build.comp.glsl"), VK_SHADER_STAGE_COMPUTE_BIT, "hiz_build.comp.glsl");
@@ -972,7 +970,7 @@ void HiZDecidePass::record(RecordContext& ctx, RenderState& state)
     VkDescriptorSet sets[2] = {state.frame->object_set, set};
     vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.layout(), 0, 2, sets, 0, nullptr);
 
-    const bool stats = std::getenv("VKENGINE_CULL_STATS") != nullptr;
+    const bool stats = env_enabled("VKENGINE_CULL_STATS");
     HiZDecidePC pc{};
     pc.view_count = static_cast<int32_t>(std::min(state.cull_view_count, kVkCullViewCount));
     pc.view_mask = view_mask;
@@ -1477,11 +1475,7 @@ void TaaPass::record(RecordContext& ctx, RenderState& state)
     // Static-pixel feedback. VKENGINE_TAA_FEEDBACK overrides it for diagnosis: a
     // low value (0) bypasses history entirely, which separates "the current frame
     // is wrong" from "history accumulation is wrong".
-    float feedback = 0.96f;
-    if (const char* override_value = std::getenv("VKENGINE_TAA_FEEDBACK"))
-    {
-        feedback = static_cast<float>(std::atof(override_value));
-    }
+    const float feedback = env_float("VKENGINE_TAA_FEEDBACK", 0.96f);
     // Mirrors the push_constant block in taa.frag.glsl: the feedback/AO/jitter
     // vector plus the near/far planes the shader needs to linearize the depth it
     // uses for the disocclusion test.
@@ -1800,7 +1794,7 @@ void SsaoPass::record(RecordContext& ctx, RenderState& state)
     // be cleared to white: the TAA pass consumes the blurred one, but leaving the
     // raw one undefined would make the graph feed the blur stage uninitialized
     // memory on the next frame.
-    static const bool ssao_disabled = std::getenv("VKENGINE_NO_SSAO") != nullptr;
+    static const bool ssao_disabled = env_enabled("VKENGINE_NO_SSAO");
     if (ssao_disabled)
     {
         VkClearValue clear_color;
@@ -2001,10 +1995,7 @@ void PostPass::record(RecordContext& ctx, RenderState& state)
     // (roughly 1-3 rad/s, e.g. dragging the mouse quickly) meaningfully backs it
     // off. VKENGINE_SHARPEN_MOTION overrides the constant for tuning; 0 disables
     // the attenuation entirely.
-    static const float k_motion_scale = [] {
-        const char* override_value = std::getenv("VKENGINE_SHARPEN_MOTION");
-        return override_value ? static_cast<float>(std::atof(override_value)) : 1.0f;
-    }();
+    static const float k_motion_scale = env_float("VKENGINE_SHARPEN_MOTION", 1.0f);
     const float sharpen_motion_scale = 1.0f / (1.0f + state.camera_angular_speed * k_motion_scale);
     params.sharpen = glm::vec4(state.sharpen * sharpen_motion_scale, 0.0f, 0.0f, 0.0f);
     vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);

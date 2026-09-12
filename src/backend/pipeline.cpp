@@ -1,6 +1,7 @@
 #include "backend/pipeline.hpp"
 
 #include "backend/shader_includer.hpp"
+#include "core/env.hpp"
 #include "core/frame_state.hpp"
 #include "core/hiz_config.hpp"
 #include "core/log.hpp"
@@ -271,23 +272,21 @@ Pipeline Pipeline::create(Context& ctx, const std::vector<uint32_t>& vs, const s
     if (blend)
         cull_mode = VK_CULL_MODE_NONE;
     // Diagnostic override so the three modes can be compared from one build
-    // (0 = none, 1 = back, 2 = front).
-    if (const char* override_value = std::getenv("VKENGINE_CULL_MODE"))
+    // (0 = none, 1 = back, 2 = front). -1 is not a mode, so an unset or unparsable value
+    // leaves whatever was chosen above in place.
+    switch (env_int("VKENGINE_CULL_MODE", -1))
     {
-        switch (std::atoi(override_value))
-        {
-            case 0:
-                cull_mode = VK_CULL_MODE_NONE;
-                break;
-            case 1:
-                cull_mode = VK_CULL_MODE_BACK_BIT;
-                break;
-            case 2:
-                cull_mode = VK_CULL_MODE_FRONT_BIT;
-                break;
-            default:
-                break;
-        }
+        case 0:
+            cull_mode = VK_CULL_MODE_NONE;
+            break;
+        case 1:
+            cull_mode = VK_CULL_MODE_BACK_BIT;
+            break;
+        case 2:
+            cull_mode = VK_CULL_MODE_FRONT_BIT;
+            break;
+        default:
+            break;
     }
     VkPipelineRasterizationStateCreateInfo rasterization = raster_ci(cull_mode);
     rasterization.frontFace = VK_FRONT_FACE_CLOCKWISE;

@@ -353,8 +353,15 @@ why culling casters is what moved the number.
 
 ## Environment variables
 
-Diagnostics and tuning, all read once per run unless noted. They exist to isolate
-a rendering artifact or judge a tradeoff without rebuilding:
+Diagnostics and tuning. They exist to isolate a rendering artifact or judge a tradeoff
+without rebuilding, and they are read where they are used -- for several of them that is
+once per frame, and a few are cached in a function-local static. Reading one is a lookup
+rather than a syscall, which is why they are not all hoisted.
+
+The accessors are in `src/core/env.hpp`. Two rules apply to every variable below: a switch
+is on when the variable is *set*, whatever its value (`VKENGINE_NO_SSAO=0` turns SSAO off,
+it does not turn it on), and a numeric one that does not parse keeps its default instead of
+becoming 0 (`VKENGINE_LOD_THRESHOLD=of` is ignored rather than disabling the LOD).
 
 | Variable | Effect |
 |----------|--------|

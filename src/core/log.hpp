@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/env.hpp"
+
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 
@@ -31,23 +33,13 @@ inline spdlog::level::level_enum parse_log_level(std::string_view text, spdlog::
     return fallback;
 }
 
-// Reads an environment variable into a std::string. std::getenv is flagged as
-// deprecated by the MSVC CRT ("unsafe"), which this project builds with warnings
-// as errors in tidy, so go through _dupenv_s on Windows.
+// Reads an environment variable into a std::string, for the callers that want an owned copy
+// (the log level is parsed from one). The environment access itself, including the CRT's
+// getenv deprecation, lives in core/env.hpp.
 inline std::string read_env(const char* name)
 {
-#ifdef _WIN32
-    char* buffer = nullptr;
-    size_t size = 0;
-    if (_dupenv_s(&buffer, &size, name) != 0 || buffer == nullptr)
-        return {};
-    std::string value(buffer);
-    std::free(buffer);
-    return value;
-#else
-    const char* value = std::getenv(name);
-    return value ? std::string(value) : std::string();
-#endif
+    const char* value = env_value(name);
+    return value != nullptr ? std::string(value) : std::string();
 }
 
 inline void init_log()

@@ -1,5 +1,6 @@
 #include "core/renderer.hpp"
 
+#include "core/env.hpp"
 #include "core/log.hpp"
 #include "core/paths.hpp"
 #include "core/screenshot.hpp"
@@ -2365,7 +2366,7 @@ void Renderer::update_camera(const App::Input& input)
     // camera continuously, so artifacts that only appear while the view moves
     // (temporal effects, per-frame culling, reprojection) can be reproduced and
     // screenshotted without a mouse.
-    if (const char* orbit_step = std::getenv("VKENGINE_DIAG_ORBIT"))
+    if (const char* orbit_step = env_value("VKENGINE_DIAG_ORBIT"))
     {
         camera_.orbit(static_cast<float>(std::atof(orbit_step)), 0.0f);
     }
@@ -2380,7 +2381,7 @@ void Renderer::fill_objects(Frame& frame, float time)
     // frame, so "the instance did not move and the camera did not move" is the only case
     // where a disagreement between the two frames is unambiguously a defect; freezing the
     // scene is how that case is produced without a second scene file.
-    static const bool freeze_motion = std::getenv("VKENGINE_FREEZE_MOTION") != nullptr;
+    static const bool freeze_motion = env_enabled("VKENGINE_FREEZE_MOTION");
     if (!freeze_motion)
     {
         scene_manager_.update(time);
@@ -2782,11 +2783,7 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     // VKENGINE_OCCLUSION_BIAS is a diagnostic knob because the measured rate is an upper
     // bound whose size depends on how much slack the test is given, and reporting that
     // dependence is more honest than fixing it silently.
-    float occlusion_bias = 0.01f;
-    if (const char* override_value = std::getenv("VKENGINE_OCCLUSION_BIAS"))
-    {
-        occlusion_bias = static_cast<float>(std::atof(override_value));
-    }
+    const float occlusion_bias = env_float("VKENGINE_OCCLUSION_BIAS", 0.01f);
 
     state_.cull_views[kVkCameraCullView].count = frame.draw_count_buffer;
     state_.cull_views[kVkCameraCullView].indirect = frame.indirect_buffer;
@@ -2826,7 +2823,7 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     // rejection is wrong": with no jitter and no motion, two frames' depth is identical and
     // any disagreement between them is a defect rather than a moving target. It makes TAA
     // alias (that is what the jitter is for), so it is a diagnostic, not a setting.
-    static const bool no_jitter = std::getenv("VKENGINE_NO_JITTER") != nullptr;
+    static const bool no_jitter = env_enabled("VKENGINE_NO_JITTER");
     if (no_jitter)
     {
         jitter_ndc = glm::vec2(0.0f);
@@ -2972,7 +2969,7 @@ void Renderer::draw_frame()
     // those comparisons meaningful (and is why the occlusion verification under motion is
     // done with it set).
     float scene_time = app_->time();
-    if (const char* fixed_step = std::getenv("VKENGINE_FIXED_TIMESTEP"))
+    if (const char* fixed_step = env_value("VKENGINE_FIXED_TIMESTEP"))
     {
         scene_time = static_cast<float>(frame_counter_) * static_cast<float>(std::atof(fixed_step));
     }
