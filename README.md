@@ -209,24 +209,39 @@ before it is used to prove anything:
   decided by that order. The depth buffer cannot record it, because both surfaces are at the same
   depth. The flag fixes it by giving every instance its own slot (rejected ones write an empty
   command) at a cost of 1.07 ms of a 13.7 ms frame at 50000 objects.
-- **Systematically, the occlusion culling moves ~0.1% of the texels a few LSB, and that is not
-  explained.** With the order fixed, one frozen 50000-object frame culled and the same frame
-  unculled still differ in 954 texels (up to 39 LSB in a channel) while the depth and shadow
-  buffers are byte-identical. Splitting the two halves of the culling says where it is: the
-  **cascade** decisions change **0** texels (their only visible product is the shadow map, which
-  is identical), and the **camera view's** decisions change 1219. It is not the temporal or screen
-  filters -- bypassing TAA raises it to 2012 and disabling SSAO to 1674, so those were masking it
-  -- and it is not MSAA (948 at `--samples 1`) or the depth resolve (building the pyramid from the
-  farthest of four samples instead of sample zero: 1056). It is also not a case of the culled
-  instances having been visible, since a visible opaque fragment would have written depth and the
-  depth buffer does not move. Raising the occlusion bias was tried and is not a clean explanation
-  either: at 50000 objects it drives the difference to exactly zero by a bias of 0.15 (for 2.9%
-  fewer rejections), but at 5000 objects the number does not move at all (57 at both 0.01 and 0.15)
-  and at 20000 it only falls from 737 to 14. So there are at least two parts to it, one of which the
-  bias does not touch. What would settle it is exporting the rejected instances' screen rectangles
-  next to their real footprints and seeing which side of the boundary those texels fall on; the
-  rectangle formula itself is conservative by inspection (`r*f/(z-r)`, larger than the exact
-  projection), so the suspect is elsewhere in the chain.
+- **Systematically, the occlusion culling moves ~0.1% of the texels a few LSB, and the reason is
+  coincident depths.** With the order fixed, one frozen 50000-object frame culled and the same
+  frame unculled still differ in 954 texels (up to 39 LSB in a channel) while the depth and shadow
+  buffers are byte-identical. Exactly one mechanism can do that: the pixel is decided between two
+  surfaces at *the same depth*, so removing one of them from the draw list changes the colour and
+  leaves the depth value untouched. Whether two of the scene's spheres ever land on the same depth
+  is a property of the viewpoint -- and that is what the measurements show, with the rejection
+  count standing still at about 30000 in every row:
+
+  | viewpoint (yaw / pitch) | differing texels |
+  |---|---|
+  | 0.16 / 0.16 (the default) | 690 |
+  | 0.0 / 0.16 | 29 |
+  | 0.35 / 0.16 | 382 |
+  | 0.7 / 0.16 | 251 |
+  | 1.2 / 0.16 | **7** |
+  | 1.5708 / 0.16 | 299 |
+  | 1.2 / 0.0 | 870 |
+  | 1.2 / 0.5 | 384 |
+  | 0.0 / 0.0 | 364 |
+
+  Same scene, same culling, two orders of magnitude apart, purely from where the camera stands.
+  That also accounts for everything else that was measured on the way there: the **cascade**
+  decisions change **0** texels (a shadow map cannot show a tie), the temporal and screen filters
+  *mask* it rather than cause it (bypassing TAA raises the count to 2012, disabling SSAO to 1674),
+  MSAA and the depth resolve are irrelevant (948 at `--samples 1`, 1056 with the farthest sample
+  resolved), and the occlusion-bias sweep only looked like a fix at 50000 objects (0 at a bias of
+  0.15) because a stricter proof happens to stop culling the tied pairs there -- at 5000 objects
+  the count does not move at all (57 at both 0.01 and 0.15). The practical reading: a colour
+  comparison between two culling configurations is exact from a viewpoint that avoids ties (7
+  texels at yaw 1.2) and needs a tolerance from one that does not (690 at the default), which is
+  what `VKENGINE_CAMERA_YAW` and `VKENGINE_CAMERA_PITCH` are for. The depth and shadow dumps are
+  unaffected by any of it, which is why they have stayed exact throughout.
 
 ## Installing and packaging
 

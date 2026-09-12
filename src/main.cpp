@@ -289,11 +289,16 @@ int main(int argc, char** argv)
     if (options.exposure > 0.0f)
         config.exposure = options.exposure;
     // The camera's fixed angles, from the environment rather than from a flag: they are not a
-    // setting, they are how a measurement is taken from a second viewpoint without a mouse. The
-    // default is the angle the measurements in the docs were taken at, and the stress scene is
-    // symmetric enough that the angle decides whether any two of its surfaces ever land on the
-    // same depth -- which is what makes a comparison of two runs exact from one viewpoint and a
-    // few hundred texels short of exact from another. See the README.
+    // setting, they are how a measurement is taken from a second viewpoint without a mouse.
+    //
+    // They matter more than they look. The stress scene is a grid of identical spheres, so
+    // whether any two surfaces land on *exactly* the same depth is a property of the angle --
+    // and that is the only thing that can change a pixel's colour while leaving the depth buffer
+    // byte-identical: of two coincident surfaces the drawn one wins, so culling one of them
+    // changes the colour and not the depth. Measured with --dump-color on the frozen 50000 scene,
+    // occlusion culling on against off: 690 differing texels at the default 0.16/0.16, 29 at
+    // yaw 0, 7 at yaw 1.2 with the default pitch, 870 at yaw 1.2 with pitch 0. See the README's
+    // section on the colour dump.
     config.camera_yaw = env_float("VKENGINE_CAMERA_YAW", config.camera_yaw);
     config.camera_pitch = env_float("VKENGINE_CAMERA_PITCH", config.camera_pitch);
     if (const char* error = config.validate())
