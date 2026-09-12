@@ -12,6 +12,11 @@ third_party/
   build.py            installs the set and redistributes it into the consumed layout
 ```
 
+## Adding a package
+
+See [docs/adding_dependencies.md](../docs/adding_dependencies.md): the five steps, the cases that
+need more than one line in `cmake/deps.cmake`, and the naming rule call sites follow.
+
 ## Building
 
 ```

@@ -60,7 +60,7 @@ endfunction()
 # what keeps this table free of per-package knowledge that would silently rot when a library is
 # upgraded.
 function(vkengine_import_package target package)
-  cmake_parse_arguments(ARG "" "" "EXTRA_INCLUDE_DIRS;DEPENDS" ${ARGN})
+  cmake_parse_arguments(ARG "" "" "EXTRA_INCLUDE_DIRS;DEPENDS;DEFINITIONS" ${ARGN})
   vkengine_require_package(${package})
 
   # A name containing "::" may only be an alias or an imported target, so the target is declared
@@ -83,7 +83,13 @@ function(vkengine_import_package target package)
   endforeach()
 
   foreach(_config IN LISTS VKENGINE_THIRD_PARTY_CONFIGS)
-    file(GLOB _archives "${VKENGINE_THIRD_PARTY}/${_config}/${package}/lib/*")
+    # Matched by extension rather than by "everything under lib/": several packages keep a
+    # pkgconfig/ directory there, which CMake drops from the link line with a warning.
+    file(GLOB _archives
+      "${VKENGINE_THIRD_PARTY}/${_config}/${package}/lib/*.lib"
+      "${VKENGINE_THIRD_PARTY}/${_config}/${package}/lib/*.a"
+      "${VKENGINE_THIRD_PARTY}/${_config}/${package}/lib/*.so"
+      "${VKENGINE_THIRD_PARTY}/${_config}/${package}/lib/*.dylib")
     if(_config STREQUAL "debug")
       set(_selected "$<CONFIG:Debug>")
     else()
@@ -100,61 +106,63 @@ function(vkengine_import_package target package)
   foreach(_dep IN LISTS ARG_DEPENDS)
     target_link_libraries(${_name} INTERFACE ${_dep})
   endforeach()
+
+  # Definitions are given here rather than applied at the use site because a name containing "::"
+  # is an alias, and CMake does not allow an alias to be modified.
+  if(ARG_DEFINITIONS)
+    target_compile_definitions(${_name} INTERFACE ${ARG_DEFINITIONS})
+  endif()
 endfunction()
 
 # A header-only package has no lib/ and needs no more than the include directory above; the call is
 # still made so that a missing package is reported the same way.
 
-vkengine_import_package(Vulkan::Headers vulkan-headers)
-vkengine_import_package(VulkanLoader vulkan-loader)
-vkengine_import_package(glfw glfw3)
-vkengine_import_package(glm::glm glm)
+# Every package is exported as deps::<package>, named after the directory it was installed into.
+#
+# The library's own target name -- glm::glm, Vulkan::Loader, GPUOpen::VulkanMemoryAllocator -- is
+# deliberately not what callers write, even though that name is the one the library's documentation
+# carries. Two reasons. Half of these packages have no such name to offer: stb and cgltf ship
+# headers and no CMake config, and shaderc's is the vcpkg-invented unofficial::shaderc::shaderc, so
+# "use the library's name" would have exceptions from the first line. And the name at a call site
+# should say where the target came from, which is this file: a caller asking for deps::glfw3 is
+# asking here, and nothing outside this file needs to know that the package is called glfw3 while
+# the library calls itself glfw.
+#
+# The whole mapping is the list below, one line per package.
+vkengine_import_package(deps::vulkan-headers vulkan-headers)
+vkengine_import_package(deps::vulkan-loader vulkan-loader)
+vkengine_import_package(deps::glfw3 glfw3)
+vkengine_import_package(deps::glm glm)
 # spdlog is built against an external fmt, which is its vcpkg default, and its headers include
 # <fmt/...> directly. fmt is therefore named in the manifest as a dependency of the set rather than
 # left to arrive transitively, since this file includes it on its own account.
-vkengine_import_package(fmt fmt)
-vkengine_import_package(spdlog::spdlog spdlog DEPENDS fmt)
-vkengine_import_package(VulkanMemoryAllocator vulkan-memory-allocator EXTRA_INCLUDE_DIRS include/vma)
+vkengine_import_package(deps::fmt fmt)
+vkengine_import_package(deps::spdlog spdlog DEPENDS deps::fmt)
+# VMA is used with the Vulkan functions loaded through the loader rather than through the volk-style
+# dispatch it can generate, so it must resolve them from the linked loader.
+vkengine_import_package(deps::vulkan-memory-allocator vulkan-memory-allocator
+  EXTRA_INCLUDE_DIRS include/vma
+  DEFINITIONS VMA_STATIC_VULKAN_FUNCTIONS=1)
 # shaderc is the front end only: its archive holds the shaderc layer, and the symbols it calls
 # into glslang and SPIRV-Tools are resolved at link time from their own packages. That relationship
 # is recorded in shaderc's CMake config, which this build cannot read (see the note above), so it is
 # written out here -- and those packages are named in the manifest too, rather than relied on as
 # transitive arrivals, because this file links them directly.
-vkengine_import_package(glslang glslang)
-vkengine_import_package(spirv-tools spirv-tools)
-vkengine_import_package(spirv-headers spirv-headers)
-vkengine_import_package(ShaderCompiler shaderc DEPENDS glslang spirv-tools spirv-headers)
-vkengine_import_package(imgui imgui)
-vkengine_import_package(stb stb)
-vkengine_import_package(cgltf cgltf)
-vkengine_import_package(nlohmann_json nlohmann-json)
-
-# VMA is used with the Vulkan functions loaded through the loader rather than through the
-# volk-style dispatch it can generate, so it must resolve them from the linked loader.
-target_compile_definitions(VulkanMemoryAllocator INTERFACE VMA_STATIC_VULKAN_FUNCTIONS=1)
-
+vkengine_import_package(deps::glslang glslang)
+vkengine_import_package(deps::spirv-tools spirv-tools)
+vkengine_import_package(deps::spirv-headers spirv-headers)
 # shaderc's headers expose a C++ API that is only complete when the static library's own
-# definitions are set; without this the declarations and the archive disagree.
-target_compile_definitions(ShaderCompiler INTERFACE SHADERC_STATIC)
+# definitions are set; without SHADERC_STATIC the declarations and the archive disagree.
+vkengine_import_package(deps::shaderc shaderc
+  DEPENDS deps::glslang deps::spirv-tools deps::spirv-headers
+  DEFINITIONS SHADERC_STATIC)
+# The ImGui backends include <GLFW/glfw3.h> and expect it to pull in Vulkan, which it does only
+# when this is defined.
+vkengine_import_package(deps::imgui imgui DEFINITIONS GLFW_INCLUDE_VULKAN)
+vkengine_import_package(deps::stb stb)
+vkengine_import_package(deps::cgltf cgltf)
+vkengine_import_package(deps::nlohmann-json nlohmann-json)
 
-# The ImGui backends include <GLFW/glfw3.h> and expect it to pull in Vulkan, as it does only when
-# this is defined.
-target_compile_definitions(imgui INTERFACE GLFW_INCLUDE_VULKAN)
-
-# Treats any remaining third-party headers as system headers. Call after every dependency has been
-# declared.
-macro(vkengine_mark_system target)
-  if(NOT TARGET ${target})
-    return()
-  endif()
-  get_target_property(_real ${target} ALIASED_TARGET)
-  if(_real)
-    set(_tgt ${_real})
-  else()
-    set(_tgt ${target})
-  endif()
-  get_target_property(_inc_dirs ${_tgt} INTERFACE_INCLUDE_DIRECTORIES)
-  if(_inc_dirs)
-    target_include_directories(${_tgt} SYSTEM INTERFACE ${_inc_dirs})
-  endif()
-endmacro()
+# There is deliberately no vkengine_mark_system() here any more. Every target this file declares
+# already carries its include directories as SYSTEM, which is where that decision belongs -- a
+# second pass at the use site could only disagree with it.

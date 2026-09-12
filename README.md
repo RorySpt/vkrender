@@ -98,6 +98,9 @@ never required to build the engine. `third_party/vcpkg.json` names the set, and
 `third_party/vcpkg-overlays/` holds the ports that need a local fix — each with the
 reason recorded next to it.
 
+Adding a dependency is five steps, and two of them are one line each —
+[docs/adding_dependencies.md](docs/adding_dependencies.md).
+
 **Windows** — clang-cl (MSVC ABI) from Visual Studio or standalone LLVM:
 ```bash
 setup.bat

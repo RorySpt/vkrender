@@ -8,20 +8,10 @@ option(VKENGINE_ENABLE_GPU_TESTS "Register tests that require a Vulkan device an
 # This is the arrangement Unreal uses (Engine/Binaries/<Platform>/UnrealEditor.exe) and for the same
 # reasons: platforms and configurations coexist without being told apart by hand, a tool can locate a
 # binary by rule instead of by configuration, and deleting the directory is a complete clean.
-if(WIN32)
-  set(_vkengine_platform_os "windows")
-elseif(APPLE)
-  set(_vkengine_platform_os "macos")
-else()
-  set(_vkengine_platform_os "linux")
-endif()
-string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _vkengine_platform_arch)
-if(_vkengine_platform_arch MATCHES "^(x86_64|amd64)$")
-  set(_vkengine_platform_arch "x64")
-elseif(_vkengine_platform_arch MATCHES "^(aarch64|arm64)$")
-  set(_vkengine_platform_arch "arm64")
-endif()
-set(VKENGINE_PLATFORM_TAG "${_vkengine_platform_os}-${_vkengine_platform_arch}")
+#
+# The tag itself is derived in cmake/platform.cmake rather than here, because the third-party tree
+# under binaries/third_party/ is named with the same tag and the two must not drift apart.
+include(cmake/platform.cmake)
 
 # ${CONFIG} is empty for a single-config generator that was not given CMAKE_BUILD_TYPE, which would
 # otherwise collapse the path to .../binaries/<platform>/ and mix configurations together.
@@ -50,10 +40,8 @@ include(cmake/deps.cmake)
 # two upgrade stories, and a header-only library described as "not really a dependency" still pins
 # a version, still needs its licence recorded, and still has to be upgraded on purpose.
 
-# third-party headers are treated as system so their warnings stay out of /W4
-foreach(_dep Vulkan::Headers VulkanLoader ShaderCompiler glfw VulkanMemoryAllocator glm::glm spdlog::spdlog stb imgui cgltf nlohmann_json)
-  vkengine_mark_system(${_dep})
-endforeach()
+# Third-party headers are already marked as system where their targets are declared
+# (cmake/deps.cmake), so nothing is re-marked here.
 
 add_executable(vkengine
   src/main.cpp
@@ -86,9 +74,6 @@ add_executable(vkengine
 
 # src/ as an include root so headers are referenced as core/..., graph/...
 target_include_directories(vkengine PRIVATE "${CMAKE_SOURCE_DIR}/src")
-# The fetched vulkan-headers must win over anything the SDK or GLFW pulls in,
-# so their include dir is forced to the front of the search path.
-target_include_directories(vkengine BEFORE PRIVATE "${vulkan-headers_SOURCE_DIR}/include")
 
 target_compile_definitions(vkengine PRIVATE
   # The source tree, as a resource root: a development build finds shaders/ and assets/ under it.
@@ -98,17 +83,17 @@ target_compile_definitions(vkengine PRIVATE
 )
 
 target_link_libraries(vkengine PRIVATE
-  Vulkan::Headers
-  VulkanLoader
-  ShaderCompiler
-  glfw
-  VulkanMemoryAllocator
-  glm::glm
-  spdlog::spdlog
-  stb
-  imgui
-  cgltf
-  nlohmann_json
+  deps::vulkan-headers
+  deps::vulkan-loader
+  deps::shaderc
+  deps::glfw3
+  deps::vulkan-memory-allocator
+  deps::glm
+  deps::spdlog
+  deps::stb
+  deps::imgui
+  deps::cgltf
+  deps::nlohmann-json
 )
 
 vkengine_enable_warnings(vkengine)
@@ -124,9 +109,8 @@ file(GLOB VKENGINE_SHADER_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/shaders
 add_executable(shader_check tools/shader_check.cpp)
 target_include_directories(shader_check PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(shader_check PRIVATE VKENGINE_SHADER_DIR="${CMAKE_SOURCE_DIR}/shaders")
-target_link_libraries(shader_check PRIVATE ShaderCompiler spdlog::spdlog)
+target_link_libraries(shader_check PRIVATE deps::shaderc deps::spdlog)
 vkengine_enable_warnings(shader_check)
-vkengine_mark_system(spdlog::spdlog)
 
 add_custom_target(shaders_check ALL
   COMMAND shader_check "${CMAKE_SOURCE_DIR}/shaders"
@@ -141,7 +125,7 @@ add_executable(test_math
   tests/test_math.cpp
 )
 target_include_directories(test_math PRIVATE "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(test_math PRIVATE glm::glm)
+target_link_libraries(test_math PRIVATE deps::glm)
 vkengine_enable_warnings(test_math)
 add_test(NAME math COMMAND test_math)
 
@@ -152,7 +136,7 @@ add_executable(test_render_config
   tests/test_render_config.cpp
 )
 target_include_directories(test_render_config PRIVATE "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(test_render_config PRIVATE glm::glm)
+target_link_libraries(test_render_config PRIVATE deps::glm)
 vkengine_enable_warnings(test_render_config)
 add_test(NAME render_config COMMAND test_render_config)
 
@@ -180,7 +164,7 @@ add_executable(test_barrier_rules
   tests/test_barrier_rules.cpp
 )
 target_include_directories(test_barrier_rules PRIVATE "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(test_barrier_rules PRIVATE Vulkan::Headers VulkanMemoryAllocator glm::glm)
+target_link_libraries(test_barrier_rules PRIVATE deps::vulkan-headers deps::vulkan-memory-allocator deps::glm)
 vkengine_enable_warnings(test_barrier_rules)
 add_test(NAME barrier_rules COMMAND test_barrier_rules)
 
@@ -194,7 +178,7 @@ add_executable(test_scene_builder
   src/scene/scene_builder.cpp
 )
 target_include_directories(test_scene_builder PRIVATE "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(test_scene_builder PRIVATE glm::glm)
+target_link_libraries(test_scene_builder PRIVATE deps::glm)
 vkengine_enable_warnings(test_scene_builder)
 add_test(NAME scene_builder COMMAND test_scene_builder)
 
@@ -210,7 +194,7 @@ add_executable(test_scene_file
   src/scene/cgltf_impl.cpp
 )
 target_include_directories(test_scene_file PRIVATE "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(test_scene_file PRIVATE glm::glm nlohmann_json cgltf)
+target_link_libraries(test_scene_file PRIVATE deps::glm deps::nlohmann-json deps::cgltf)
 vkengine_enable_warnings(test_scene_file)
 add_test(NAME scene_file COMMAND test_scene_file)
 
@@ -221,7 +205,7 @@ add_executable(test_screenshot
   src/core/screenshot.cpp
 )
 target_include_directories(test_screenshot PRIVATE "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(test_screenshot PRIVATE spdlog::spdlog stb)
+target_link_libraries(test_screenshot PRIVATE deps::spdlog deps::stb)
 vkengine_enable_warnings(test_screenshot)
 add_test(NAME screenshot COMMAND test_screenshot)
 
@@ -257,7 +241,7 @@ if(VKENGINE_ENABLE_GPU_TESTS)
     tests/test_cull_ground_truth.cpp
   )
   target_include_directories(test_cull_ground_truth PRIVATE "${CMAKE_SOURCE_DIR}/src")
-  target_link_libraries(test_cull_ground_truth PRIVATE stb)
+  target_link_libraries(test_cull_ground_truth PRIVATE deps::stb)
   vkengine_enable_warnings(test_cull_ground_truth)
   add_dependencies(test_cull_ground_truth vkengine)
 
@@ -271,7 +255,7 @@ if(VKENGINE_ENABLE_GPU_TESTS)
     tests/test_motion_vectors.cpp
   )
   target_include_directories(test_motion_vectors PRIVATE "${CMAKE_SOURCE_DIR}/src")
-  target_link_libraries(test_motion_vectors PRIVATE stb)
+  target_link_libraries(test_motion_vectors PRIVATE deps::stb)
   vkengine_enable_warnings(test_motion_vectors)
   add_dependencies(test_motion_vectors vkengine)
 
