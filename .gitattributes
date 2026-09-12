@@ -1,0 +1,15 @@
+# Line endings, pinned per file kind.
+#
+# A shell script checked out with CRLF does not run on Linux or macOS: the shebang line becomes
+# "#!/bin/sh\r", which names a program that does not exist, and every command carries a trailing
+# carriage return into its own arguments. Nothing about the repository says which platform a
+# checkout will happen on, so a global core.autocrlf cannot give the two families what they need
+# at once -- this file can.
+*.sh    text eol=lf
+*.py    text eol=lf
+*.glsl  text eol=lf
+#
+# Batch files are the mirror image: cmd.exe tolerates LF in simple cases and misparses labels and
+# parenthesised blocks, so they are pinned the other way.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf

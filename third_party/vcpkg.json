@@ -1,0 +1,22 @@
+{
+  "name": "vkengine-third-party",
+  "version-string": "0.1.0",
+  "description": "The third-party set vkengine consumes, built once into binaries/third_party/<platform>/<configure>/<package>/. vkengine itself never runs vcpkg; setup.bat / setup.sh do, and only the installed tree is consumed.",
+  "dependencies": [
+    "cgltf",
+    "fmt",
+    { "name": "glfw3", "default-features": false },
+    "glm",
+    "glslang",
+    { "name": "imgui", "features": ["glfw-binding", "vulkan-binding"] },
+    "nlohmann-json",
+    "shaderc",
+    "spdlog",
+    "spirv-headers",
+    "spirv-tools",
+    "stb",
+    "vulkan-headers",
+    "vulkan-loader",
+    "vulkan-memory-allocator"
+  ]
+}

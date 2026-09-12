@@ -15,12 +15,24 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - uses: jakoch/install-vulkan-sdk-action@v1.6.0
+      - name: Restore the vcpkg binary cache
+        # The dependency tree is built from source the first time a given key is seen, and that
+        # build is dominated by shaderc and the glslang/SPIRV-Tools stack under it. The binary
+        # cache is what keeps later runs short; it is keyed on the manifest, the triplets and the
+        # overlay ports, so only a dependency change pays the full price again.
+        uses: actions/cache@v4
         with:
-          vulkan_version: 1.4.328.1
-          install_runtime: false
-          cache: true
-          stripdown: true
+          path: ${{ github.workspace }}/.vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('third_party/vcpkg.json', 'third_party/triplets/**', 'third_party/vcpkg-overlays/**') }}
+          restore-keys: vcpkg-${{ runner.os }}-
+      - name: Build third-party dependencies
+        # vkengine does not fetch anything at configure time; this is the step that produces the
+        # tree cmake/deps.cmake reads. vcpkg is required here and nowhere else. The entry point is
+        # the same on every platform -- setup.bat and setup.sh both just run the Python script.
+        run: .\setup.bat
+        env:
+          VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+          VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-binary-cache,readwrite"
       - name: Install clang-format
         # Pinned to the version the tree is formatted with. clang-format's output changes
         # between majors (22 indents inner namespaces and collapses short functions that
@@ -62,10 +74,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
+        # libvulkan-dev and libshaderc-dev are gone: the loader and the shader compiler come from
+        # the project's own third-party tree. The X11/Wayland and xkbcommon packages stay, because
+        # vcpkg builds GLFW against them. The rest is what vcpkg itself needs to fetch and build.
         run: >-
           sudo apt-get update && sudo apt-get install -y
-          clang clang-tidy cmake ninja-build libvulkan-dev libshaderc-dev
+          clang clang-tidy cmake ninja-build pkg-config curl zip unzip tar
           libwayland-dev libxkbcommon-dev xorg-dev
+      - name: Restore the vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('third_party/vcpkg.json', 'third_party/triplets/**', 'third_party/vcpkg-overlays/**') }}
+          restore-keys: vcpkg-${{ runner.os }}-
+      - name: Build third-party dependencies
+        # Invoked through sh rather than ./setup.sh: the executable bit is not carried by this
+        # repository on Windows checkouts.
+        run: sh setup.sh
+        env:
+          VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+          VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-binary-cache,readwrite"
       - name: Install clang-format
         # Same pin as the Windows job, and from the same place: the Ubuntu 24.04 package
         # is clang-format 18, which would reformat the whole tree.
@@ -106,8 +134,21 @@ jobs:
       - name: Install build dependencies
         run: >-
           sudo apt-get update && sudo apt-get install -y
-          clang cmake ninja-build libvulkan-dev libshaderc-dev
+          clang cmake ninja-build pkg-config curl zip unzip tar
           libwayland-dev libxkbcommon-dev xorg-dev
+      - name: Restore the vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('third_party/vcpkg.json', 'third_party/triplets/**', 'third_party/vcpkg-overlays/**') }}
+          restore-keys: vcpkg-${{ runner.os }}-
+      - name: Build third-party dependencies
+        # Invoked through sh rather than ./setup.sh: the executable bit is not carried by this
+        # repository on Windows checkouts.
+        run: sh setup.sh
+        env:
+          VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+          VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-binary-cache,readwrite"
       - name: Configure
         run: >-
           cmake --preset linux-clang

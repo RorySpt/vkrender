@@ -44,33 +44,11 @@ endif()
 include(cmake/compiler_warnings.cmake)
 include(cmake/deps.cmake)
 
-# vendored single-header libraries
-add_library(stb INTERFACE)
-target_include_directories(stb INTERFACE "${CMAKE_SOURCE_DIR}/third_party/stb")
-
-# Dear ImGui (pinned commit) + GLFW/Vulkan backends
-add_library(imgui STATIC
-  third_party/imgui/imgui.cpp
-  third_party/imgui/imgui_draw.cpp
-  third_party/imgui/imgui_tables.cpp
-  third_party/imgui/imgui_widgets.cpp
-  third_party/imgui/imgui_impl_glfw.cpp
-  third_party/imgui/imgui_impl_vulkan.cpp
-)
-target_include_directories(imgui PUBLIC "${CMAKE_SOURCE_DIR}/third_party/imgui")
-target_compile_definitions(imgui PUBLIC GLFW_INCLUDE_VULKAN)
-target_link_libraries(imgui PUBLIC glfw Vulkan::Headers VulkanLoader)
-
-# cgltf: single-header glTF 2.0 loader
-add_library(cgltf INTERFACE)
-target_include_directories(cgltf INTERFACE "${CMAKE_SOURCE_DIR}/third_party/cgltf")
-
-# nlohmann/json: vendored single header (MIT). Several targets need it (the engine
-# and the device-free scene tests), and the header is self-contained, so it is an
-# INTERFACE target rather than a FetchContent dependency -- which also keeps the
-# build offline, like stb and ImGui.
-add_library(nlohmann_json INTERFACE)
-target_include_directories(nlohmann_json INTERFACE "${CMAKE_SOURCE_DIR}/third_party/nlohmann")
+# stb, Dear ImGui, cgltf and nlohmann/json are packages like the rest now, declared as targets by
+# cmake/deps.cmake above. They used to be vendored under third_party/ and either compiled here
+# (ImGui) or added as bare include directories. That gave the build two dependency mechanisms with
+# two upgrade stories, and a header-only library described as "not really a dependency" still pins
+# a version, still needs its licence recorded, and still has to be upgraded on purpose.
 
 # third-party headers are treated as system so their warnings stay out of /W4
 foreach(_dep Vulkan::Headers VulkanLoader ShaderCompiler glfw VulkanMemoryAllocator glm::glm spdlog::spdlog stb imgui cgltf nlohmann_json)

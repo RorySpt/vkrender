@@ -1,9 +1,16 @@
-# Build output
+# Build output. The build tree itself, plus the workspace layout the products are placed in:
+# binaries/<platform>/<configure>/ is what the runtime finds its resource root through. See
+# src/core/paths.hpp.
 /build/
 /cmake-build-debug/
+/binaries/
 
-# Downloaded dependency tarballs (recreate with scripts/download_deps.sh)
-/third_party/downloads/
+# Runtime caches: compiled SPIR-V and the Vulkan pipeline cache. Inside the workspace root when it
+# is writable, in the per-user cache directory otherwise.
+/cache/
+
+# vcpkg's binary cache, when one is kept inside the workspace (CI keeps it here)
+/.vcpkg-binary-cache/
 
 # Local tool configuration
 /.claude/settings.local.json

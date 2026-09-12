@@ -10,14 +10,32 @@ automatically. Runs on Vulkan 1.3+ (dynamic rendering, no `VkRenderPass`/subpass
   for images **and buffers**, transient attachment pool with cross-frame reuse
   and **in-frame memory aliasing** (liveness-based packing into per-frame alias
   heaps), per-pass GPU timestamps.
-- **Rendering**
+- **Rendering** -- two complete paths that share every pass around the shading itself,
+  selected by `--render-path auto|forward|deferred` (auto reads the sample count: no
+  MSAA means deferred, an explicit `--samples N` means forward):
+  - **Deferred** (the auto default): a G-Buffer records base colour, the octahedral
+    normal alongside roughness and metallic, and the emitter; a fullscreen resolve
+    shades it, reconstructing world positions from the depth with the inverse of the
+    jittered view-projection. Recorded at one sample per pixel by construction, with
+    edges left to TAA.
+  - **Forward**: a depth prepass, then one shaded draw per instance with MSAA.
+  - Both paths run the *same* lighting code -- BRDF, cascade lookup, tiled point-light
+    walk and IBL live in `lighting.glsl` and take a surface the two fill differently.
   - Cook-Torrance PBR with a directional light (**3 cascades, 4-tap PCF with
     cascade blending and texel-snapped stabilized splits**) plus **tiled point
-    lights** (21 in the showcase, with physically-based falloff).
+    lights** (21 in the showcase, with physically-based falloff, and a per-tile
+    fallback to testing every light when a tile has more than its list can hold).
+  - **Alpha modes** (`opaque` / `mask` / `blend`) as an explicit material property, with
+    the mask test running identically in the G-Buffer, the depth prepass and the shadow
+    cascades -- and never writing depth or motion vectors when it blends.
+  - **G-Buffer debug views** (`--debug-view base-color|normal|roughness|metallic|emission|depth|ao`)
+    for looking at a buffer whose whole purpose is to be consumed unseen.
   - **Real IBL** (procedural sky → equirect → cubemap → irradiance / prefiltered
     specular / BRDF LUT) with an analytic sky backdrop.
   - **TAA** (Halton-sampled jitter, motion vectors from `prevModel`/`prevViewProj`,
-    history-resampling with 3×3 neighborhood clamp, dual ping-pong buffers).
+    history-resampling with 3×3 neighborhood clamp, a ping-pong history pair shared by
+    every frame in flight and ordered by a frame timeline semaphore -- the history must
+    be the *immediate predecessor's* output, see docs/architecture.md).
   - **SSAO** with a depth-aware bilateral blur (no silhouette halos).
   - 4× MSAA with dynamic-rendering resolve and an HDR intermediate (16-bit),
     **ACES filmic** tonemapping + exposure + a **soft-knee, down/up-sample bloom chain**
@@ -33,11 +51,12 @@ automatically. Runs on Vulkan 1.3+ (dynamic rendering, no `VkRenderPass`/subpass
   resolution, MSAA, exposure) is separate from scene content and settable from the
   command line.
 - **Debug**: Dear ImGui overlay with FPS, per-pass GPU timings, pool hit rate;
-  runtime shader hot-reload (edit `src/shaders/*.glsl` and save).
+  runtime shader hot-reload (edit `shaders/*.glsl` and save).
 
 ## Building
 
-Requirements: CMake >= 3.28, Ninja, a Vulkan 1.3+ driver/loader, and **clang/clang-cl 22**.
+Requirements: CMake >= 3.28, Ninja, a Vulkan 1.3+ driver, **clang/clang-cl 22**, and
+[vcpkg](https://github.com/microsoft/vcpkg) for the one-time dependency build.
 
 The compiler version is a requirement rather than a preference: the tree is formatted with
 **clang-format 22**, whose output differs between majors (22 indents inner namespaces and
@@ -46,38 +65,56 @@ diffs on every file. CI installs `clang-format==22.1.3` and fails if the version
 not 22.x. The measurements and reference dumps in this repository were produced with LLVM
 22.1.3.
 
+### Third-party dependencies
+
+vkengine does not acquire its dependencies. They are built once, before the engine,
+into a tree the engine only reads:
+
+```bash
+setup.bat          # Windows
+sh setup.sh        # Linux, macOS
+```
+
+Both are wrappers around `third_party/build.py`, which holds the whole of the work; they
+only locate a Python 3.8+ interpreter. Invoke the shell one as `sh setup.sh`
+rather than `./setup.sh`: the executable bit does not survive a checkout made on Windows.
+
+That writes `binaries/third_party/<platform>/<configure>/<package>/`, where each
+package holds its own `include/`, `lib/`, `bin/` and `license/`, and `debug` and
+`release` are siblings rather than nested subdirectories. `cmake/deps.cmake`
+consumes that tree and nothing else: there is no FetchContent step, no
+`find_package` reaching into a package manager's toolchain, and no system package
+for anything the engine links.
+
+The separation is the point. Acquiring a dependency set and building the engine have
+different cadences — the set changes when a library is upgraded, the engine changes
+every commit. Running one inside the other makes every configure pay for a
+dependency solve, puts a package manager in the critical path of a build, and turns
+the compiler used for third-party code into a property of the engine's own
+configuration.
+
+The script drives **vcpkg**, which is therefore required to produce the tree and
+never required to build the engine. `third_party/vcpkg.json` names the set, and
+`third_party/vcpkg-overlays/` holds the ports that need a local fix — each with the
+reason recorded next to it.
+
 **Windows** — clang-cl (MSVC ABI) from Visual Studio or standalone LLVM:
 ```bash
+setup.bat
 cmake --preset windows-clang-cl
 cmake --build --preset windows-clang-cl
-./build/windows-clang-cl-multi/Debug/vkengine.exe
+./binaries/windows-x64/debug/vkengine.exe
 ```
-The loader (`vulkan-1.lib`) and shaderc (`shaderc_combined.lib`) are taken from the
-LunarG Vulkan SDK; set `VULKAN_SDK` accordingly.
 
 **Linux** — clang + glibc:
 ```bash
+sh setup.sh
 cmake --preset linux-clang
 cmake --build --preset linux-clang
-./build/linux-clang-multi/Debug/vkengine
+./binaries/linux-x64/debug/vkengine
 ```
-Requires `libvulkan-dev`, `libshaderc-dev`, and the GLFW Wayland/X11 development
-packages. The CI workflow documents the Ubuntu package set.
-
-### Dependencies
-
-All third-party dependencies are fetched by CMake. Because plain `git clone` is
-blocked on the author's network, the pinned tarballs are pre-downloaded into
-`third_party/downloads/` by `scripts/download_deps.sh` and handed to FetchContent
-via `file://` URLs; when the cache is absent the canonical GitHub archive URL is
-used instead, so the project builds on any machine with network access.
-
-- vulkan-headers, GLFW, VMA, glm, spdlog — FetchContent
-- shaderc — Vulkan SDK (Windows) / system package (Linux)
-- stb_image (vendored), Dear ImGui (vendored, pinned commit)
-
-Downloaded archives are SHA-256 verified during configure. Debug and Release
-presets are provided for both platforms.
+On Linux, vcpkg needs `curl`, `zip`, `unzip`, `tar`, `git` and `pkg-config` to fetch
+and build the set; the CI workflow documents the exact package list.
 
 ## Testing
 
@@ -88,7 +125,11 @@ ctest --preset windows-clang-cl
 # or: ctest --preset linux-clang
 ```
 
-The suite covers math, transient-alias overlap and handoffs, dependency hazards,
+The suite also covers the render-path rules (`render_config`: which path a request resolves to,
+when a request is refused, and how a material's alpha mode is decided) -- branches that only run
+on hardware that cannot do something are the ones a GPU test cannot reach.
+
+The rest covers math, transient-alias overlap and handoffs, dependency hazards,
 stable topological ordering, cycle detection, subresource range validation, the
 per-use barrier decision, and the scene IR (its validation rules plus a
 field-by-field equivalence check of the ported scene builders against the
@@ -97,8 +138,27 @@ handwritten ones they replaced).
 For a local Vulkan/Validation Layer smoke run:
 
 ```bash
-./build/windows-clang-cl-multi/Debug/vkengine.exe --smoke-test --frames 8
-# Linux: ./build/linux-clang-multi/Debug/vkengine --smoke-test --frames 8
+./binaries/windows-x64/debug/vkengine.exe --smoke-test --frames 8
+# Linux: ./binaries/linux-x64/debug/vkengine --smoke-test --frames 8
+```
+
+The two render paths are one flag apart, and the scene built for comparing them is one more:
+
+```bash
+# Deferred: a G-Buffer pass, then a fullscreen resolve (auto's default at one sample)
+vkengine --smoke-test --hybrid-scene --frames 8 --render-path deferred --screenshot deferred.png
+# Forward at 4x MSAA: depth prepass, then one shaded draw per instance
+vkengine --smoke-test --hybrid-scene --frames 8 --render-path forward --samples 4 --screenshot forward.png
+```
+
+`--hybrid-scene` is the small composition that exercises the paths' decisions rather than
+their throughput: a masked material, a blended panel over both an opaque and a masked surface,
+an emitter, a non-uniformly scaled instance carrying a normal map, and four overlapping point
+lights. Its G-Buffer channels can be inspected directly, which is the only way to look at a
+buffer whose purpose is to be consumed unseen:
+
+```bash
+vkengine --smoke-test --hybrid-scene --frames 4 --debug-view normal --screenshot normal.png
 ```
 
 Pass `-DVKENGINE_ENABLE_GPU_TESTS=ON` at configure time to register the tests that need a
@@ -254,9 +314,10 @@ cpack --config build/windows-clang-cl-multi/CPackConfig.cmake -C Release
 
 On Linux, use the `linux-clang-release` build preset and the
 `build/linux-clang-multi` directory. Each platform uses one multi-config build
-tree; build and test presets select Debug or Release. Installed executables
-discover shaders and assets under `share/vkengine`, while source-tree builds
-retain shader hot reload from `src/shaders`.
+tree; build and test presets select Debug or Release. Products are placed in the
+workspace layout, `binaries/<platform>/<configure>/`, regardless of where the
+build tree itself lives, and the executable finds its resources from there -- see the
+resource root notes below.
 
 See [docs/architecture.md](docs/architecture.md) for queue synchronization,
 Render Graph compilation, transient memory and verification details, and
@@ -316,10 +377,9 @@ byte-identical to the built-in gallery.
   scene that does not fit is refused at startup with the count it needed, because
   the descriptor write has no bound of its own.
 - GLSL is validated at build time by the `shaders_check` target (part of `ALL`),
-  and compiled at runtime by shaderc with the resulting SPIR-V cached on disk next
-  to the executable.
-- The pipeline cache is written next to the executable
-  (`vkengine_pipelines.cache`) on clean shutdown.
+  and compiled at runtime by shaderc with the resulting SPIR-V cached on disk under
+  the cache root.
+- The pipeline cache (`pipelines.cache`) is written there too, on clean shutdown.
 - Only Windows and Linux are supported; there is no macOS/MoltenVK path.
 - The Debug link can intermittently fail on Windows with `failed to load
   reference '...\shadercd.pdb'`. The Vulkan SDK's prebuilt `shaderc_combinedd.lib`
@@ -536,6 +596,8 @@ becoming 0 (`VKENGINE_LOD_THRESHOLD=of` is ignored rather than disabling the LOD
 | `VKENGINE_NO_JITTER` | Pins the TAA jitter to zero, making frames' depth buffers identical. It makes TAA alias (that is what the jitter is for), so it is a diagnostic for the occlusion passes rather than a setting. |
 | `VKENGINE_NO_CHUNK_CULL` | Runs the per-object test only. Comparing the emitted count against a two-level run is how the coarse level is checked for rejecting something it should not; the two agree exactly. |
 | `VKENGINE_NO_TRANSPARENT` | Empties the transparent draw list, so the transparent pass draws nothing. The image is deliberately wrong; the timing is the measurement, and it is the ceiling on what culling that list could ever buy: the pass costs **2.70 ms** of a 21.4 ms frame at 50000 objects and **2.22 ms** of 10.5 ms at 20000, and the list is built and sorted on the CPU either way. |
+| `VKENGINE_NO_STREAM` | Skips the asynchronous mesh stream. It is a determinism switch: the decode finishes on a worker thread, so *when* the streamed instances join the scene depends on scheduling -- two runs of the same command differ by a few thousand pixels because one of them had them a frame earlier. Any comparison of two runs' images needs it set first. |
+| `VKENGINE_TILE_OVERFLOW` | Marks every tile as having overflowed its light list, so the shading loop takes the path it takes when a tile really holds more lights than `kMaxLightsPerTile`. That path is otherwise unreachable on demand, and this is what makes "the truncated list does not change the image" a comparison instead of a claim: with `VKENGINE_NO_STREAM` and `VKENGINE_TAA_FEEDBACK=0`, the two runs are identical in **0** of 921600 pixels. |
 | `VKENGINE_SHADOW_CASCADES` | How many cascade layers the shadow pass actually renders, out of the three the shading path assumes. Exists to split the shadow cost per cascade; the image is deliberately wrong, so the pass timing is the measurement (`3` → 17.25 ms, `1` → 5.19 ms, `0` → 0.00 ms at 50000 objects). |
 
 ## Layout
@@ -548,10 +610,53 @@ src/scene/    scene content: engine-independent IR, builders, file format, runti
 src/graph/    render graph (DAG, barriers, timestamps)
 src/rhi/      transient resource pool, texture
 src/backend/  pipelines, camera, geometry+textures, model, IBL, shaderc compilation
-src/passes/   twelve passes (cull/cluster/shadow/scene/depthCopy/hizBuild/hizDecide/ssao/taa/bloom/post/ui)
-src/shaders/  GLSL sources (hot-reloadable)
-third_party/  vendored + cached dependencies
+src/passes/   the passes (cull/cluster/shadow; sky, gbuffer, forwardDepth, forwardColor,
+              deferredLighting, transparent -- the scene, split by render path; depthCopy,
+              hizBuild/hizDecide, ssao, taa, bloom, post, ui)
+shaders/      GLSL sources (hot-reloadable)
+assets/       model files and other runtime content
+scenes/       editable scene descriptions
+third_party/  the dependency set: vcpkg.json and overlay ports, no sources
+binaries/     build products -- binaries/<platform>/<configure>/ for the engine, and
+              binaries/third_party/<platform>/<configure>/<package>/ for the
+              dependencies it links (generated)
+cache/        compiled SPIR-V and the Vulkan pipeline cache (generated)
 ```
+
+> ### Resource root
+>
+> `shaders/` and `assets/` are resolved through **one** root rather than one path per
+> kind. Resolving them separately gave each its own candidate list, and the product
+> of those lists includes states nobody wants -- a fresh asset tree beside the
+> executable with the shaders still coming from the source tree renders something
+> that is neither the installed nor the development configuration, without saying
+> so. A single decision cannot produce that state.
+>
+> `--root DIR` (or the `VKENGINE_ROOT` environment variable; the flag wins) names it
+> explicitly, and a root that does not hold both directories is an error rather than
+> a hint -- falling back to the search would make a typo render from a different
+> tree. Without it the root is the first of these that holds both: beside the
+> executable, `<exe>/../../..` (the workspace layout above, which is what a build in
+> this repository produces), `<exe>/../share/vkengine` (the installed layout), then
+> the source tree.
+>
+> A model named in a scene file is resolved relative to `assets/`, so
+> `"model": "models/teapot.glb"` reads `assets/models/teapot.glb`.
+>
+> Writable state is deliberately **not** part of that root. A checkout and an
+> unpacked distribution want the cache inside it -- one directory holds all the
+> state, and deleting it resets everything -- but an installed root lives under
+> `share/` or `Program Files`, which is read-only by design and shared between users,
+> so a cache written there would be wrong even where it is permitted. The runtime
+> therefore probes `<root>/cache` and uses it when it can actually be written to,
+> falling back to the platform's per-user cache (`%LOCALAPPDATA%`,
+> `$XDG_CACHE_HOME` or `~/.cache`, `~/Library/Caches`). When neither is writable the
+> caches are disabled and shaders are recompiled on each launch, which is slower but
+> still correct.
+>
+> Content lives under `assets/` rather than inside `third_party/`, which is where
+> FetchContent puts the dependencies: a model the project ships is not a third-party
+> dependency.
 
 > The render core is a thin wiring layer: the render passes live under
 > `src/passes/`, each owning its pipelines/descriptors/resources and sharing state

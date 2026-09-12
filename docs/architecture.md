@@ -1,16 +1,147 @@
 # vkengine architecture
 
+## Filesystem layout
+
+Four directories, one rule each: read-only content is found through a single resource
+root, writable state through a cache root, and build products are placed where the
+executable can find the resource root without being told.
+
+```
+<root>/
+  shaders/                                       read-only, hot-reloadable GLSL
+  assets/                                        read-only runtime content (models, textures)
+  scenes/                                        editable scene descriptions
+  third_party/                                   vcpkg.json and overlay ports; no sources
+  cache/                                         generated: SPIR-V and pipelines.cache
+  binaries/<platform>/<configure>/               generated: vkengine and the test binaries
+  binaries/third_party/<platform>/<configure>/<package>/
+                                                 generated: the dependencies, one directory each
+```
+
+The resource root is resolved once, at startup, in `core/paths.cpp`. It is the first
+candidate that holds **both** `shaders/` and `assets/`: beside the executable,
+`<exe>/../../..` (the workspace layout above, which is what a build in this repository
+produces), `<exe>/../share/vkengine` (the installed layout), then the source tree.
+`--root DIR` or `VKENGINE_ROOT` replaces the search, and a named root that does not hold
+both is a startup error rather than a hint -- falling through would make a typo render
+from a different tree, which is the state a single root exists to prevent.
+
+One root rather than one path per resource kind, because separate lists multiply into
+combinations nobody wants. A fresh asset tree beside the executable with the shaders
+still coming from the source tree is one of them, and it renders something that is
+neither the installed nor the development configuration without saying so.
+
+Writable state is deliberately not part of that root. A checkout and an unpacked
+distribution want the cache inside it -- one directory holds all the state and deleting
+it resets everything -- but an installed root lives under `share/` or `Program Files`,
+which is read-only by design and shared between users, so a cache written there would be
+wrong even where it is permitted. The runtime probes `<root>/cache` for writability, by
+writing a file rather than by asking `create_directories` (which reports success for a
+directory that already exists on a read-only mount), and otherwise uses the platform's
+per-user cache location. With neither writable, caching is disabled instead of the
+launch failing: shaders still compile, they are just compiled again on every run.
+
+Nothing here depends on the working directory -- the cache path comes from the root, the
+root from the executable's location -- so a run started from anywhere behaves the same.
+
+The engine acquires nothing. `cmake/deps.cmake` reads
+`binaries/third_party/<platform>/<configure>/<package>/` and declares one target per package;
+`setup.bat` / `./setup.sh` -- both thin wrappers around `third_party/build.py` -- are the
+only things that write that tree, and the only things in
+the project that runs vcpkg. Keeping the two apart means a configure never pays for a
+dependency solve, the compiler used for third-party code is not a property of the engine's own
+configuration, and a build has no network step -- a missing package fails the configure with
+its name and the command that produces it, instead of quietly being fetched.
+
+The configuration is a sibling of the package rather than a subdirectory inside it, which is
+what lets a single configure of a multi-config generator reach both trees: every path in
+`deps.cmake` selects its file with `$<CONFIG>` at generate time. Package-to-package
+dependencies (spdlog on fmt, shaderc on glslang and SPIRV-Tools) are declared by hand there,
+because the CMake config files that record them belong to a package manager this build does
+not consult.
+
 ## Frame flow
 
 `Renderer::draw_frame` waits only for the current frame-parity fence, retires
 completed staging uploads, updates host-visible scene data, builds the frame's
 Render Graph, records it, and submits once to the graphics/present queue.
 
+Because three frames are genuinely in flight (the fence waited on is the current
+slot's, and a submission waits for nothing but the swapchain image, the upload
+timeline and the frame timeline below), **every resource that outlives one frame
+exists once per frame slot** -- the depth copy, the Hi-Z pyramids and their cascades,
+the occlusion decisions, the cascade shadow map, the point lights and the tile
+list/grid. That is the whole of the cross-frame synchronization story for them: a
+slot's resources are only ever touched by frames sharing that slot, and those are
+serialized by the slot's fence, so no cross-frame barrier or semaphore is needed. The
+render graph cannot express a cross-frame dependency at all -- `clear()` resets every
+resource's tracked state each frame -- so a new resource that outlives a frame has to
+be replicated per slot, not shared. Resources that are shared across frames instead
+(the scene descriptors' bindless textures, the IBL views) are immutable after init,
+which is what makes sharing them safe.
+
+**The TAA history is the one exception, and the reason is temporal.** It stays a single
+ping-pong pair shared by every frame in flight, because TAA reprojects its *immediate
+predecessor's* output: the motion vectors it reprojects by describe one frame of camera
+motion, so feeding it an image three slots old would move that image to the wrong place
+-- a visible flicker, not a subtle error. Replicating the pair per slot would also make
+each slot an independent accumulation chain, so consecutive frames would present
+different phases of the same effect. What orders the shared pair -- and the other
+cross-frame hand-offs that are not replicated per slot -- is a **frame timeline semaphore**:
+each submission signals the next value and waits for the previous one at `ALL_COMMANDS`.
+
+The wait sits at `ALL_COMMANDS` rather than at one stage, and that is deliberate. The history
+is read by a *fragment* shader, but two of the other shared hand-offs are read by compute: the
+occlusion decisions the cull pass applies, and the depth copy it reads. A wait that named only
+`COLOR_ATTACHMENT_OUTPUT` would order the history read and leave those unordered, which is the
+kind of gap that stays invisible until the frame timing changes. The cost is that a frame's
+compute no longer overlaps its predecessor's; that is the conservative choice until each
+hand-off can name its own first consumer stage and be shown to remain ordered.
+
 CPU-decoded geometry is copied by a transfer queue. Each upload signals a
 monotonic timeline semaphore value; the graphics submission waits on the latest
 value, so startup and streamed uploads do not require a CPU fence wait. Buffers
 used by both queue families use concurrent sharing when a dedicated transfer
 family is available.
+
+## Render paths
+
+Two complete paths share everything except where a surface is shaded, and the configuration
+picks between them (`RenderPath`, resolved by `choose_render_path` against the device's sample
+counts). The passes below are all registered with the graph on every run -- so `PassId` names the
+same timestamp slot either way -- and the ones belonging to the other path declare nothing.
+
+```
+both:        cull -> transparentCull -> cluster -> shadow -> sky
+deferred:    gbuffer -> ssao -> deferredLighting -> transparent
+forward:     forwardDepth -> ssao -> forwardColor -> transparent
+both:        depthCopy -> hizBuild -> hizDecide -> taa -> bloom -> post -> ui
+```
+
+A G-Buffer is recorded at **one sample per pixel** by construction: the whole point is a
+per-pixel material resolve, and multisampling it would either shade every sample (which is what
+the forward path already does, with none of the deferred path's benefits) or need a per-sample
+resolve of four targets. Edges are the temporal pass's job there, which is why `Auto` reads the
+sample count as the decision: no MSAA means deferred, an explicit multisample request means
+forward.
+
+The four targets are base colour (sRGB, so the hardware's encode on write is the decode the
+lighting pass gets on read), the normal in octahedral form alongside roughness and metallic, the
+emitter, and the motion vectors. **The world position is deliberately absent**: it is recoverable
+exactly from the depth and the pixel's own coordinate, using the inverse of the jittered
+view-projection the frame was rendered with.
+
+The sky is drawn **first**, into the HDR target and the motion vectors, so the geometry passes
+load both rather than having to test depth to avoid destroying them. The deferred resolve then
+writes only the pixels the G-Buffer recorded -- a pixel with no surface keeps the sky -- and the
+transparent pass composites against the opaque depth without writing it. The HDR target's alpha
+accumulates how much of each pixel came from blended geometry; the temporal pass reads it as a
+weight on the history, never as a substitute for a motion vector.
+
+Both paths run the *same* lighting code. `lighting.glsl` holds the BRDF, the cascade lookup, the
+tiled point-light walk and the IBL, and takes a `Surface` struct that the forward path fills from
+interpolated varyings and the deferred path from the G-Buffer. The ambient occlusion scales the
+indirect term inside that function, where the term it is meant to scale is still separable.
 
 ## Render Graph
 
@@ -23,15 +154,35 @@ tested without a device (`tests/test_barrier_rules.cpp`).
 
 Passes hand resources to each other through `RenderState::outputs`, indexed by
 `OutputSlot` and reached via `pass_output()`. Slots are named per resource rather
-than per pass: the scene pass publishes three (resolved color, velocity, depth) and
-a per-pass index would alias them together.
+than per pass: the scene publishes several (colour, velocity, depth, the G-Buffer) from
+different passes, and a per-pass index would alias them together.
 
-Known limitation: per-resource lifetimes (which feed the alias packing) are
-computed from the pass indices recorded during `declare()`, and `compile_dependencies()`
-only runs inside `execute()`. The declaration order currently equals the execution
-order, so the two coordinate systems agree; if compilation is ever moved ahead of
-recording (a prerequisite for pass culling or parallel recording), the lifetime
-inputs must be switched to execution-order coordinates first.
+Every slot is reset to `kInvalidHandle` at the top of each frame's `build_graph()`,
+before any pass declares. A pass that does not publish on the active path never writes
+its slot, and without the reset a reader would see the *previous* frame's handle -- which
+the transient pool may since have aliased onto a different image, so the frame renders
+into the wrong attachment. That failure surfaces as a format mismatch in a later pass,
+which is where it was found.
+
+**Declaration order is program order.** `compile_graph()` derives only forward
+edges: `last_writer < pass` and `reader < pass` come from a single scan in declaration
+order, and an alias edge carries `lastA < firstB` by construction. A graph whose edges
+all point forward can only topologically sort to the identity permutation, and cannot
+contain a cycle -- so the dependency pass inserts barriers, and never reorders passes.
+A pass that reads a resource a *later* declared pass writes is not moved ahead of it:
+it runs first and reads undefined contents, because the graph's first touch of a
+transient is an `UNDEFINED`-layout transition, which discards rather than preserves.
+Declare producers before consumers. (The reordering and cycle-detection paths in
+`graph_compiler.hpp` are exercised by `tests/test_graph_compiler.cpp` with explicit
+extra edges; no input the render graph itself produces reaches them.)
+
+That property is also what keeps the lifetime coordinates honest: per-resource
+lifetimes, which feed the alias packing, are measured in the declaration indices
+recorded during `declare()`, and `compile_dependencies()` runs inside `execute()`.
+The two coordinate systems agree because the execution order *is* the declaration
+order. Should the compiler ever genuinely reorder -- pass culling or parallel
+recording would need it to -- the lifetime inputs must switch to execution-order
+coordinates first, and until then `order_` should be asserted to be the identity.
 
 Transient images are greedily packed by lifetime into one alias heap per frame
 parity. Images that require dedicated Vulkan allocations bypass the heap, as do
