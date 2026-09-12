@@ -316,9 +316,12 @@ bool Scene::create_textures(Context& ctx)
     textures_.resize(std::size(kProceduralTextureSlots));
     for (size_t slot = 0; slot < textures_.size(); ++slot)
     {
-        // `make_texture`'s pattern index is the slot index here by construction: the
-        // slot table was written so that the generator's pattern N lands in slot N.
-        std::vector<uint8_t> pixels = make_texture(dim, static_cast<int>(slot));
+        // The generator's `kind` is a *pattern id*, so the pattern the table assigns
+        // to this slot is the one to ask for. Passing the slot instead is what put the
+        // normal map in the ground slot and the neutral albedo in the normal map's:
+        // the slot order is a rotation of the pattern ids, so every slot > 0 ended up
+        // holding its predecessor's pattern, and the floor's albedo was a brick bump.
+        std::vector<uint8_t> pixels = make_texture(dim, static_cast<int>(kProceduralTextureSlots[slot]));
         // Albedo is authored in sRGB; an sRGB format makes the hardware decode it
         // to linear on sample (and makes vkCmdBlitImage average the mip chain in
         // linear space). The normal map holds vectors, not color, so it must stay

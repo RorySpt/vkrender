@@ -253,7 +253,15 @@ HDR scene color flows through SSAO, TAA, bloom and ACES tonemapping. Exposure,
 bloom, AO, contrast, saturation and sharpening are adjustable in the debug UI.
 Albedo textures are sampled through sRGB formats (the normal map stays linear), and
 exposure is applied exactly once, by the first bloom stage, before the highlight
-threshold.
+threshold. Which pattern lands in which bindless slot is written down once, in
+`kProceduralTextureSlots`, and both directions of that table are derived from it: the
+procedural textures are *generated* from the entry a slot holds, and the fragment
+shader is handed the one slot it names (the normal map's) through the scene UBO. Both
+halves matter because a slot's format follows its entry too: the normal map lived in
+the ground slot for a while, where it was sampled as sRGB color, and a literal index in
+the shader followed it there -- a floor whose albedo was a brick bump and whose shading
+normal came from a colour texture, which reads as a hard-edged dark wedge on the ground
+that moves with the camera.
 
 TAA reprojects the history along the motion vectors, clamps it to the 3x3
 neighborhood of the current frame (in RGB; a YCoCg variance clip is not

@@ -116,6 +116,10 @@ private:
         glm::mat4 light_vp2; // cascade 2 light view-projection
         glm::vec4 cascade_splits; // xyz = cascade far-plane depths, w = unused
         glm::vec4 misc; // x = object count, y = point light count, zw = tile size px
+        // x = the normal map's bindless slot. The shader must not name it itself: the
+        // slot order lives in kProceduralTextureSlots, and a literal index in the
+        // shader is a second copy of that table, which went stale once already.
+        glm::vec4 texture_slots;
     };
 
     // Per-object data consumed by both the culling compute pass and the vertex

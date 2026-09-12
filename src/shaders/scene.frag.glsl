@@ -33,6 +33,7 @@ layout(set = 1, binding = 0) uniform SceneUBO {
     mat4 light_vp2;
     vec4 cascade_splits; // xyz = cascade far-plane depths, w = 1/shadowMapSize
     vec4 misc;       // x = object count, y = light count, z = tile size px, w = tiles_x
+    vec4 texture_slots; // x = the normal map's bindless slot (kProceduralTextureSlots)
 } ubo;
 
 struct PointLight {
@@ -137,8 +138,12 @@ float computeShadow(vec3 worldPos) {
 void main() {
     vec3 N = normalize(inWorldNormal);
     // Normal mapping: build a TBN from screen-space derivatives of the world
-    // position + UV, then perturb N with the tangential normal map (texture 5).
+    // position + UV, then perturb N with the tangential normal map.
     // Lightweight (no tangent buffer); works for the flat test geometry.
+    //
+    // The slot comes from ubo.texture_slots.x and not from a literal: the bindless
+    // slot order is written down once, in kProceduralTextureSlots, and a literal here
+    // is a second copy of that table, which went stale once already.
     if (inNormalStrength > 0.0) {
         vec3 dp1 = dFdx(inWorldPos);
         vec3 dp2 = dFdy(inWorldPos);
@@ -146,7 +151,7 @@ void main() {
         vec2 duv2 = dFdy(inUv);
         vec3 T = normalize(dp1 * duv2.y - dp2 * duv1.y);
         vec3 B = normalize(cross(N, T));
-        vec3 tn = texture(uTextures[5], inUv).xyz * 2.0 - 1.0;
+        vec3 tn = texture(uTextures[int(ubo.texture_slots.x)], inUv).xyz * 2.0 - 1.0;
         tn.xy *= inNormalStrength;
         tn = normalize(tn);
         N = normalize(T * tn.x + B * tn.y + N * tn.z);

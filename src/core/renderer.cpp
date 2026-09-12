@@ -3025,6 +3025,10 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     const uint32_t tiles_x = (swap_.extent().width + tile_px - 1) / tile_px;
     ubo->misc = glm::vec4(static_cast<float>(object_count()), static_cast<float>(scene_manager_.light_count()),
                           static_cast<float>(tile_px), static_cast<float>(tiles_x));
+    // The one texture slot the fragment shader needs by name. Resolved through the
+    // same table that lays the bindless array out, so the two cannot drift apart.
+    ubo->texture_slots =
+        glm::vec4(static_cast<float>(procedural_texture_slot(ProceduralTexture::NormalMap)), 0.0f, 0.0f, 0.0f);
 
     prev_view_proj_ = ubo->view_proj;
     prev_jitter_ = jitter_ndc;

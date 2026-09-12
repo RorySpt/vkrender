@@ -57,6 +57,12 @@ constexpr int32_t procedural_texture_slot(ProceduralTexture::Id id)
     return -1;
 }
 
+// The fragment shader is handed the normal map's slot at run time (ubo.texture_slots),
+// and an index of -1 would read outside the bindless array. The table always has the
+// entry, and this fails the build rather than the frame if that ever stops being true.
+static_assert(procedural_texture_slot(ProceduralTexture::NormalMap) >= 0,
+              "the normal map must occupy a bindless slot: scene.frag.glsl samples it by index");
+
 // A streamed (async-loaded) mesh range in the scene's concatenated geometry.
 struct StreamedMesh
 {
