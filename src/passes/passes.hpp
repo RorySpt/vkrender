@@ -207,7 +207,12 @@ public:
         float near_plane = 0.1f; // the camera's near plane, for the perspective radius bound
         uint32_t stats_base = 0; // first counter of view 0's block, in cullStats
         uint32_t stats_stride = 0; // counters per view block (kCullStatCount)
-        uint32_t enabled = 1; // 0 = write decisions with no bits set (the switch, off)
+        // Multiple of the observed per-frame displacement that the certificate adds to the
+        // instance's own radius, i.e. how much room the region is given to grow between the
+        // decision and its application. VKENGINE_HIZ_MOTION_MARGIN overrides it; 0 certifies
+        // only the instance's current sphere, which is what makes the cull pass's
+        // "it left the certified region" branch reachable for a moving instance.
+        float motion_margin = 2.0f;
     };
     static_assert(sizeof(HiZDecidePC) == 24);
 

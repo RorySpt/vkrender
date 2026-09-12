@@ -977,6 +977,12 @@ void HiZDecidePass::record(RecordContext& ctx, RenderState& state)
     pc.near_plane = state.camera != nullptr ? state.camera->near_plane() : 0.1f;
     pc.stats_base = stats ? 0u : 0xffffffffu;
     pc.stats_stride = kCullStatCount;
+    // A diagnostic, not a tuning knob: the default is the value the design argues for (twice
+    // the observed step), and moving it is how the certificate's other failure direction is
+    // made reachable -- 0 certifies only the instance's current sphere, so any instance that
+    // moves at all is withheld when the cull pass applies the decision, and the guard's
+    // "it left the region" branch runs instead of never running.
+    pc.motion_margin = env_float("VKENGINE_HIZ_MOTION_MARGIN", 2.0f);
     // The counters of this pass are zeroed by the cull pass, which runs earlier in the same
     // frame and clears each view's whole block; [7] is part of that block.
     vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);

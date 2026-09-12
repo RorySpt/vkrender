@@ -303,10 +303,13 @@ there, so its picture is unchanged by construction.
 
 The counts above come from `VKENGINE_FREEZE_MOTION=1` runs, which reproduce exactly; the times are
 medians of three ordinary runs with the culling off and on. An instance that has left the sphere its
-decision was certified about is drawn, and `withheld_moved` reports how many decisions that was. After
-the seeding fix below, `withheld_moved` is 0 in every configuration measured: at these motion rates the
-2x margin always covers the one frame of displacement, so the guard's correctness rests on the texel
-comparison rather than on that counter ever firing.
+decision was certified about is drawn, and `withheld_moved` reports how many decisions that was. At
+the default margin that number is 0 in every configuration measured -- the 2x headroom always covers
+the one frame between deciding and applying -- so the branch that withholds was verified by making it
+reachable instead: `VKENGINE_HIZ_MOTION_MARGIN=0` certifies the instance's current sphere only, 7907
+of the camera view's decisions are then withheld at 50000 objects, and the depth and shadow dumps stay
+at 0 differing texels against the culling-off reference. Withholding means drawing, so the picture
+cannot change; the dump comparison is what says it did not.
 
 > **The late-decision design's three-frame swing was a seeding bug, and it is fixed.** The decisions
 > used to swing with a period of three frames -- one slot deciding 2964 instances where the other two
@@ -384,6 +387,7 @@ becoming 0 (`VKENGINE_LOD_THRESHOLD=of` is ignored rather than disabling the LOD
 | `VKENGINE_NO_HIZ_CASCADE` | Turns the decisions off for the shadow cascades only, leaving the camera's exactly as it was. This is how a change in the shadow pass is attributed to the cascade decisions rather than to the camera's. |
 | `VKENGINE_HIZ_COUNT_ONLY` | Counts the decisions without applying them, for every view. Every instance is then drawn, which separates "is the decision right" from "what do the rejections do to the depth they were decided from". |
 | `VKENGINE_HIZ_IGNORE_MOTION` | Applies a decision even to instances that have left the sphere it was certified about -- the thing the containment check exists to prevent. It is how that check's cost is measured (`docs/scene_architecture.md` stage 8). |
+| `VKENGINE_HIZ_MOTION_MARGIN` | Multiple of an instance's observed per-frame displacement that the occlusion decision adds to its radius, i.e. how much room the certified region is given to grow before the cull pass applies the decision. `2` by default, which at the scene's motion rates always covers the one frame in between: with it, `withheld_moved` is 0 and the "left the region" branch never runs. `0` certifies the instance's current sphere only, so any instance that moves is withheld instead of dropped (measured: 7907 of the camera view's decisions at 50000 objects, 4017/3761/4168 in the three cascades) -- which is how that branch is exercised and its conservatism verified rather than assumed. |
 | `VKENGINE_FIXED_TIMESTEP` | Drives the scene's motion from the frame counter (`time = frame * value`) instead of the wall clock. Without it two runs of the same command render different scenes whenever their frame rates differ -- which is exactly what a performance change causes -- so it is what makes the dump comparisons above, and any cross-build comparison of the rejection counts, meaningful. |
 | `VKENGINE_FREEZE_MOTION` | Skips the scene's motion drivers, so consecutive frames render identical geometry. Together with `VKENGINE_NO_JITTER` this is the fully still configuration the decisions are exact in. |
 | `VKENGINE_NO_JITTER` | Pins the TAA jitter to zero, making frames' depth buffers identical. It makes TAA alias (that is what the jitter is for), so it is a diagnostic for the occlusion passes rather than a setting. |
