@@ -37,10 +37,7 @@ inline constexpr uint64_t graph_image_subresource_id(uint32_t image, uint32_t mi
     return (static_cast<uint64_t>(image) << 32) | (static_cast<uint64_t>(layer) << 16) | mip;
 }
 
-inline constexpr uint64_t graph_buffer_resource_id(uint32_t buffer)
-{
-    return (uint64_t{1} << 63) | buffer;
-}
+inline constexpr uint64_t graph_buffer_resource_id(uint32_t buffer) { return (uint64_t{1} << 63) | buffer; }
 
 // Derives the minimal ordering required by resource hazards, then performs a
 // stable topological sort. Uses of one resource in a pass are folded together;
@@ -86,8 +83,7 @@ inline GraphCompileResult compile_graph(const std::vector<std::vector<GraphResou
 
             if (write)
             {
-                for (uint32_t reader : state.readers)
-                    add_edge(reader, pass); // WAR
+                for (uint32_t reader : state.readers) add_edge(reader, pass); // WAR
                 state.readers.clear();
                 state.last_writer = pass;
             }
@@ -98,11 +94,9 @@ inline GraphCompileResult compile_graph(const std::vector<std::vector<GraphResou
         }
     }
 
-    for (const GraphEdge& edge : extra_edges)
-        add_edge(edge.from, edge.to);
+    for (const GraphEdge& edge : extra_edges) add_edge(edge.from, edge.to);
 
-    for (std::vector<uint32_t>& successors : result.adjacency)
-        std::sort(successors.begin(), successors.end());
+    for (std::vector<uint32_t>& successors : result.adjacency) std::sort(successors.begin(), successors.end());
 
     std::vector<uint32_t> remaining_indegree = result.indegree;
     std::priority_queue<uint32_t, std::vector<uint32_t>, std::greater<uint32_t>> ready;

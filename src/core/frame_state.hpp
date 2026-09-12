@@ -83,14 +83,14 @@ enum class OutputSlot : uint32_t
 {
     DepthCopy = 0, // CullPass publishes it (it is the frame's first user of the copy);
                    // DepthCopyPass writes it after the scene pass
-    ShadowMap,     // ShadowPass
-    SceneColor,    // ScenePass, resolved (TAA, AO composition)
+    ShadowMap, // ShadowPass
+    SceneColor, // ScenePass, resolved (TAA, AO composition)
     SceneVelocity, // ScenePass, resolved (TAA)
-    SceneDepth,    // ScenePass, resolved single-sample (SSAO, TAA, depth copy)
-    Ao,            // SsaoPass, blurred factor (TAA)
-    TaaOutput,     // TaaPass (Bloom)
-    Bloom,         // BloomPass, half-res (Post)
-    Present,       // PostPass, swapchain image (final graph resource)
+    SceneDepth, // ScenePass, resolved single-sample (SSAO, TAA, depth copy)
+    Ao, // SsaoPass, blurred factor (TAA)
+    TaaOutput, // TaaPass (Bloom)
+    Bloom, // BloomPass, half-res (Post)
+    Present, // PostPass, swapchain image (final graph resource)
     Count,
 };
 
@@ -113,7 +113,7 @@ inline constexpr uint32_t kCullStatCount = 10;
 
 struct CullView
 {
-    glm::vec4 planes[6]{};     // world space: xyz = inward normal, w = distance
+    glm::vec4 planes[6]{}; // world space: xyz = inward normal, w = distance
     glm::mat4 view_proj{1.0f}; // the matrix those planes were derived from
     // The projection alone, which the occlusion tests need for two things: turning a sampled
     // depth back into a distance, and bounding an instance's size on screen. It is the
@@ -132,7 +132,7 @@ struct CullView
 // apply. Mirrors HizDecision in src/shaders/scene_types.glsl.
 struct HizDecision
 {
-    glm::uvec4 bits{0u};    // one bit per cull view; bit v set = view v proved it hidden
+    glm::uvec4 bits{0u}; // one bit per cull view; bit v set = view v proved it hidden
     glm::vec4 sphere{0.0f}; // xyz = certified world centre, w = certified radius
 };
 static_assert(sizeof(HizDecision) == 32, "HizDecision must match the std430 layout in scene_types.glsl");
@@ -263,7 +263,7 @@ struct RenderState
     // the frame itself produced, which is what makes it a proof rather than a prediction.
     // The next frame to use this slot applies the decision.
     VkImage hiz_image = VK_NULL_HANDLE;
-    VkImageView hiz_view = VK_NULL_HANDLE;        // the whole chain, sampled by level
+    VkImageView hiz_view = VK_NULL_HANDLE; // the whole chain, sampled by level
     VkImageView hiz_level_views[kMaxHiZLevels]{}; // one view per level, for imageStore
     VkSampler hiz_sampler = VK_NULL_HANDLE;
     uint32_t hiz_levels = 0;

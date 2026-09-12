@@ -99,10 +99,10 @@ public:
         uint32_t mesh_id = 0;
         int32_t texture_slot = -1; // resolved bindless slot, or -1
         glm::vec4 color{1.0f};
-        glm::vec4 params{0.0f};          // x = texture slot, y = metallic, z = roughness, w = emissive
+        glm::vec4 params{0.0f}; // x = texture slot, y = metallic, z = roughness, w = emissive
         glm::vec4 material_params{0.0f}; // x = normal-map strength
-        glm::vec3 position{0.0f};        // the transparent sort compares this against the eye
-        float radius_scale = 1.0f;       // largest axis scale, for the LOD angular-size test
+        glm::vec3 position{0.0f}; // the transparent sort compares this against the eye
+        float radius_scale = 1.0f; // largest axis scale, for the LOD angular-size test
         bool is_static = true;
     };
 

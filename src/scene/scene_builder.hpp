@@ -30,7 +30,7 @@ struct SceneContentInfo
     {
         enum class Role
         {
-            Color,  // decoded as sRGB
+            Color, // decoded as sRGB
             Linear, // vector data (normals), never colour-decoded
         };
         Role role = Role::Color;

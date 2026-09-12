@@ -31,14 +31,14 @@ using namespace vkengine;
 
 static int failures = 0;
 
-#define CHECK(cond)                                                                                                    \
-    do                                                                                                                 \
-    {                                                                                                                  \
-        if (!(cond))                                                                                                   \
-        {                                                                                                              \
-            ++failures;                                                                                                \
-            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                                                \
-        }                                                                                                              \
+#define CHECK(cond)                                                     \
+    do                                                                  \
+    {                                                                   \
+        if (!(cond))                                                    \
+        {                                                               \
+            ++failures;                                                 \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        }                                                               \
     } while (0)
 
 namespace
@@ -58,8 +58,8 @@ SceneContentInfo demo_content()
     content.model_textures.resize(6);
     for (size_t i = 0; i < content.model_textures.size(); ++i)
     {
-        content.model_textures[i].role = (i == 5) ? SceneContentInfo::ModelTexture::Role::Linear
-                                                  : SceneContentInfo::ModelTexture::Role::Color;
+        content.model_textures[i].role =
+            (i == 5) ? SceneContentInfo::ModelTexture::Role::Linear : SceneContentInfo::ModelTexture::Role::Color;
     }
     content.model_base_color_texture = 0;
     content.model_meshes = 1;
@@ -128,14 +128,15 @@ std::vector<LegacyObject> build_legacy_demo_objects(const SceneContentInfo& cont
     {
         const float a = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(crown_count);
         const size_t bead = objects.size();
-        add_object(kLegacyModelMeshBaseId, {std::cos(a) * 3.15f, 3.45f + std::sin(a * 2.0f) * 0.42f, std::sin(a) * 3.15f},
-                   glm::vec3(0.22f), {0.92f, 0.61f, 0.24f, 1.0f}, 0, 0.88f, 0.16f);
+        add_object(kLegacyModelMeshBaseId,
+                   {std::cos(a) * 3.15f, 3.45f + std::sin(a * 2.0f) * 0.42f, std::sin(a) * 3.15f}, glm::vec3(0.22f),
+                   {0.92f, 0.61f, 0.24f, 1.0f}, 0, 0.88f, 0.16f);
         objects[bead].group = 1;
     }
 
-    const std::array<glm::vec3, 6> swatch_colors = {
-        glm::vec3(0.75f, 0.27f, 0.18f), glm::vec3(0.84f, 0.58f, 0.24f), glm::vec3(0.70f, 0.72f, 0.64f),
-        glm::vec3(0.72f, 0.76f, 0.82f), glm::vec3(0.32f, 0.56f, 0.68f), glm::vec3(0.18f, 0.32f, 0.48f)};
+    const std::array<glm::vec3, 6> swatch_colors = {glm::vec3(0.75f, 0.27f, 0.18f), glm::vec3(0.84f, 0.58f, 0.24f),
+                                                    glm::vec3(0.70f, 0.72f, 0.64f), glm::vec3(0.72f, 0.76f, 0.82f),
+                                                    glm::vec3(0.32f, 0.56f, 0.68f), glm::vec3(0.18f, 0.32f, 0.48f)};
     for (int i = 0; i < 6; ++i)
     {
         const float x = (static_cast<float>(i) - 2.5f) * 2.75f;
@@ -162,10 +163,10 @@ std::vector<LegacyObject> build_legacy_demo_objects(const SceneContentInfo& cont
     add_object(kLegacyCubeMeshId, {9.2f, 2.35f, -1.8f}, {0.85f, 4.7f, 6.2f}, {0.27f, 0.32f, 0.38f, 1.0f}, 1, 0.35f,
                0.42f);
 
-    const std::array<glm::vec3, 3> glass_positions = {
-        glm::vec3(-5.2f, 3.6f, 0.6f), glm::vec3(5.0f, 4.2f, -0.8f), glm::vec3(-3.8f, 4.9f, -4.5f)};
-    const std::array<glm::vec3, 3> glass_colors = {
-        glm::vec3(0.22f, 0.70f, 0.92f), glm::vec3(1.0f, 0.42f, 0.20f), glm::vec3(0.38f, 0.92f, 0.68f)};
+    const std::array<glm::vec3, 3> glass_positions = {glm::vec3(-5.2f, 3.6f, 0.6f), glm::vec3(5.0f, 4.2f, -0.8f),
+                                                      glm::vec3(-3.8f, 4.9f, -4.5f)};
+    const std::array<glm::vec3, 3> glass_colors = {glm::vec3(0.22f, 0.70f, 0.92f), glm::vec3(1.0f, 0.42f, 0.20f),
+                                                   glm::vec3(0.38f, 0.92f, 0.68f)};
     for (int i = 0; i < 3; ++i)
     {
         const size_t glass = objects.size();
@@ -182,8 +183,8 @@ LegacyScene build_legacy_demo(const SceneContentInfo& content)
     LegacyScene scene;
     scene.objects = build_legacy_demo_objects(content);
 
-    const auto add_light = [&](const glm::vec3& position, float radius, const glm::vec3& color, float intensity,
-                               bool visible)
+    const auto add_light =
+        [&](const glm::vec3& position, float radius, const glm::vec3& color, float intensity, bool visible)
     {
         scene.lights.push_back({glm::vec4(position, radius), glm::vec4(color, intensity)});
         if (visible)
@@ -306,10 +307,10 @@ LegacyScene build_legacy_stress(uint32_t object_count, uint32_t light_count)
     {
         const float angle = (static_cast<float>(i) / static_cast<float>(lights)) * 6.2831853f;
         const float radius = 4.0f + 9.0f * hash01(i, 20);
-        scene.lights.push_back({glm::vec4(std::cos(angle) * radius, 2.5f + 3.0f * hash01(i, 21),
-                                          std::sin(angle) * radius, 3.0f + 2.0f * hash01(i, 22)),
-                                glm::vec4(0.5f + 0.5f * hash01(i, 23), 0.5f + 0.5f * hash01(i, 24),
-                                          0.5f + 0.5f * hash01(i, 25), 2.0f)});
+        scene.lights.push_back(
+            {glm::vec4(std::cos(angle) * radius, 2.5f + 3.0f * hash01(i, 21), std::sin(angle) * radius,
+                       3.0f + 2.0f * hash01(i, 22)),
+             glm::vec4(0.5f + 0.5f * hash01(i, 23), 0.5f + 0.5f * hash01(i, 24), 0.5f + 0.5f * hash01(i, 25), 2.0f)});
     }
 
     LegacyObject ground;
@@ -508,10 +509,7 @@ void test_path_on_a_non_file_texture_is_rejected()
     expect_rejected("path on a procedural texture", scene, "only meaningful for File source");
 }
 
-void test_empty_scene_is_rejected()
-{
-    expect_rejected("empty scene", SceneData{}, "no meshes");
-}
+void test_empty_scene_is_rejected() { expect_rejected("empty scene", SceneData{}, "no meshes"); }
 
 // The error list is capped, so a scene that is wrong everywhere stays readable.
 void test_error_report_is_truncated()
@@ -592,8 +590,7 @@ void test_transparent_set_size_is_reported()
         }
     }
     CHECK(ir_transparent == legacy_transparent);
-    std::printf("  transparent instances at %u objects: %zu of %zu\n", count, ir_transparent,
-                data.instances.size());
+    std::printf("  transparent instances at %u objects: %zu of %zu\n", count, ir_transparent, data.instances.size());
 }
 
 } // namespace
@@ -619,7 +616,8 @@ int main()
     test_stress_scene_matches_the_handwritten_one();
     test_transparent_set_size_is_reported();
 
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
     std::printf("test_scene_builder: %s (%d failure(s), %lld ms)\n", failures == 0 ? "PASS" : "FAIL", failures,
                 static_cast<long long>(elapsed.count()));
     return failures == 0 ? 0 : 1;

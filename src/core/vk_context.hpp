@@ -38,8 +38,7 @@ public:
     // Records transfer-only work and submits it without blocking the CPU. The
     // optional completion callback runs after the timeline value has retired
     // (used to release staging allocations).
-    uint64_t submit_upload(const std::function<void(VkCommandBuffer)>& fn,
-                           std::function<void()> completion = {});
+    uint64_t submit_upload(const std::function<void(VkCommandBuffer)>& fn, std::function<void()> completion = {});
     void collect_uploads();
     void configure_upload_destination(VkBufferCreateInfo& info) const;
 

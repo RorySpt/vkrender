@@ -17,8 +17,7 @@ void ResourcePool::destroy()
 {
     if (!ctx_)
         return;
-    for (Slot& slot : slots_)
-        destroy_slot_objects(slot);
+    for (Slot& slot : slots_) destroy_slot_objects(slot);
     slots_.clear();
     for (Block& block : blocks_)
     {
@@ -109,8 +108,7 @@ void ResourcePool::ensure_block(uint32_t parity, const VkMemoryRequirements& req
     alloc_info.flags = VMA_ALLOCATION_CREATE_CAN_ALIAS_BIT;
     VmaAllocation alloc = VK_NULL_HANDLE;
     VmaAllocationInfo allocation_info{};
-    VkResult result =
-        vmaAllocateMemory(ctx_->allocator(), &requirements, &alloc_info, &alloc, &allocation_info);
+    VkResult result = vmaAllocateMemory(ctx_->allocator(), &requirements, &alloc_info, &alloc, &allocation_info);
     if (result != VK_SUCCESS)
     {
         spdlog::critical("vmaAllocateMemory for alias heap failed: {}", static_cast<int>(result));
@@ -249,9 +247,8 @@ void ResourcePool::bind_slot(uint32_t slot, VkDeviceSize offset)
     }
 
     // Memory is bound now, so the image view can finally be created.
-    VkImageViewCreateInfo view_info =
-        image_view_ci(s.image, s.desc.format, image_aspect(s.desc.format), VK_IMAGE_VIEW_TYPE_2D, s.desc.mips,
-                      s.desc.layers);
+    VkImageViewCreateInfo view_info = image_view_ci(s.image, s.desc.format, image_aspect(s.desc.format),
+                                                    VK_IMAGE_VIEW_TYPE_2D, s.desc.mips, s.desc.layers);
     VK_CHECK(vkCreateImageView(ctx_->device(), &view_info, nullptr, &s.view));
 }
 
@@ -272,8 +269,7 @@ ResourcePoolStats ResourcePool::stats() const
             ++result.dedicated_slots;
         }
     }
-    for (const Block& block : blocks_)
-        result.physical_bytes += block.size;
+    for (const Block& block : blocks_) result.physical_bytes += block.size;
     return result;
 }
 

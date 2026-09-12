@@ -8,14 +8,14 @@ using namespace vkengine;
 
 static int failures = 0;
 
-#define CHECK(cond)                                                                                                    \
-    do                                                                                                                 \
-    {                                                                                                                  \
-        if (!(cond))                                                                                                   \
-        {                                                                                                              \
-            ++failures;                                                                                                \
-            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                                                \
-        }                                                                                                              \
+#define CHECK(cond)                                                     \
+    do                                                                  \
+    {                                                                   \
+        if (!(cond))                                                    \
+        {                                                               \
+            ++failures;                                                 \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        }                                                               \
     } while (0)
 
 static void test_lifetime_overlap()
@@ -38,7 +38,7 @@ static void test_alias_handoff()
 {
     CHECK(requires_alias_handoff(0, 1, 0, 128, 2, 3, 64, 128));
     CHECK(!requires_alias_handoff(0, 2, 0, 128, 2, 3, 64, 128)); // lifetimes overlap at pass 2
-    CHECK(!requires_alias_handoff(0, 1, 0, 64, 2, 3, 64, 64));   // adjacent memory ranges
+    CHECK(!requires_alias_handoff(0, 1, 0, 64, 2, 3, 64, 64)); // adjacent memory ranges
     CHECK(!requires_alias_handoff(2, 3, 0, 128, 0, 1, 64, 128)); // wrong temporal direction
 }
 

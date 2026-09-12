@@ -62,16 +62,16 @@ struct RendererConfig
         // enough to be worth rejecting explicitly rather than truncating.
         switch (samples)
         {
-        case 1:
-        case 2:
-        case 4:
-        case 8:
-        case 16:
-        case 32:
-        case 64:
-            break;
-        default:
-            return "samples must be one of 1, 2, 4, 8, 16, 32, 64";
+            case 1:
+            case 2:
+            case 4:
+            case 8:
+            case 16:
+            case 32:
+            case 64:
+                break;
+            default:
+                return "samples must be one of 1, 2, 4, 8, 16, 32, 64";
         }
         // The shadow extent must be a power of two: the cascade fit quantizes texels
         // against it, and an arbitrary extent would make that quantization unstable

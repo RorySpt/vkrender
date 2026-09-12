@@ -157,9 +157,10 @@ bool AssetLoader::decode(const std::string& path, AsyncMesh& out)
     float radius = 0.0f;
     for (const Vertex& v : verts)
     {
-        radius = std::max(radius, glm::length(glm::vec3(glm::unpackHalf1x16(v.pos[0]), glm::unpackHalf1x16(v.pos[1]),
-                                                        glm::unpackHalf1x16(v.pos[2])) -
-                                                center));
+        radius = std::max(radius,
+                          glm::length(glm::vec3(glm::unpackHalf1x16(v.pos[0]), glm::unpackHalf1x16(v.pos[1]),
+                                                glm::unpackHalf1x16(v.pos[2])) -
+                                      center));
     }
     out.vertices = std::move(verts);
     out.indices = std::move(idx);

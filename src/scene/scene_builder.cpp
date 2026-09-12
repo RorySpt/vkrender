@@ -12,220 +12,218 @@ namespace vkengine
 namespace
 {
 
-// ---------------------------------------------------------------------------
-// Deterministic pseudo-randomness. A hash of the index, not a stateful PRNG, so
-// the layout for a given object count is reproducible and unaffected by the order
-// in which the instances are generated.
-// ---------------------------------------------------------------------------
+    // ---------------------------------------------------------------------------
+    // Deterministic pseudo-randomness. A hash of the index, not a stateful PRNG, so
+    // the layout for a given object count is reproducible and unaffected by the order
+    // in which the instances are generated.
+    // ---------------------------------------------------------------------------
 
-float hash01(uint32_t i, uint32_t salt)
-{
-    uint32_t x = i * 2654435761u + salt * 40503u;
-    x ^= x >> 15;
-    x *= 2246822519u;
-    x ^= x >> 13;
-    return static_cast<float>(x & 0xFFFFFFu) / 16777216.0f;
-}
-
-constexpr float kPi = 3.14159265f;
-
-// Built-in mesh records every builder needs: both scenes address the cube as mesh 0
-// and the ground plane as mesh 1.
-void add_builtin_meshes(SceneData& scene, const SceneContentInfo& content)
-{
-    MeshDesc cube{};
-    cube.source = MeshDesc::Source::BuiltinCube;
-    cube.bounds_radius = 0.866f; // half-diagonal of the unit cube
-    scene.meshes.push_back(cube);
-
-    MeshDesc plane{};
-    plane.source = MeshDesc::Source::BuiltinGroundPlane;
-    plane.bounds_radius = 22.0f; // half-diagonal of the 30x30 plane
-    scene.meshes.push_back(plane);
-
-    for (uint32_t i = 0; i < content.model_meshes; ++i)
+    float hash01(uint32_t i, uint32_t salt)
     {
-        MeshDesc model{};
-        model.source = MeshDesc::Source::Model;
-        model.model_mesh = i;
-        // The builder does not measure geometry; the backend's own bounds are
-        // authoritative and are not part of the content.
-        model.bounds_radius = 1.0f;
-        scene.meshes.push_back(model);
-    }
-}
-
-uint32_t add_material(SceneData& scene, const glm::vec4& base_color, float metallic, float roughness,
-                      float normal_strength, float emissive, bool has_alpha, const TextureRef& base_color_texture)
-{
-    MaterialDesc material{};
-    material.base_color = base_color;
-    material.metallic = metallic;
-    material.roughness = roughness;
-    material.normal_strength = normal_strength;
-    material.emissive = emissive;
-    material.has_alpha = has_alpha;
-    material.base_color_texture = base_color_texture;
-    scene.materials.push_back(material);
-    return static_cast<uint32_t>(scene.materials.size()) - 1;
-}
-
-uint32_t add_instance(SceneData& scene, uint32_t mesh, uint32_t material, const glm::vec3& position,
-                      const glm::quat& rotation, const glm::vec3& scale, bool is_static)
-{
-    InstanceDesc instance{};
-    instance.mesh = mesh;
-    instance.material = material;
-    instance.position = position;
-    instance.rotation = rotation;
-    instance.scale = scale;
-    instance.is_static = is_static;
-    scene.instances.push_back(instance);
-    return static_cast<uint32_t>(scene.instances.size()) - 1;
-}
-
-void add_light(SceneData& scene, const glm::vec3& position, float radius, const glm::vec3& color, float intensity)
-{
-    LightDesc light{};
-    light.type = LightDesc::Type::Point;
-    light.position = position;
-    light.radius = radius;
-    light.color = glm::vec4(color, 1.0f);
-    light.intensity = intensity;
-    scene.lights.push_back(light);
-}
-
-// ---------------------------------------------------------------------------
-// Comparison helpers for the equivalence check
-// ---------------------------------------------------------------------------
-
-constexpr float kRelativeTolerance = 1e-5f;
-constexpr size_t kMaxDifferences = 24;
-
-class CompareSink
-{
-public:
-    CompareSink(std::vector<std::string>& differences, float& max_deviation)
-        : differences_(differences), max_deviation_(max_deviation)
-    {
+        uint32_t x = i * 2654435761u + salt * 40503u;
+        x ^= x >> 15;
+        x *= 2246822519u;
+        x ^= x >> 13;
+        return static_cast<float>(x & 0xFFFFFFu) / 16777216.0f;
     }
 
-    void float_field(const std::string& where, const char* field, float expected, float actual)
+    constexpr float kPi = 3.14159265f;
+
+    // Built-in mesh records every builder needs: both scenes address the cube as mesh 0
+    // and the ground plane as mesh 1.
+    void add_builtin_meshes(SceneData& scene, const SceneContentInfo& content)
     {
-        ++comparisons_;
-        const float magnitude = std::max(1.0f, std::abs(expected));
-        const float deviation = std::abs(expected - actual) / magnitude;
-        max_deviation_ = std::max(max_deviation_, deviation);
-        if (deviation > kRelativeTolerance)
+        MeshDesc cube{};
+        cube.source = MeshDesc::Source::BuiltinCube;
+        cube.bounds_radius = 0.866f; // half-diagonal of the unit cube
+        scene.meshes.push_back(cube);
+
+        MeshDesc plane{};
+        plane.source = MeshDesc::Source::BuiltinGroundPlane;
+        plane.bounds_radius = 22.0f; // half-diagonal of the 30x30 plane
+        scene.meshes.push_back(plane);
+
+        for (uint32_t i = 0; i < content.model_meshes; ++i)
         {
-            report(where + "." + field + ": expected " + format(expected) + ", got " + format(actual));
+            MeshDesc model{};
+            model.source = MeshDesc::Source::Model;
+            model.model_mesh = i;
+            // The builder does not measure geometry; the backend's own bounds are
+            // authoritative and are not part of the content.
+            model.bounds_radius = 1.0f;
+            scene.meshes.push_back(model);
         }
     }
 
-    void int_field(const std::string& where, const char* field, long long expected, long long actual)
+    uint32_t add_material(SceneData& scene, const glm::vec4& base_color, float metallic, float roughness,
+                          float normal_strength, float emissive, bool has_alpha, const TextureRef& base_color_texture)
     {
-        ++comparisons_;
-        if (expected != actual)
-        {
-            report(where + "." + field + ": expected " + std::to_string(expected) + ", got " +
-                   std::to_string(actual));
-        }
+        MaterialDesc material{};
+        material.base_color = base_color;
+        material.metallic = metallic;
+        material.roughness = roughness;
+        material.normal_strength = normal_strength;
+        material.emissive = emissive;
+        material.has_alpha = has_alpha;
+        material.base_color_texture = base_color_texture;
+        scene.materials.push_back(material);
+        return static_cast<uint32_t>(scene.materials.size()) - 1;
     }
 
-    void matrix_field(const std::string& where, const char* field, const glm::mat4& expected, const glm::mat4& actual)
+    uint32_t add_instance(SceneData& scene, uint32_t mesh, uint32_t material, const glm::vec3& position,
+                          const glm::quat& rotation, const glm::vec3& scale, bool is_static)
     {
-        for (int column = 0; column < 4; ++column)
+        InstanceDesc instance{};
+        instance.mesh = mesh;
+        instance.material = material;
+        instance.position = position;
+        instance.rotation = rotation;
+        instance.scale = scale;
+        instance.is_static = is_static;
+        scene.instances.push_back(instance);
+        return static_cast<uint32_t>(scene.instances.size()) - 1;
+    }
+
+    void add_light(SceneData& scene, const glm::vec3& position, float radius, const glm::vec3& color, float intensity)
+    {
+        LightDesc light{};
+        light.type = LightDesc::Type::Point;
+        light.position = position;
+        light.radius = radius;
+        light.color = glm::vec4(color, 1.0f);
+        light.intensity = intensity;
+        scene.lights.push_back(light);
+    }
+
+    // ---------------------------------------------------------------------------
+    // Comparison helpers for the equivalence check
+    // ---------------------------------------------------------------------------
+
+    constexpr float kRelativeTolerance = 1e-5f;
+    constexpr size_t kMaxDifferences = 24;
+
+    class CompareSink
+    {
+    public:
+        CompareSink(std::vector<std::string>& differences, float& max_deviation)
+            : differences_(differences), max_deviation_(max_deviation)
         {
-            for (int row = 0; row < 4; ++row)
+        }
+
+        void float_field(const std::string& where, const char* field, float expected, float actual)
+        {
+            ++comparisons_;
+            const float magnitude = std::max(1.0f, std::abs(expected));
+            const float deviation = std::abs(expected - actual) / magnitude;
+            max_deviation_ = std::max(max_deviation_, deviation);
+            if (deviation > kRelativeTolerance)
             {
-                char label[40];
-                std::snprintf(label, sizeof(label), "%s[%d][%d]", field, column, row);
-                float_field(where, label, expected[column][row], actual[column][row]);
+                report(where + "." + field + ": expected " + format(expected) + ", got " + format(actual));
             }
         }
-    }
 
-    void vec4_field(const std::string& where, const char* field, const glm::vec4& expected, const glm::vec4& actual)
-    {
-        for (int i = 0; i < 4; ++i)
+        void int_field(const std::string& where, const char* field, long long expected, long long actual)
         {
-            char label[40];
-            std::snprintf(label, sizeof(label), "%s[%d]", field, i);
-            float_field(where, label, expected[i], actual[i]);
+            ++comparisons_;
+            if (expected != actual)
+            {
+                report(where + "." + field + ": expected " + std::to_string(expected) + ", got " +
+                       std::to_string(actual));
+            }
         }
-    }
 
-    void vec3_field(const std::string& where, const char* field, const glm::vec3& expected, const glm::vec3& actual)
-    {
-        for (int i = 0; i < 3; ++i)
+        void matrix_field(const std::string& where, const char* field, const glm::mat4& expected,
+                          const glm::mat4& actual)
         {
-            char label[40];
-            std::snprintf(label, sizeof(label), "%s[%d]", field, i);
-            float_field(where, label, expected[i], actual[i]);
+            for (int column = 0; column < 4; ++column)
+            {
+                for (int row = 0; row < 4; ++row)
+                {
+                    char label[40];
+                    std::snprintf(label, sizeof(label), "%s[%d][%d]", field, column, row);
+                    float_field(where, label, expected[column][row], actual[column][row]);
+                }
+            }
         }
-    }
 
-    size_t comparisons() const { return comparisons_; }
-
-private:
-    static std::string format(float value)
-    {
-        char buffer[32];
-        std::snprintf(buffer, sizeof(buffer), "%.9g", static_cast<double>(value));
-        return buffer;
-    }
-
-    void report(std::string message)
-    {
-        if (differences_.size() < kMaxDifferences)
+        void vec4_field(const std::string& where, const char* field, const glm::vec4& expected, const glm::vec4& actual)
         {
-            differences_.push_back(std::move(message));
+            for (int i = 0; i < 4; ++i)
+            {
+                char label[40];
+                std::snprintf(label, sizeof(label), "%s[%d]", field, i);
+                float_field(where, label, expected[i], actual[i]);
+            }
         }
-    }
 
-    std::vector<std::string>& differences_;
-    float& max_deviation_;
-    size_t comparisons_ = 0;
-};
+        void vec3_field(const std::string& where, const char* field, const glm::vec3& expected, const glm::vec3& actual)
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                char label[40];
+                std::snprintf(label, sizeof(label), "%s[%d]", field, i);
+                float_field(where, label, expected[i], actual[i]);
+            }
+        }
 
-std::string instance_name(size_t index)
-{
-    return "instances[" + std::to_string(index) + "]";
-}
+        size_t comparisons() const { return comparisons_; }
 
-// Resolves an IR texture reference to the legacy bindless slot, which is the one
-// value that is expected to differ in representation rather than in meaning.
-// Procedural textures occupy slots [0, procedural_textures) and model textures
-// follow, because the renderer writes both into one descriptor array in that
-// order. If that layout changes, this function changes with it and nothing in the
-// content does.
-int32_t legacy_texture_slot(const SceneContentInfo& content, const TextureRef& ref, std::string& error)
-{
-    switch (ref.source)
+    private:
+        static std::string format(float value)
+        {
+            char buffer[32];
+            std::snprintf(buffer, sizeof(buffer), "%.9g", static_cast<double>(value));
+            return buffer;
+        }
+
+        void report(std::string message)
+        {
+            if (differences_.size() < kMaxDifferences)
+            {
+                differences_.push_back(std::move(message));
+            }
+        }
+
+        std::vector<std::string>& differences_;
+        float& max_deviation_;
+        size_t comparisons_ = 0;
+    };
+
+    std::string instance_name(size_t index) { return "instances[" + std::to_string(index) + "]"; }
+
+    // Resolves an IR texture reference to the legacy bindless slot, which is the one
+    // value that is expected to differ in representation rather than in meaning.
+    // Procedural textures occupy slots [0, procedural_textures) and model textures
+    // follow, because the renderer writes both into one descriptor array in that
+    // order. If that layout changes, this function changes with it and nothing in the
+    // content does.
+    int32_t legacy_texture_slot(const SceneContentInfo& content, const TextureRef& ref, std::string& error)
     {
-    case TextureRef::Source::Procedural:
-        if (ref.index >= content.procedural_textures)
+        switch (ref.source)
         {
-            error = "procedural texture " + std::to_string(ref.index) + " is out of range (" +
-                std::to_string(content.procedural_textures) + " available)";
-            return -1;
+            case TextureRef::Source::Procedural:
+                if (ref.index >= content.procedural_textures)
+                {
+                    error = "procedural texture " + std::to_string(ref.index) + " is out of range (" +
+                        std::to_string(content.procedural_textures) + " available)";
+                    return -1;
+                }
+                return static_cast<int32_t>(ref.index);
+            case TextureRef::Source::Model:
+                if (ref.index >= content.model_textures.size())
+                {
+                    error = "model texture " + std::to_string(ref.index) + " is out of range (" +
+                        std::to_string(content.model_textures.size()) + " available)";
+                    return -1;
+                }
+                return static_cast<int32_t>(content.procedural_textures + ref.index);
+            case TextureRef::Source::File:
+                error = "File texture '" + ref.path + "' has no legacy slot";
+                return -1;
         }
-        return static_cast<int32_t>(ref.index);
-    case TextureRef::Source::Model:
-        if (ref.index >= content.model_textures.size())
-        {
-            error = "model texture " + std::to_string(ref.index) + " is out of range (" +
-                std::to_string(content.model_textures.size()) + " available)";
-            return -1;
-        }
-        return static_cast<int32_t>(content.procedural_textures + ref.index);
-    case TextureRef::Source::File:
-        error = "File texture '" + ref.path + "' has no legacy slot";
+        error = "unknown texture source";
         return -1;
     }
-    error = "unknown texture source";
-    return -1;
-}
 
 } // namespace
 
@@ -345,9 +343,9 @@ SceneData build_demo_scene_data(const SceneContentInfo& content)
 
     // Six foreground material studies: the left half is dielectric, the right half
     // metallic, while roughness increases toward the outer edges.
-    const std::array<glm::vec3, 6> swatch_colors = {
-        glm::vec3(0.75f, 0.27f, 0.18f), glm::vec3(0.84f, 0.58f, 0.24f), glm::vec3(0.70f, 0.72f, 0.64f),
-        glm::vec3(0.72f, 0.76f, 0.82f), glm::vec3(0.32f, 0.56f, 0.68f), glm::vec3(0.18f, 0.32f, 0.48f)};
+    const std::array<glm::vec3, 6> swatch_colors = {glm::vec3(0.75f, 0.27f, 0.18f), glm::vec3(0.84f, 0.58f, 0.24f),
+                                                    glm::vec3(0.70f, 0.72f, 0.64f), glm::vec3(0.72f, 0.76f, 0.82f),
+                                                    glm::vec3(0.32f, 0.56f, 0.68f), glm::vec3(0.18f, 0.32f, 0.48f)};
     for (int i = 0; i < 6; ++i)
     {
         const float x = (static_cast<float>(i) - 2.5f) * 2.75f;
@@ -357,8 +355,8 @@ SceneData build_demo_scene_data(const SceneContentInfo& content)
         const TextureRef swatch_texture =
             (i == 2) ? sphere_texture : ((i % 3 == 0) ? checker : ((i % 3 == 1) ? stripes : rings));
         add(Span::None, model, {x, 1.40f, 5.15f}, glm::vec3(0.82f),
-            add_material(scene, glm::vec4(swatch_colors[i], 1.0f), i >= 3 ? 0.95f : 0.02f, roughness, 0.0f, 0.0f,
-                         false, swatch_texture));
+            add_material(scene, glm::vec4(swatch_colors[i], 1.0f), i >= 3 ? 0.95f : 0.02f, roughness, 0.0f, 0.0f, false,
+                         swatch_texture));
     }
 
     // Architectural backdrop: an asymmetric height rhythm frames the hero, catches
@@ -369,8 +367,8 @@ SceneData build_demo_scene_data(const SceneContentInfo& content)
         const float height = fin_heights[i];
         const float x = (static_cast<float>(i) - 3.0f) * 2.75f;
         add(Span::None, cube, {x, height * 0.5f, -7.4f}, {0.34f, height, 1.05f},
-            add_material(scene, {0.31f + i * 0.018f, 0.34f + i * 0.012f, 0.38f + i * 0.010f, 1.0f}, 0.22f, 0.56f,
-                         1.0f, 0.0f, false, noise));
+            add_material(scene, {0.31f + i * 0.018f, 0.34f + i * 0.012f, 0.38f + i * 0.010f, 1.0f}, 0.22f, 0.56f, 1.0f,
+                         0.0f, false, noise));
     }
     add(Span::None, cube, {0.0f, 6.55f, -7.4f}, {9.1f, 0.26f, 1.05f},
         add_material(scene, {0.28f, 0.30f, 0.34f, 1.0f}, 0.35f, 0.40f, 1.0f, 0.0f, false, noise));
@@ -381,10 +379,10 @@ SceneData build_demo_scene_data(const SceneContentInfo& content)
 
     // Three translucent accent volumes exercise sorted alpha blending while staying
     // away from the hero silhouette.
-    const std::array<glm::vec3, 3> glass_positions = {
-        glm::vec3(-5.2f, 3.6f, 0.6f), glm::vec3(5.0f, 4.2f, -0.8f), glm::vec3(-3.8f, 4.9f, -4.5f)};
-    const std::array<glm::vec3, 3> glass_colors = {
-        glm::vec3(0.22f, 0.70f, 0.92f), glm::vec3(1.0f, 0.42f, 0.20f), glm::vec3(0.38f, 0.92f, 0.68f)};
+    const std::array<glm::vec3, 3> glass_positions = {glm::vec3(-5.2f, 3.6f, 0.6f), glm::vec3(5.0f, 4.2f, -0.8f),
+                                                      glm::vec3(-3.8f, 4.9f, -4.5f)};
+    const std::array<glm::vec3, 3> glass_colors = {glm::vec3(0.22f, 0.70f, 0.92f), glm::vec3(1.0f, 0.42f, 0.20f),
+                                                   glm::vec3(0.38f, 0.92f, 0.68f)};
     for (int i = 0; i < 3; ++i)
     {
         add(Span::None, model, glass_positions[i], glm::vec3(0.72f + i * 0.12f),
@@ -398,8 +396,7 @@ SceneData build_demo_scene_data(const SceneContentInfo& content)
     // handwritten scene derived the instance's emissive value from the light's
     // intensity, which stored one concept twice and made a material need to know
     // about a light to know how bright it was. They are separate here.
-    const auto add_visible_light = [&](const glm::vec3& position, float radius, const glm::vec3& color,
-                                       float intensity)
+    const auto add_visible_light = [&](const glm::vec3& position, float radius, const glm::vec3& color, float intensity)
     {
         add_light(scene, position, radius, color, intensity);
         // Point-light intensity is in arbitrary scene units. The marker's radiance
@@ -411,9 +408,9 @@ SceneData build_demo_scene_data(const SceneContentInfo& content)
     };
 
     add_visible_light({-4.8f, 5.4f, 4.0f}, 9.0f, {1.0f, 0.58f, 0.24f}, 2.5f); // warm key
-    add_visible_light({5.6f, 3.5f, 2.4f}, 8.0f, {0.28f, 0.52f, 1.0f}, 2.1f);  // cool fill
+    add_visible_light({5.6f, 3.5f, 2.4f}, 8.0f, {0.28f, 0.52f, 1.0f}, 2.1f); // cool fill
     add_visible_light({0.0f, 5.3f, -5.8f}, 8.0f, {0.20f, 0.88f, 0.72f}, 2.0f); // teal rim
-    add_visible_light({0.0f, 1.0f, 7.5f}, 6.0f, {1.0f, 0.78f, 0.48f}, 0.9f);   // foreground kick
+    add_visible_light({0.0f, 1.0f, 7.5f}, 6.0f, {1.0f, 0.78f, 0.48f}, 0.9f); // foreground kick
 
     for (int i = 0; i < 5; ++i)
     {
@@ -542,9 +539,8 @@ SceneData build_stress_scene_data(const SceneContentInfo& content, uint32_t obje
         const bool in_blend_span = i >= static_count + orbit_count && i < static_count + orbit_count + blend_count;
         const float alpha = in_blend_span ? 0.35f + 0.4f * hash01(i, 11) : 1.0f;
         const bool blended = alpha < 1.0f;
-        instance.material =
-            add_material(scene, glm::vec4(base * shade, alpha), hash01(i, 2), 0.15f + 0.75f * hash01(i, 3), 0.0f,
-                         0.0f, blended, procedural_ref(i % 7));
+        instance.material = add_material(scene, glm::vec4(base * shade, alpha), hash01(i, 2),
+                                         0.15f + 0.75f * hash01(i, 3), 0.0f, 0.0f, blended, procedural_ref(i % 7));
 
         scene.instances.push_back(instance);
         if (!instance.is_static)
@@ -586,23 +582,23 @@ SceneData build_stress_scene_data(const SceneContentInfo& content, uint32_t obje
 namespace
 {
 
-// The `group` field of the legacy representation, reconstructed from the IR. The
-// IR does not carry it: the span an instance sits in *is* the behaviour, and the
-// dynamic flag is derived from it.
-uint8_t legacy_group(const SceneData& scene, size_t index)
-{
-    for (const MotionDesc& motion : scene.motions)
+    // The `group` field of the legacy representation, reconstructed from the IR. The
+    // IR does not carry it: the span an instance sits in *is* the behaviour, and the
+    // dynamic flag is derived from it.
+    uint8_t legacy_group(const SceneData& scene, size_t index)
     {
-        if (motion.instance != index)
+        for (const MotionDesc& motion : scene.motions)
         {
-            continue;
+            if (motion.instance != index)
+            {
+                continue;
+            }
+            // The demo scene's spin is authored as an exact 0.22 rad/s and its orbit as
+            // the shared orbit rate. Nothing else is driven.
+            return motion.radians_per_second == 0.22f ? 0 : 1;
         }
-        // The demo scene's spin is authored as an exact 0.22 rad/s and its orbit as
-        // the shared orbit rate. Nothing else is driven.
-        return motion.radians_per_second == 0.22f ? 0 : 1;
+        return 2;
     }
-    return 2;
-}
 
 } // namespace
 
@@ -637,8 +633,9 @@ SceneEquivalenceReport compare_scene_to_legacy(const SceneData& scene, const Sce
         // The legacy mesh id is the index into the renderer's mesh record array:
         // cube 0, ground plane 1, then the model's primitives.
         const uint32_t legacy_mesh_id = (scene.meshes[actual.mesh].source == MeshDesc::Source::BuiltinCube) ? 0
-            : (scene.meshes[actual.mesh].source == MeshDesc::Source::BuiltinGroundPlane) ? 1
-                                                                                          : 2 + scene.meshes[actual.mesh].model_mesh;
+            : (scene.meshes[actual.mesh].source == MeshDesc::Source::BuiltinGroundPlane)
+            ? 1
+            : 2 + scene.meshes[actual.mesh].model_mesh;
         sink.int_field(where, "mesh_id", expected.mesh_id, legacy_mesh_id);
 
         std::string texture_error;
@@ -655,8 +652,7 @@ SceneEquivalenceReport compare_scene_to_legacy(const SceneData& scene, const Sce
         // The transform is compared as a composed matrix rather than as decomposed
         // TRS: the IR stores a quaternion, so there is no euler triple to compare,
         // and comparing the matrix is what the renderer actually consumes.
-        const glm::mat4 expected_model =
-            glm::translate(glm::mat4(1.0f), expected.pos) *
+        const glm::mat4 expected_model = glm::translate(glm::mat4(1.0f), expected.pos) *
             glm::rotate(glm::mat4(1.0f), expected.rot.y, glm::vec3(0.0f, 1.0f, 0.0f)) *
             glm::scale(glm::mat4(1.0f), expected.scale);
         sink.matrix_field(where, "transform", expected_model, actual.transform());

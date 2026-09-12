@@ -105,7 +105,8 @@ int main()
         }
         std::string error;
         const std::string path = (dir / "padded.png").string();
-        check(vkengine::write_png_rgba8(path, width, height, padded.data(), stride, error), "padded: write failed: " + error);
+        check(vkengine::write_png_rgba8(path, width, height, padded.data(), stride, error),
+              "padded: write failed: " + error);
         int w = 0;
         int h = 0;
         int c = 0;
@@ -121,7 +122,8 @@ int main()
     // Rejections must be reported rather than producing a file.
     {
         std::string error;
-        check(!vkengine::write_png_rgba8((dir / "bad.png").string(), 0, 4, nullptr, 0, error), "zero width must be rejected");
+        check(!vkengine::write_png_rgba8((dir / "bad.png").string(), 0, 4, nullptr, 0, error),
+              "zero width must be rejected");
         check(!error.empty(), "a rejection must carry a message");
     }
 

@@ -8,14 +8,14 @@ using namespace vkengine;
 
 static int failures = 0;
 
-#define CHECK(cond)                                                                                                    \
-    do                                                                                                                 \
-    {                                                                                                                  \
-        if (!(cond))                                                                                                   \
-        {                                                                                                              \
-            ++failures;                                                                                                \
-            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                                                \
-        }                                                                                                              \
+#define CHECK(cond)                                                     \
+    do                                                                  \
+    {                                                                   \
+        if (!(cond))                                                    \
+        {                                                               \
+            ++failures;                                                 \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        }                                                               \
     } while (0)
 
 static bool equals(const std::vector<uint32_t>& actual, std::initializer_list<uint32_t> expected)
@@ -48,16 +48,14 @@ static void test_raw_war_and_waw()
     const GraphCompileResult waw = compile_graph({{{1, true}}, {{1, true}}});
     CHECK(equals(waw.adjacency[0], {1}));
 
-    const GraphCompileResult readers_then_writer =
-        compile_graph({{{1, false}}, {{1, false}}, {{1, true}}});
+    const GraphCompileResult readers_then_writer = compile_graph({{{1, false}}, {{1, false}}, {{1, true}}});
     CHECK(equals(readers_then_writer.adjacency[0], {2}));
     CHECK(equals(readers_then_writer.adjacency[1], {2}));
 }
 
 static void test_duplicate_uses_are_folded()
 {
-    const GraphCompileResult graph =
-        compile_graph({{{4, true}}, {{4, false}, {4, false}, {4, true}}, {{4, false}}});
+    const GraphCompileResult graph = compile_graph({{{4, true}}, {{4, false}, {4, false}, {4, true}}, {{4, false}}});
     CHECK(equals(graph.adjacency[0], {1}));
     CHECK(equals(graph.adjacency[1], {2}));
     CHECK(graph.indegree[1] == 1);

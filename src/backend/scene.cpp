@@ -244,9 +244,9 @@ bool Scene::create_geometry(Context& ctx)
         cpu_indices_.push_back(plane_vertex_base + index);
     }
     vertex_buffer_ = create_device_buffer(ctx, cpu_vertices_.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                                        cpu_vertices_.data(), vertex_alloc_);
+                                          cpu_vertices_.data(), vertex_alloc_);
     index_buffer_ = create_device_buffer(ctx, cpu_indices_.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                                       cpu_indices_.data(), index_alloc_);
+                                         cpu_indices_.data(), index_alloc_);
     index_count_ = static_cast<uint32_t>(cpu_indices_.size());
     return true;
 }
@@ -268,8 +268,8 @@ uint32_t Scene::add_mesh(std::vector<Vertex> vertices, std::vector<uint32_t> ind
     {
         for (const Vertex& v : vertices)
         {
-            center += glm::vec3(glm::unpackHalf1x16(v.pos[0]), glm::unpackHalf1x16(v.pos[1]),
-                                glm::unpackHalf1x16(v.pos[2]));
+            center +=
+                glm::vec3(glm::unpackHalf1x16(v.pos[0]), glm::unpackHalf1x16(v.pos[1]), glm::unpackHalf1x16(v.pos[2]));
         }
         center /= static_cast<float>(vertices.size());
     }

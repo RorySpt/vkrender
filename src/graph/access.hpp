@@ -21,10 +21,10 @@ enum class ResourceUsage
 // pipeline stage + access mask matter for the barrier.
 enum class BufferUsage
 {
-    StorageRead,   // SSBO read in a shader
-    StorageWrite,  // SSBO written by a shader
-    IndirectRead,  // read by an indirect draw (command and/or count buffer)
-    TransferWrite  // vkCmdFillBuffer / vkCmdCopy* destination
+    StorageRead, // SSBO read in a shader
+    StorageWrite, // SSBO written by a shader
+    IndirectRead, // read by an indirect draw (command and/or count buffer)
+    TransferWrite // vkCmdFillBuffer / vkCmdCopy* destination
 };
 
 // Layout / stage / access triplet for a single resource use.

@@ -166,11 +166,12 @@ bool Ibl::init(Context& ctx)
     generate_irradiance(ctx);
     generate_prefilter(ctx);
     generate_brdf(ctx);
-    spdlog::info("IBL generated (sky {}x{}, env {}x{} cube x{} mips, irradiance {}x{}, prefilter {}x{}x{}, brdf lut "
-                 "{}x{})",
-                 sky_.extent.width, sky_.extent.height, env_.extent.width, env_.extent.height, env_.mips,
-                 irr_.extent.width, irr_.extent.height, prefilter_.extent.width, prefilter_.extent.height,
-                 prefilter_.mips, brdf_.extent.width, brdf_.extent.height);
+    spdlog::info(
+        "IBL generated (sky {}x{}, env {}x{} cube x{} mips, irradiance {}x{}, prefilter {}x{}x{}, brdf lut "
+        "{}x{})",
+        sky_.extent.width, sky_.extent.height, env_.extent.width, env_.extent.height, env_.mips, irr_.extent.width,
+        irr_.extent.height, prefilter_.extent.width, prefilter_.extent.height, prefilter_.mips, brdf_.extent.width,
+        brdf_.extent.height);
     return true;
 }
 
@@ -182,9 +183,9 @@ bool Ibl::create_image(Context& ctx, VkFormat format, VkExtent2D extent, uint32_
     out.mips = mips;
     out.layers = layers;
 
-    VkImageCreateInfo ci = image_ci(format, extent,
-                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | extra_usage,
-                                   VK_SAMPLE_COUNT_1_BIT, mips, layers);
+    VkImageCreateInfo ci =
+        image_ci(format, extent, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | extra_usage,
+                 VK_SAMPLE_COUNT_1_BIT, mips, layers);
     if (layers == 6)
         ci.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     VmaAllocationCreateInfo alloc_info{};
@@ -261,15 +262,15 @@ void Ibl::generate_sky(Context& ctx)
         [&](VkCommandBuffer cmd)
         {
             emit_barrier(cmd, sky_.image, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                        VK_IMAGE_LAYOUT_GENERAL, range);
+                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                         VK_IMAGE_LAYOUT_GENERAL, range);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sky_pipeline_.pipeline());
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sky_pipeline_.layout(), 0, 1, &sky_set_, 0,
                                     nullptr);
             vkCmdDispatch(cmd, sky_.extent.width / 16, sky_.extent.height / 16, 1);
             emit_barrier(cmd, sky_.image, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                        VK_IMAGE_LAYOUT_GENERAL, kSampledReadStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
+                         VK_IMAGE_LAYOUT_GENERAL, kSampledReadStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
         });
 }
 
@@ -285,15 +286,15 @@ void Ibl::generate_cube(Context& ctx)
         [&](VkCommandBuffer cmd)
         {
             emit_barrier(cmd, env_.image, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                        VK_IMAGE_LAYOUT_GENERAL, range);
+                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                         VK_IMAGE_LAYOUT_GENERAL, range);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cube_pipeline_.pipeline());
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cube_pipeline_.layout(), 0, 1, &cube_set_, 0,
                                     nullptr);
             vkCmdDispatch(cmd, env_.extent.width / 16, env_.extent.height / 16, 6);
             emit_barrier(cmd, env_.image, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                        VK_IMAGE_LAYOUT_GENERAL, kSampledReadStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
+                         VK_IMAGE_LAYOUT_GENERAL, kSampledReadStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
         });
 }
 
@@ -357,15 +358,15 @@ void Ibl::generate_irradiance(Context& ctx)
         [&](VkCommandBuffer cmd)
         {
             emit_barrier(cmd, irr_.image, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                        VK_IMAGE_LAYOUT_GENERAL, range);
+                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                         VK_IMAGE_LAYOUT_GENERAL, range);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, irr_pipeline_.pipeline());
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, irr_pipeline_.layout(), 0, 1, &irr_set_, 0,
                                     nullptr);
             vkCmdDispatch(cmd, irr_.extent.width / 16, irr_.extent.height / 16, 6);
             emit_barrier(cmd, irr_.image, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                        VK_IMAGE_LAYOUT_GENERAL, kSampledReadStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
+                         VK_IMAGE_LAYOUT_GENERAL, kSampledReadStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
         });
 }
 
@@ -378,7 +379,7 @@ void Ibl::generate_prefilter(Context& ctx)
     {
         // Per-mip storage view.
         VkImageViewCreateInfo view_info = image_view_ci(prefilter_.image, prefilter_.format, VK_IMAGE_ASPECT_COLOR_BIT,
-                                                      VK_IMAGE_VIEW_TYPE_CUBE, 1, 6);
+                                                        VK_IMAGE_VIEW_TYPE_CUBE, 1, 6);
         view_info.subresourceRange.baseMipLevel = mip;
         VkImageView mip_view = VK_NULL_HANDLE;
         VK_CHECK(vkCreateImageView(ctx.device(), &view_info, nullptr, &mip_view));
@@ -400,8 +401,8 @@ void Ibl::generate_prefilter(Context& ctx)
             [&](VkCommandBuffer cmd)
             {
                 emit_barrier(cmd, prefilter_.image, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                            VK_IMAGE_LAYOUT_GENERAL, range);
+                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                             VK_IMAGE_LAYOUT_GENERAL, range);
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, prefilter_pipeline_.pipeline());
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, prefilter_pipeline_.layout(), 0, 1,
                                         &prefilter_set_, 0, nullptr);
@@ -409,8 +410,8 @@ void Ibl::generate_prefilter(Context& ctx)
                                    &pc);
                 vkCmdDispatch(cmd, (size + 15) / 16, (size + 15) / 16, 6);
                 emit_barrier(cmd, prefilter_.image, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL, kSampledReadStages,
-                            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
+                             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL, kSampledReadStages,
+                             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
             });
     }
 }
@@ -422,15 +423,15 @@ void Ibl::generate_brdf(Context& ctx)
         [&](VkCommandBuffer cmd)
         {
             emit_barrier(cmd, brdf_.image, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                        VK_IMAGE_LAYOUT_GENERAL, range);
+                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                         VK_IMAGE_LAYOUT_GENERAL, range);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, brdf_pipeline_.pipeline());
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, brdf_pipeline_.layout(), 0, 1, &brdf_set_, 0,
                                     nullptr);
             vkCmdDispatch(cmd, brdf_.extent.width / 16, brdf_.extent.height / 16, 1);
             emit_barrier(cmd, brdf_.image, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                        VK_IMAGE_LAYOUT_GENERAL, kSampledReadStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
+                         VK_IMAGE_LAYOUT_GENERAL, kSampledReadStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, range);
         });
 }
 

@@ -41,17 +41,17 @@ namespace vkengine
 // and the backend asserts the order.
 namespace ProceduralTexture
 {
-enum Id : uint32_t
-{
-    Checker = 0,   // warm cream / slate checkerboard
-    Stripes = 1,   // sage / light gray vertical stripes
-    Rings = 2,     // terracotta / sand concentric rings
-    Noise = 3,     // neutral grayscale value noise
-    Ground = 4,    // low-contrast warm gray tiles with a faint grid
-    NormalMap = 5, // tangent-space brick bump (linear, never colour-decoded)
-    Neutral = 6,   // clean neutral albedo for smooth material studies
-    Count = 7,
-};
+    enum Id : uint32_t
+    {
+        Checker = 0, // warm cream / slate checkerboard
+        Stripes = 1, // sage / light gray vertical stripes
+        Rings = 2, // terracotta / sand concentric rings
+        Noise = 3, // neutral grayscale value noise
+        Ground = 4, // low-contrast warm gray tiles with a faint grid
+        NormalMap = 5, // tangent-space brick bump (linear, never colour-decoded)
+        Neutral = 6, // clean neutral albedo for smooth material studies
+        Count = 7,
+    };
 } // namespace ProceduralTexture
 
 struct MeshDesc
@@ -84,13 +84,13 @@ struct TextureRef
     enum class Source
     {
         Procedural, // generated from a pattern id by the backend
-        Model,      // supplied by the loaded glTF
-        File,       // decoded from disk
+        Model, // supplied by the loaded glTF
+        File, // decoded from disk
     };
 
     Source source = Source::Procedural;
     uint32_t index = 0; // procedural pattern id, or slot in the model's textures
-    std::string path;   // File only
+    std::string path; // File only
 };
 
 // ---------------------------------------------------------------------------
@@ -147,7 +147,11 @@ struct InstanceDesc
     // dynamic is derived from SceneData::motions at build time, never set by hand.
     bool is_static = true;
 
-    glm::mat4 transform() const { return glm::translate(glm::mat4(1.0f), position) * glm::mat4_cast(rotation) * glm::scale(glm::mat4(1.0f), scale); }
+    glm::mat4 transform() const
+    {
+        return glm::translate(glm::mat4(1.0f), position) * glm::mat4_cast(rotation) *
+            glm::scale(glm::mat4(1.0f), scale);
+    }
 };
 
 // ---------------------------------------------------------------------------

@@ -32,14 +32,14 @@ public:
     struct CullPC
     {
         glm::vec4 camera_pos{0.0f}; // xyz = eye position (LOD distance origin)
-        int32_t use_lod = 1;        // 1 = pick LOD by angular size; 0 = force LOD0
+        int32_t use_lod = 1; // 1 = pick LOD by angular size; 0 = force LOD0
         float lod_threshold = 0.018f;
         int32_t view_index = 0;
-        int32_t collect_stats = 0;  // 1 = accumulate this view's cull diagnostic counters
+        int32_t collect_stats = 0; // 1 = accumulate this view's cull diagnostic counters
         int32_t use_chunk_cull = 1; // 1 = test the spatial cell before the object
-        int32_t use_hiz = 1;        // 0 = ignore the decisions, 1 = apply them, 2 = count only
-        int32_t count_hiz = 0;      // 1 = count this view's applied decisions
-        uint32_t stats_base = 0;    // first counter of this view's block, in cullStats
+        int32_t use_hiz = 1; // 0 = ignore the decisions, 1 = apply them, 2 = count only
+        int32_t count_hiz = 0; // 1 = count this view's applied decisions
+        uint32_t stats_base = 0; // first counter of this view's block, in cullStats
     };
     static_assert(sizeof(CullPC) == 48);
 
@@ -166,8 +166,8 @@ private:
     struct BuildSource
     {
         ResourceHandle handle = kInvalidHandle; // graph handle of the source image
-        uint32_t pyramid_index = 0;             // index into the renderer's pyramid arrays
-        uint32_t levels = 0;                    // levels in that pyramid's chain
+        uint32_t pyramid_index = 0; // index into the renderer's pyramid arrays
+        uint32_t levels = 0; // levels in that pyramid's chain
         // The *full* resolution the pyramid was sized from (the render extent, or the shadow
         // map side): the per-level dispatch size comes from it through the same rule the
         // image was created with, so the two cannot drift.
@@ -202,12 +202,12 @@ public:
 
     struct HiZDecidePC
     {
-        int32_t view_count = 0;   // how many views this frame has (camera + cascades rendered)
-        int32_t view_mask = 1;    // bit v set = view v takes part
-        float near_plane = 0.1f;  // the camera's near plane, for the perspective radius bound
-        uint32_t stats_base = 0;  // first counter of view 0's block, in cullStats
+        int32_t view_count = 0; // how many views this frame has (camera + cascades rendered)
+        int32_t view_mask = 1; // bit v set = view v takes part
+        float near_plane = 0.1f; // the camera's near plane, for the perspective radius bound
+        uint32_t stats_base = 0; // first counter of view 0's block, in cullStats
         uint32_t stats_stride = 0; // counters per view block (kCullStatCount)
-        uint32_t enabled = 1;     // 0 = write decisions with no bits set (the switch, off)
+        uint32_t enabled = 1; // 0 = write decisions with no bits set (the switch, off)
     };
     static_assert(sizeof(HiZDecidePC) == 24);
 
@@ -242,7 +242,7 @@ public:
     struct ClusterPC
     {
         glm::vec4 screen; // xy = render target size, zw = tile size px
-        glm::vec4 proj;   // x = tan(fov/2), y = aspect * tan(fov/2), z = near, w = far
+        glm::vec4 proj; // x = tan(fov/2), y = aspect * tan(fov/2), z = near, w = far
     };
     static_assert(sizeof(ClusterPC) == 32);
 
@@ -353,7 +353,7 @@ public:
 
 private:
     Pipeline down_pipeline_; // single sampler, wide tent at 2x2 source texels
-    Pipeline up_pipeline_;   // two samplers: fine level + coarser level
+    Pipeline up_pipeline_; // two samplers: fine level + coarser level
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     // One set per stage per frame: updating a set that is already bound in the
@@ -421,13 +421,13 @@ public:
     struct SsaoPC
     {
         glm::vec4 jitter; // xy = current projection jitter in NDC units
-        glm::vec4 proj;   // x = tan(fov/2), y = aspect*tan(fov/2), z = near, w = far
+        glm::vec4 proj; // x = tan(fov/2), y = aspect*tan(fov/2), z = near, w = far
         glm::vec4 params; // x = radius, y = intensity, z = bias, w = unused
     };
     static_assert(sizeof(SsaoPC) == 48);
 
 private:
-    Pipeline pipeline_;      // hemisphere sampling -> raw AO
+    Pipeline pipeline_; // hemisphere sampling -> raw AO
     Pipeline blur_pipeline_; // depth-aware bilateral blur -> final AO
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout blur_set_layout_ = VK_NULL_HANDLE;

@@ -28,75 +28,75 @@ constexpr const char* kShaderCacheVersion = "v2";
 namespace
 {
 
-shaderc_shader_kind shader_kind_for_stage(VkShaderStageFlagBits stage)
-{
-    switch (stage)
+    shaderc_shader_kind shader_kind_for_stage(VkShaderStageFlagBits stage)
     {
-        case VK_SHADER_STAGE_FRAGMENT_BIT:
-            return shaderc_fragment_shader;
-        case VK_SHADER_STAGE_COMPUTE_BIT:
-            return shaderc_compute_shader;
-        case VK_SHADER_STAGE_VERTEX_BIT:
-        default:
-            return shaderc_vertex_shader;
+        switch (stage)
+        {
+            case VK_SHADER_STAGE_FRAGMENT_BIT:
+                return shaderc_fragment_shader;
+            case VK_SHADER_STAGE_COMPUTE_BIT:
+                return shaderc_compute_shader;
+            case VK_SHADER_STAGE_VERTEX_BIT:
+            default:
+                return shaderc_vertex_shader;
+        }
     }
-}
 
-shaderc::CompileOptions make_compile_options()
-{
-    shaderc::CompileOptions options;
-    options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
-    options.SetTargetSpirv(shaderc_spirv_version_1_6);
-    options.SetOptimizationLevel(shaderc_optimization_level_performance);
-    // Shader-side array bounds come from the same constant the C++ side uses, so the
-    // descriptor array and the GLSL array cannot drift apart.
-    options.AddMacroDefinition(kHiZLevelMacro, std::to_string(kMaxHiZLevels));
-    options.AddMacroDefinition(kCullViewMacro, std::to_string(kVkCullViewCount));
-    return options;
-}
-
-// Every shader this source includes, transitively, resolved against the shader directory.
-//
-// This exists for the cache key. The alternative -- keying on the including source alone --
-// means editing a shared header keeps serving a binary built from the previous version of
-// it, which is indistinguishable from "the change had no effect". Only `#include "..."` is
-// understood, which is the only form the shaders use; anything else is left to shaderc,
-// which reports it.
-std::vector<std::string> collect_included_sources(const std::string& source,
-                                                  const std::filesystem::path& shader_dir, int depth)
-{
-    std::vector<std::string> collected;
-    if (depth > 8)
+    shaderc::CompileOptions make_compile_options()
     {
+        shaderc::CompileOptions options;
+        options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
+        options.SetTargetSpirv(shaderc_spirv_version_1_6);
+        options.SetOptimizationLevel(shaderc_optimization_level_performance);
+        // Shader-side array bounds come from the same constant the C++ side uses, so the
+        // descriptor array and the GLSL array cannot drift apart.
+        options.AddMacroDefinition(kHiZLevelMacro, std::to_string(kMaxHiZLevels));
+        options.AddMacroDefinition(kCullViewMacro, std::to_string(kVkCullViewCount));
+        return options;
+    }
+
+    // Every shader this source includes, transitively, resolved against the shader directory.
+    //
+    // This exists for the cache key. The alternative -- keying on the including source alone --
+    // means editing a shared header keeps serving a binary built from the previous version of
+    // it, which is indistinguishable from "the change had no effect". Only `#include "..."` is
+    // understood, which is the only form the shaders use; anything else is left to shaderc,
+    // which reports it.
+    std::vector<std::string> collect_included_sources(const std::string& source,
+                                                      const std::filesystem::path& shader_dir, int depth)
+    {
+        std::vector<std::string> collected;
+        if (depth > 8)
+        {
+            return collected;
+        }
+        constexpr std::string_view kDirective = "#include \"";
+        size_t position = 0;
+        while ((position = source.find(kDirective, position)) != std::string::npos)
+        {
+            const size_t name_start = position + kDirective.size();
+            const size_t name_end = source.find('"', name_start);
+            if (name_end == std::string::npos)
+            {
+                break;
+            }
+            const std::string name = source.substr(name_start, name_end - name_start);
+            position = name_end + 1;
+
+            std::ifstream file(shader_dir / name, std::ios::binary);
+            if (!file)
+            {
+                continue; // shaderc reports the missing include, with a line number
+            }
+            std::string content{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+            for (std::string& nested : collect_included_sources(content, shader_dir, depth + 1))
+            {
+                collected.push_back(std::move(nested));
+            }
+            collected.push_back(std::move(content));
+        }
         return collected;
     }
-    constexpr std::string_view kDirective = "#include \"";
-    size_t position = 0;
-    while ((position = source.find(kDirective, position)) != std::string::npos)
-    {
-        const size_t name_start = position + kDirective.size();
-        const size_t name_end = source.find('"', name_start);
-        if (name_end == std::string::npos)
-        {
-            break;
-        }
-        const std::string name = source.substr(name_start, name_end - name_start);
-        position = name_end + 1;
-
-        std::ifstream file(shader_dir / name, std::ios::binary);
-        if (!file)
-        {
-            continue; // shaderc reports the missing include, with a line number
-        }
-        std::string content{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-        for (std::string& nested : collect_included_sources(content, shader_dir, depth + 1))
-        {
-            collected.push_back(std::move(nested));
-        }
-        collected.push_back(std::move(content));
-    }
-    return collected;
-}
 
 } // namespace
 
@@ -207,7 +207,8 @@ std::vector<uint32_t> compile_glsl(const std::string& source, VkShaderStageFlagB
     std::filesystem::create_directories(shader_cache_directory(), ec);
     std::ofstream out(cache_path, std::ios::binary);
     if (out)
-        out.write(reinterpret_cast<const char*>(spirv.data()), static_cast<std::streamsize>(spirv.size() * sizeof(uint32_t)));
+        out.write(reinterpret_cast<const char*>(spirv.data()),
+                  static_cast<std::streamsize>(spirv.size() * sizeof(uint32_t)));
     else
         spdlog::warn("shader cache write failed: {}", cache_path.string());
     return spirv;

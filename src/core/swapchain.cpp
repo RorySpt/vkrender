@@ -70,7 +70,7 @@ bool Swapchain::create(Context& ctx, uint32_t width, uint32_t height)
         VkImageViewCreateInfo view_info = image_view_ci(images_[i], surface_format_.format, VK_IMAGE_ASPECT_COLOR_BIT);
         VK_CHECK(vkCreateImageView(device, &view_info, nullptr, &views_[i]));
         ctx.set_object_name(reinterpret_cast<uint64_t>(views_[i]), VK_OBJECT_TYPE_IMAGE_VIEW,
-                          ("swapchain view " + std::to_string(i)).c_str());
+                            ("swapchain view " + std::to_string(i)).c_str());
     }
 
     spdlog::info("Swapchain created: {}x{}, {} images, format {}, colorSpace {}, present mode {}", extent_.width,

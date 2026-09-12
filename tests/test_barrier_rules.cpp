@@ -12,14 +12,14 @@ using namespace vkengine;
 
 static int failures = 0;
 
-#define CHECK(cond)                                                                                                    \
-    do                                                                                                                 \
-    {                                                                                                                  \
-        if (!(cond))                                                                                                   \
-        {                                                                                                              \
-            ++failures;                                                                                                \
-            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                                                \
-        }                                                                                                              \
+#define CHECK(cond)                                                     \
+    do                                                                  \
+    {                                                                   \
+        if (!(cond))                                                    \
+        {                                                               \
+            ++failures;                                                 \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        }                                                               \
     } while (0)
 
 namespace
@@ -153,7 +153,7 @@ static void test_buffer_first_touch_and_steady_state()
 
     apply_buffer_use(state, storage_write);
     CHECK(decide_buffer_barrier(state, storage_write)); // write -> write
-    CHECK(decide_buffer_barrier(state, storage_read));  // write -> read
+    CHECK(decide_buffer_barrier(state, storage_read)); // write -> read
 }
 
 int main()

@@ -30,14 +30,14 @@ using namespace vkengine;
 
 static int failures = 0;
 
-#define CHECK(cond)                                                                                                    \
-    do                                                                                                                 \
-    {                                                                                                                  \
-        if (!(cond))                                                                                                   \
-        {                                                                                                              \
-            ++failures;                                                                                                \
-            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                                                \
-        }                                                                                                              \
+#define CHECK(cond)                                                     \
+    do                                                                  \
+    {                                                                   \
+        if (!(cond))                                                    \
+        {                                                               \
+            ++failures;                                                 \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        }                                                               \
     } while (0)
 
 namespace
@@ -179,8 +179,8 @@ void expect_round_trip(const char* label, const SceneData& scene)
         std::printf("FAIL %s: round trip changed %s\n", label, where.c_str());
         return;
     }
-    std::printf("  %s: round trip exact (%zu instances, %zu materials, %zu lights)\n", label,
-                scene.instances.size(), scene.materials.size(), scene.lights.size());
+    std::printf("  %s: round trip exact (%zu instances, %zu materials, %zu lights)\n", label, scene.instances.size(),
+                scene.materials.size(), scene.lights.size());
 }
 
 SceneContentInfo demo_content()
@@ -254,10 +254,7 @@ std::string minimal_scene_text()
 // Round trip
 // ---------------------------------------------------------------------------
 
-void test_gallery_round_trips_exactly()
-{
-    expect_round_trip("demo scene", build_demo_scene_data(demo_content()));
-}
+void test_gallery_round_trips_exactly() { expect_round_trip("demo scene", build_demo_scene_data(demo_content())); }
 
 void test_stress_scene_round_trips_exactly()
 {
@@ -330,10 +327,7 @@ void test_syntax_error_names_the_byte()
     expect_rejected("truncated file", R"({ "meshes": [ )", "JSON syntax error at byte");
 }
 
-void test_root_must_be_an_object()
-{
-    expect_rejected("array root", R"([1, 2, 3])", "root must be an object");
-}
+void test_root_must_be_an_object() { expect_rejected("array root", R"([1, 2, 3])", "root must be an object"); }
 
 void test_out_of_range_reference_names_the_field()
 {
@@ -432,12 +426,12 @@ int32_t demo_resolver(const TextureRef& ref)
 {
     switch (ref.source)
     {
-    case TextureRef::Source::Procedural:
-        return ref.index < ProceduralTexture::Count ? static_cast<int32_t>(ref.index) : -1;
-    case TextureRef::Source::Model:
-        return ref.index < 6 ? static_cast<int32_t>(ProceduralTexture::Count + ref.index) : -1;
-    case TextureRef::Source::File:
-        return -1;
+        case TextureRef::Source::Procedural:
+            return ref.index < ProceduralTexture::Count ? static_cast<int32_t>(ref.index) : -1;
+        case TextureRef::Source::Model:
+            return ref.index < 6 ? static_cast<int32_t>(ProceduralTexture::Count + ref.index) : -1;
+        case TextureRef::Source::File:
+            return -1;
     }
     return -1;
 }
@@ -555,7 +549,8 @@ void test_manager_texel_slots_come_from_the_material()
     }
     for (size_t content_index = 0; content_index < scene.instances.size(); ++content_index)
     {
-        const int32_t expected = demo_resolver(scene.materials[scene.instances[content_index].material].base_color_texture);
+        const int32_t expected =
+            demo_resolver(scene.materials[scene.instances[content_index].material].base_color_texture);
         const SceneManager::RuntimeInstance& runtime = manager.instances()[manager.instance_slots()[content_index]];
         if (runtime.texture_slot != expected)
         {
@@ -733,8 +728,8 @@ void test_chunk_bounds_contain_their_instances()
                             chunk.bounds_max.z);
                 std::printf("     inst   [%.2f %.2f %.2f] .. [%.2f %.2f %.2f]  (mesh %u radius %.3f scale %.3f)\n",
                             center.x - radius, center.y - radius, center.z - radius, center.x + radius,
-                            center.y + radius, center.z + radius, runtime.mesh,
-                            static_cast<double>(mesh.bounds_radius), static_cast<double>(runtime.radius_scale));
+                            center.y + radius, center.z + radius, runtime.mesh, static_cast<double>(mesh.bounds_radius),
+                            static_cast<double>(runtime.radius_scale));
                 return;
             }
         }
@@ -819,7 +814,6 @@ void test_chunk_edge_cases()
         CHECK(manager.chunk_histogram() == "no chunks");
     }
 }
-
 
 void test_manager_reports_an_unresolvable_texture()
 {

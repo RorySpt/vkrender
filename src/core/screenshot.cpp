@@ -13,87 +13,87 @@ namespace vkengine
 namespace
 {
 
-// PNG's CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320): the checksum every chunk
-// carries over its type and data.
-uint32_t crc32_bytes(const uint8_t* data, size_t size)
-{
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 0; i < size; ++i)
+    // PNG's CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320): the checksum every chunk
+    // carries over its type and data.
+    uint32_t crc32_bytes(const uint8_t* data, size_t size)
     {
-        crc ^= data[i];
-        for (int bit = 0; bit < 8; ++bit)
+        uint32_t crc = 0xFFFFFFFFu;
+        for (size_t i = 0; i < size; ++i)
         {
-            crc = (crc >> 1) ^ (0xEDB88320u & (~(crc & 1u) + 1u));
+            crc ^= data[i];
+            for (int bit = 0; bit < 8; ++bit)
+            {
+                crc = (crc >> 1) ^ (0xEDB88320u & (~(crc & 1u) + 1u));
+            }
         }
+        return crc ^ 0xFFFFFFFFu;
     }
-    return crc ^ 0xFFFFFFFFu;
-}
 
-// zlib's Adler-32, the checksum of the decompressed stream.
-uint32_t adler32_bytes(const uint8_t* data, size_t size)
-{
-    constexpr uint32_t kModulus = 65521u;
-    uint32_t a = 1;
-    uint32_t b = 0;
-    for (size_t i = 0; i < size; ++i)
+    // zlib's Adler-32, the checksum of the decompressed stream.
+    uint32_t adler32_bytes(const uint8_t* data, size_t size)
     {
-        a = (a + data[i]) % kModulus;
-        b = (b + a) % kModulus;
-    }
-    return (b << 16) | a;
-}
-
-void append_u32_be(std::vector<uint8_t>& out, uint32_t value)
-{
-    out.push_back(static_cast<uint8_t>((value >> 24) & 0xFFu));
-    out.push_back(static_cast<uint8_t>((value >> 16) & 0xFFu));
-    out.push_back(static_cast<uint8_t>((value >> 8) & 0xFFu));
-    out.push_back(static_cast<uint8_t>(value & 0xFFu));
-}
-
-// One chunk: length, type, data, CRC over (type, data).
-void append_chunk(std::vector<uint8_t>& out, const char type[5], const uint8_t* data, size_t size)
-{
-    append_u32_be(out, static_cast<uint32_t>(size));
-    const size_t crc_start = out.size();
-    out.insert(out.end(), type, type + 4);
-    if (size > 0)
-    {
-        out.insert(out.end(), data, data + size);
-    }
-    append_u32_be(out, crc32_bytes(out.data() + crc_start, out.size() - crc_start));
-}
-
-// A zlib stream whose deflate blocks are all "stored" (uncompressed). Stored blocks are
-// limited to 65535 bytes, so a frame becomes a sequence of them; the last one sets the
-// final-block bit. No compression means no entropy coder to get wrong, and a screenshot
-// is a diagnostic artifact rather than something shipped.
-void append_zlib_stored(std::vector<uint8_t>& out, const uint8_t* data, size_t size)
-{
-    constexpr size_t kMaxBlock = 65535;
-    // CMF/FLG: deflate, 32K window, no preset dictionary, fastest compression level.
-    out.push_back(0x78);
-    out.push_back(0x01);
-    size_t offset = 0;
-    do
-    {
-        const size_t block = (size - offset) < kMaxBlock ? (size - offset) : kMaxBlock;
-        const bool last = (offset + block) >= size;
-        out.push_back(last ? 0x01 : 0x00);
-        const uint16_t length = static_cast<uint16_t>(block);
-        const uint16_t inverse = static_cast<uint16_t>(~length);
-        out.push_back(static_cast<uint8_t>(length & 0xFFu));
-        out.push_back(static_cast<uint8_t>((length >> 8) & 0xFFu));
-        out.push_back(static_cast<uint8_t>(inverse & 0xFFu));
-        out.push_back(static_cast<uint8_t>((inverse >> 8) & 0xFFu));
-        if (block > 0)
+        constexpr uint32_t kModulus = 65521u;
+        uint32_t a = 1;
+        uint32_t b = 0;
+        for (size_t i = 0; i < size; ++i)
         {
-            out.insert(out.end(), data + offset, data + offset + block);
+            a = (a + data[i]) % kModulus;
+            b = (b + a) % kModulus;
         }
-        offset += block;
-    } while (offset < size);
-    append_u32_be(out, adler32_bytes(data, size));
-}
+        return (b << 16) | a;
+    }
+
+    void append_u32_be(std::vector<uint8_t>& out, uint32_t value)
+    {
+        out.push_back(static_cast<uint8_t>((value >> 24) & 0xFFu));
+        out.push_back(static_cast<uint8_t>((value >> 16) & 0xFFu));
+        out.push_back(static_cast<uint8_t>((value >> 8) & 0xFFu));
+        out.push_back(static_cast<uint8_t>(value & 0xFFu));
+    }
+
+    // One chunk: length, type, data, CRC over (type, data).
+    void append_chunk(std::vector<uint8_t>& out, const char type[5], const uint8_t* data, size_t size)
+    {
+        append_u32_be(out, static_cast<uint32_t>(size));
+        const size_t crc_start = out.size();
+        out.insert(out.end(), type, type + 4);
+        if (size > 0)
+        {
+            out.insert(out.end(), data, data + size);
+        }
+        append_u32_be(out, crc32_bytes(out.data() + crc_start, out.size() - crc_start));
+    }
+
+    // A zlib stream whose deflate blocks are all "stored" (uncompressed). Stored blocks are
+    // limited to 65535 bytes, so a frame becomes a sequence of them; the last one sets the
+    // final-block bit. No compression means no entropy coder to get wrong, and a screenshot
+    // is a diagnostic artifact rather than something shipped.
+    void append_zlib_stored(std::vector<uint8_t>& out, const uint8_t* data, size_t size)
+    {
+        constexpr size_t kMaxBlock = 65535;
+        // CMF/FLG: deflate, 32K window, no preset dictionary, fastest compression level.
+        out.push_back(0x78);
+        out.push_back(0x01);
+        size_t offset = 0;
+        do
+        {
+            const size_t block = (size - offset) < kMaxBlock ? (size - offset) : kMaxBlock;
+            const bool last = (offset + block) >= size;
+            out.push_back(last ? 0x01 : 0x00);
+            const uint16_t length = static_cast<uint16_t>(block);
+            const uint16_t inverse = static_cast<uint16_t>(~length);
+            out.push_back(static_cast<uint8_t>(length & 0xFFu));
+            out.push_back(static_cast<uint8_t>((length >> 8) & 0xFFu));
+            out.push_back(static_cast<uint8_t>(inverse & 0xFFu));
+            out.push_back(static_cast<uint8_t>((inverse >> 8) & 0xFFu));
+            if (block > 0)
+            {
+                out.insert(out.end(), data + offset, data + offset + block);
+            }
+            offset += block;
+        } while (offset < size);
+        append_u32_be(out, adler32_bytes(data, size));
+    }
 
 } // namespace
 
@@ -119,7 +119,8 @@ bool write_png_rgba8(const std::string& path, uint32_t width, uint32_t height, c
     for (uint32_t y = 0; y < height; ++y)
     {
         raw.push_back(0);
-        raw.insert(raw.end(), rgba + static_cast<size_t>(y) * stride, rgba + static_cast<size_t>(y) * stride + row_bytes);
+        raw.insert(raw.end(), rgba + static_cast<size_t>(y) * stride,
+                   rgba + static_cast<size_t>(y) * stride + row_bytes);
     }
 
     std::vector<uint8_t> png;
@@ -136,8 +137,8 @@ bool write_png_rgba8(const std::string& path, uint32_t width, uint32_t height, c
     ihdr[5] = static_cast<uint8_t>((height >> 16) & 0xFFu);
     ihdr[6] = static_cast<uint8_t>((height >> 8) & 0xFFu);
     ihdr[7] = static_cast<uint8_t>(height & 0xFFu);
-    ihdr[8] = 8;  // bit depth
-    ihdr[9] = 6;  // colour type: truecolour with alpha
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 6; // colour type: truecolour with alpha
     ihdr[10] = 0; // compression method: deflate
     ihdr[11] = 0; // filter method: adaptive
     ihdr[12] = 0; // interlace: none

@@ -365,8 +365,8 @@ void Context::create_allocator()
 
 void Context::create_upload_context()
 {
-    VkCommandPoolCreateInfo pool_info =
-        cmd_pool_ci(transfer_queue_family_, VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT);
+    VkCommandPoolCreateInfo pool_info = cmd_pool_ci(
+        transfer_queue_family_, VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT);
     VK_CHECK(vkCreateCommandPool(device_, &pool_info, nullptr, &upload_command_pool_));
 
     VkSemaphoreTypeCreateInfo type_info{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
@@ -605,9 +605,10 @@ VkSurfaceFormatKHR Context::choose_surface_format() const
     const VkSurfaceFormatKHR chosen = formats[0];
     if (!is_srgb_format(chosen.format))
     {
-        spdlog::warn("Surface offers no BGRA8 sRGB format (using VkFormat {}); the swapchain write bypasses the "
-                     "hardware sRGB encode",
-                     static_cast<int>(chosen.format));
+        spdlog::warn(
+            "Surface offers no BGRA8 sRGB format (using VkFormat {}); the swapchain write bypasses the "
+            "hardware sRGB encode",
+            static_cast<int>(chosen.format));
     }
     return chosen;
 }

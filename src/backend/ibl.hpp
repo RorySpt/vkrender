@@ -41,8 +41,8 @@ private:
         uint32_t layers = 1;
     };
 
-    bool create_image(Context& ctx, VkFormat format, VkExtent2D extent, uint32_t mips, uint32_t layers,
-                      OwnedImage& out, VkImageUsageFlags extra_usage = 0);
+    bool create_image(Context& ctx, VkFormat format, VkExtent2D extent, uint32_t mips, uint32_t layers, OwnedImage& out,
+                      VkImageUsageFlags extra_usage = 0);
     void destroy_image(Context& ctx, OwnedImage& img);
     void make_pipeline(Context& ctx, const char* file, const std::vector<VkDescriptorSetLayout>& layouts,
                        VkPushConstantRange* pc, Pipeline& out);

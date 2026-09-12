@@ -93,8 +93,8 @@ VkImageLayout RecordContext::layout(ResourceHandle handle, uint32_t mip, uint32_
     const RenderGraph::ResourceRecord& resource = graph_.resources_[handle];
     if (mip >= resource.desc.mips || layer >= resource.desc.layers)
     {
-        spdlog::critical("Subresource layout query is out of bounds for '{}' (mip {}, layer {})", resource.name,
-                         mip, layer);
+        spdlog::critical("Subresource layout query is out of bounds for '{}' (mip {}, layer {})", resource.name, mip,
+                         layer);
         std::abort();
     }
     return resource.states[layer * resource.desc.mips + mip].layout;
@@ -141,8 +141,7 @@ ResourceHandle RenderGraph::create_image(std::string_view name, const ImageDesc&
     r.image = image;
     r.view = view;
     r.states.resize(static_cast<size_t>(desc.mips) * desc.layers);
-    for (ImageState& state : r.states)
-        state.layout = initialLayout;
+    for (ImageState& state : r.states) state.layout = initialLayout;
     resources_.push_back(std::move(r));
     return static_cast<ResourceHandle>(resources_.size() - 1);
 }
@@ -173,8 +172,7 @@ void RenderGraph::record_image_use(uint32_t passIndex, ResourceHandle handle, Us
     ImageSubresourceRange normalized;
     if (!normalize_subresource_range(range, resource.desc.mips, resource.desc.layers, normalized))
     {
-        spdlog::critical("Render graph pass {} uses an invalid subresource range for '{}'", passIndex,
-                         resource.name);
+        spdlog::critical("Render graph pass {} uses an invalid subresource range for '{}'", passIndex, resource.name);
         std::abort();
     }
     passes_[passIndex].uses.push_back(Use{false, handle, spec, normalized});
@@ -277,8 +275,7 @@ void RenderGraph::compute_alias_placement()
         VkDeviceSize size = reqs[k].size;
         // Candidate offsets: heap start plus every placed range's end.
         std::vector<VkDeviceSize> candidates = {0};
-        for (const PlacedRange& p : placed)
-            candidates.push_back(p.offset + p.size);
+        for (const PlacedRange& p : placed) candidates.push_back(p.offset + p.size);
         std::sort(candidates.begin(), candidates.end());
         candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
 
@@ -290,8 +287,7 @@ void RenderGraph::compute_alias_placement()
             bool ok = true;
             for (const PlacedRange& p : placed)
             {
-                bool time_overlap =
-                    lifetimes_overlap(intervals[k].first, intervals[k].second, p.first, p.last);
+                bool time_overlap = lifetimes_overlap(intervals[k].first, intervals[k].second, p.first, p.last);
                 bool mem_overlap = memory_ranges_overlap(start, size, p.offset, p.size);
                 if (time_overlap && mem_overlap)
                 {
@@ -406,13 +402,11 @@ void RenderGraph::compile_dependencies()
                 continue;
             }
 
-            for (uint32_t layer = use.range.base_layer; layer < use.range.base_layer + use.range.layer_count;
-                 ++layer)
+            for (uint32_t layer = use.range.base_layer; layer < use.range.base_layer + use.range.layer_count; ++layer)
             {
                 for (uint32_t mip = use.range.base_mip; mip < use.range.base_mip + use.range.mip_count; ++mip)
                 {
-                    pass_uses[pass].push_back(
-                        {graph_image_subresource_id(use.index, mip, layer), use.spec.is_write});
+                    pass_uses[pass].push_back({graph_image_subresource_id(use.index, mip, layer), use.spec.is_write});
                 }
             }
         }
@@ -426,8 +420,7 @@ void RenderGraph::compile_dependencies()
         if (r.alias_predecessors.empty() || r.used_by.empty())
             continue;
         const uint32_t first_use = r.used_by.front().first;
-        for (uint32_t predecessor : r.alias_predecessors)
-            alias_edges.push_back({predecessor, first_use});
+        for (uint32_t predecessor : r.alias_predecessors) alias_edges.push_back({predecessor, first_use});
     }
 
     GraphCompileResult compiled = compile_graph(pass_uses, alias_edges);
@@ -525,8 +518,7 @@ void RenderGraph::insert_barriers(const PassRecord& pass, VkCommandBuffer cmd)
         {
             ResourceRecord& r = resources_[use.index];
             const bool has_alias_predecessor = !r.alias_predecessors.empty();
-            for (uint32_t layer = use.range.base_layer; layer < use.range.base_layer + use.range.layer_count;
-                 ++layer)
+            for (uint32_t layer = use.range.base_layer; layer < use.range.base_layer + use.range.layer_count; ++layer)
             {
                 for (uint32_t mip = use.range.base_mip; mip < use.range.base_mip + use.range.mip_count; ++mip)
                 {

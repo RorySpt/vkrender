@@ -54,8 +54,7 @@ void initialize_runtime_paths(const char* executable_path)
     else
         g_shader_cache_directory = VKENGINE_DEV_SHADER_CACHE_DIR;
 
-    spdlog::info("Runtime paths: shaders='{}', assets='{}'", g_shader_directory.string(),
-                 g_asset_directory.string());
+    spdlog::info("Runtime paths: shaders='{}', assets='{}'", g_shader_directory.string(), g_asset_directory.string());
 }
 
 const std::filesystem::path& shader_directory() { return g_shader_directory; }

@@ -55,11 +55,12 @@ struct Options
 
 void print_usage()
 {
-    std::puts("Usage: vkengine [--smoke-test] [--frames N] [--hidden] [--no-validation]\n"
-              "                [--require-validation] [--dump-render-graph FILE]\n"
-              "                [--scene FILE | --stress N [--stress-lights N]] [--dump-scene FILE]\n"
-              "                [--shadow-map-size N] [--shadow-cascades N] [--samples N] [--exposure F]\n"
-              "                [--screenshot FILE] [--dump-shadow-map FILE] [--dump-depth FILE] [--dump-hiz FILE]");
+    std::puts(
+        "Usage: vkengine [--smoke-test] [--frames N] [--hidden] [--no-validation]\n"
+        "                [--require-validation] [--dump-render-graph FILE]\n"
+        "                [--scene FILE | --stress N [--stress-lights N]] [--dump-scene FILE]\n"
+        "                [--shadow-map-size N] [--shadow-cascades N] [--samples N] [--exposure F]\n"
+        "                [--screenshot FILE] [--dump-shadow-map FILE] [--dump-depth FILE] [--dump-hiz FILE]");
 }
 
 // Upper bound on --stress. The per-frame object SSBO is 208 bytes per object per
@@ -235,8 +236,9 @@ int main(int argc, char** argv)
     // keeps --smoke-test from reporting success while collecting nothing.
     if (options.require_validation && !ctx.enable_validation())
     {
-        spdlog::critical("Validation is required for this run but is not active (layer missing or debug "
-                         "messenger unavailable)");
+        spdlog::critical(
+            "Validation is required for this run but is not active (layer missing or debug "
+            "messenger unavailable)");
         return 3;
     }
     spdlog::info("Validation active: {}", ctx.enable_validation() ? "yes" : "no");

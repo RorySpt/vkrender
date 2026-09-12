@@ -145,8 +145,8 @@ private:
     // Cull diagnostic counters per view live in core/frame_state.hpp (kCullStatCount),
     // because the cull, validation and build passes all index that block.
     static constexpr uint32_t kMaxPointLights = 64;
-    static constexpr uint32_t kClusterTileSize = 16;    // px per tile (x and y)
-    static constexpr uint32_t kMaxLightsPerTile = 32;   // cap per-tile light count
+    static constexpr uint32_t kClusterTileSize = 16; // px per tile (x and y)
+    static constexpr uint32_t kMaxLightsPerTile = 32; // cap per-tile light count
     // Headroom over the current object count so streamed mesh injection can grow
     // the scene without reallocating (and therefore without re-writing the
     // descriptors that reference these buffers).

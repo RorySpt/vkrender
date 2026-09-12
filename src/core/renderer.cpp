@@ -20,8 +20,8 @@
 #include <filesystem>
 #include <fstream>
 
-constexpr const char* kPassNames[] = {"cull",  "cluster", "shadow", "scene",     "depthCopy", "hizBuild",
-                                      "hizDecide", "ssao", "taa",   "bloom",     "post",      "ui"};
+constexpr const char* kPassNames[] = {"cull",      "cluster", "shadow", "scene", "depthCopy", "hizBuild",
+                                      "hizDecide", "ssao",    "taa",    "bloom", "post",      "ui"};
 
 // The overlay indexes kPassNames by the pass's timestamp slot, which follows
 // build_graph()'s registration order and therefore PassId. Pin the mapping at
@@ -37,12 +37,11 @@ static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::
 static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Taa)]) == "taa");
 static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Ui)]) == "ui");
 
-constexpr const char* kShaderFiles[] = {"scene.vert.glsl", "scene.frag.glsl", "shadow.vert.glsl", "shadow.frag.glsl",
-                                        "post.vert.glsl",  "post.frag.glsl",  "cull.comp.glsl",   "cluster.comp.glsl",
-                                        "sky.vert.glsl",   "sky.frag.glsl",   "taa.vert.glsl",    "taa.frag.glsl",
-                                        "ssao.frag.glsl",  "ssao_blur.frag.glsl", "bloom_down.frag.glsl",
-                                        "bloom_up.frag.glsl", "depth_copy.frag.glsl", "hiz_build.comp.glsl",
-                                        "hiz_decide.comp.glsl"};
+constexpr const char* kShaderFiles[] = {
+    "scene.vert.glsl",    "scene.frag.glsl",      "shadow.vert.glsl",    "shadow.frag.glsl",    "post.vert.glsl",
+    "post.frag.glsl",     "cull.comp.glsl",       "cluster.comp.glsl",   "sky.vert.glsl",       "sky.frag.glsl",
+    "taa.vert.glsl",      "taa.frag.glsl",        "ssao.frag.glsl",      "ssao_blur.frag.glsl", "bloom_down.frag.glsl",
+    "bloom_up.frag.glsl", "depth_copy.frag.glsl", "hiz_build.comp.glsl", "hiz_decide.comp.glsl"};
 
 namespace vkengine
 {
@@ -120,9 +119,10 @@ bool Renderer::init(App& app)
         const int requested = std::atoi(cascade_override.c_str());
         rendered_shadow_cascades_ =
             static_cast<uint32_t>(std::clamp(requested, 0, static_cast<int>(kMaxShadowCascades)));
-        spdlog::info("Shadow cascades rendered overridden to {} by VKENGINE_SHADOW_CASCADES (the image is wrong by "
-                     "design; the pass timing is the measurement)",
-                     rendered_shadow_cascades_);
+        spdlog::info(
+            "Shadow cascades rendered overridden to {} by VKENGINE_SHADOW_CASCADES (the image is wrong by "
+            "design; the pass timing is the measurement)",
+            rendered_shadow_cascades_);
     }
 
     state_.cull_view_count = 1 + active_shadow_cascades_;
@@ -229,8 +229,7 @@ bool Renderer::apply_scene_data()
     }
 
     std::vector<std::string> errors;
-    if (!scene_manager_.apply(scene_data_, [this](const TextureRef& ref) { return resolve_texture_slot(ref); },
-                              errors))
+    if (!scene_manager_.apply(scene_data_, [this](const TextureRef& ref) { return resolve_texture_slot(ref); }, errors))
     {
         for (const std::string& error : errors)
         {
@@ -258,25 +257,25 @@ int32_t Renderer::resolve_texture_slot(const TextureRef& ref) const
 {
     switch (ref.source)
     {
-    case TextureRef::Source::Procedural:
-        if (ref.index >= ProceduralTexture::Count)
-        {
+        case TextureRef::Source::Procedural:
+            if (ref.index >= ProceduralTexture::Count)
+            {
+                return -1;
+            }
+            return procedural_texture_slot(static_cast<ProceduralTexture::Id>(ref.index));
+        case TextureRef::Source::Model:
+            if (ref.index >= model_.textures().size())
+            {
+                return -1;
+            }
+            // The renderer binds the procedural set first and the model's textures after
+            // it, so this is the model texture's position in that array.
+            return static_cast<int32_t>(model_tex_base_ + ref.index);
+        case TextureRef::Source::File:
+            // A file-supplied texture would have to be decoded and inserted into the
+            // descriptor array; the format can describe one but this build cannot supply
+            // it, and returning -1 says so instead of sampling the wrong image.
             return -1;
-        }
-        return procedural_texture_slot(static_cast<ProceduralTexture::Id>(ref.index));
-    case TextureRef::Source::Model:
-        if (ref.index >= model_.textures().size())
-        {
-            return -1;
-        }
-        // The renderer binds the procedural set first and the model's textures after
-        // it, so this is the model texture's position in that array.
-        return static_cast<int32_t>(model_tex_base_ + ref.index);
-    case TextureRef::Source::File:
-        // A file-supplied texture would have to be decoded and inserted into the
-        // descriptor array; the format can describe one but this build cannot supply
-        // it, and returning -1 says so instead of sampling the wrong image.
-        return -1;
     }
     return -1;
 }
@@ -360,12 +359,11 @@ void Renderer::create_depth_copy()
     VkDevice device = ctx_.device();
     for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
     {
-        VkImageCreateInfo image_info =
-            image_ci(VK_FORMAT_R32_SFLOAT, state_.extent,
-                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | // --dump-depth copies it out
-                         VK_IMAGE_USAGE_SAMPLED_BIT,
-                     VK_SAMPLE_COUNT_1_BIT);
+        VkImageCreateInfo image_info = image_ci(VK_FORMAT_R32_SFLOAT, state_.extent,
+                                                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | // --dump-depth copies it out
+                                                    VK_IMAGE_USAGE_SAMPLED_BIT,
+                                                VK_SAMPLE_COUNT_1_BIT);
         VmaAllocationCreateInfo alloc_info{};
         alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         VK_CHECK(vmaCreateImage(ctx_.allocator(), &image_info, &alloc_info, &depth_copy_images_[i],
@@ -464,8 +462,7 @@ void Renderer::create_hiz_pyramids()
                      VK_SAMPLE_COUNT_1_BIT, hiz_levels_);
         VmaAllocationCreateInfo alloc_info{};
         alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-        VK_CHECK(vmaCreateImage(ctx_.allocator(), &image_info, &alloc_info, &hiz_images_[i], &hiz_allocs_[i],
-                                nullptr));
+        VK_CHECK(vmaCreateImage(ctx_.allocator(), &image_info, &alloc_info, &hiz_images_[i], &hiz_allocs_[i], nullptr));
 
         // The whole chain, for sampling by explicit level.
         VkImageViewCreateInfo view_info = image_view_ci(hiz_images_[i], VK_FORMAT_R32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -575,11 +572,11 @@ void Renderer::create_hiz_pyramids()
                 }
             }
         });
-    spdlog::info("Hi-Z pyramids created ({}x{} level 0, {} levels, {} frames in flight; {} cascade chains "
-                 "{}x{} level 0)",
-                 hiz_level_dimension(state_.extent.width, 0), hiz_level_dimension(state_.extent.height, 0), hiz_levels_,
-                 kMaxFramesInFlight, cascade_count, hiz_level_dimension(config_.shadow_map_size, 0),
-                 hiz_cascade_levels_);
+    spdlog::info(
+        "Hi-Z pyramids created ({}x{} level 0, {} levels, {} frames in flight; {} cascade chains "
+        "{}x{} level 0)",
+        hiz_level_dimension(state_.extent.width, 0), hiz_level_dimension(state_.extent.height, 0), hiz_levels_,
+        kMaxFramesInFlight, cascade_count, hiz_level_dimension(config_.shadow_map_size, 0), hiz_cascade_levels_);
 }
 
 void Renderer::destroy_hiz_pyramids()
@@ -670,9 +667,8 @@ void Renderer::create_hiz_decisions()
                 vkCmdFillBuffer(cmd, hiz_decision_buffers_[i], 0, size, 0);
             }
         });
-    spdlog::info("Hi-Z decision buffers created ({} instances, {} frames in flight, {:.1f} MB)",
-                 object_capacity_, kMaxFramesInFlight,
-                 static_cast<double>(size) * kMaxFramesInFlight / (1024.0 * 1024.0));
+    spdlog::info("Hi-Z decision buffers created ({} instances, {} frames in flight, {:.1f} MB)", object_capacity_,
+                 kMaxFramesInFlight, static_cast<double>(size) * kMaxFramesInFlight / (1024.0 * 1024.0));
 }
 
 void Renderer::destroy_hiz_decisions()
@@ -699,13 +695,13 @@ void Renderer::create_shadow_map()
     // array is allocated for the maximum, so raising the cascade count is a config
     // change rather than a new image.
     VkImageCreateInfo image_info = image_ci(state_.depth_format, {config_.shadow_map_size, config_.shadow_map_size},
-                                           VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                                               VK_IMAGE_USAGE_TRANSFER_SRC_BIT, // --dump-shadow-map copies it out
-                                           VK_SAMPLE_COUNT_1_BIT, 1, kMaxShadowCascades);
+                                            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                                VK_IMAGE_USAGE_TRANSFER_SRC_BIT, // --dump-shadow-map copies it out
+                                            VK_SAMPLE_COUNT_1_BIT, 1, kMaxShadowCascades);
     VmaAllocationCreateInfo alloc_info{};
     alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    VK_CHECK(
-        vmaCreateImage(ctx_.allocator(), &image_info, &alloc_info, &state_.shadow_image, &state_.shadow_alloc, nullptr));
+    VK_CHECK(vmaCreateImage(ctx_.allocator(), &image_info, &alloc_info, &state_.shadow_image, &state_.shadow_alloc,
+                            nullptr));
 
     VkImageViewCreateInfo view_info = image_view_ci(state_.shadow_image, state_.depth_format, VK_IMAGE_ASPECT_DEPTH_BIT,
                                                     VK_IMAGE_VIEW_TYPE_2D_ARRAY, 1, kMaxShadowCascades);
@@ -727,8 +723,8 @@ void Renderer::create_shadow_map()
     sampler_info.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     sampler_info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
     VK_CHECK(vkCreateSampler(device, &sampler_info, nullptr, &state_.shadow_sampler));
-    spdlog::info("Shadow map created ({}x{} {} cascades {})", config_.shadow_map_size, config_.shadow_map_size, active_shadow_cascades_,
-                 static_cast<int>(state_.depth_format));
+    spdlog::info("Shadow map created ({}x{} {} cascades {})", config_.shadow_map_size, config_.shadow_map_size,
+                 active_shadow_cascades_, static_cast<int>(state_.depth_format));
 }
 
 void Renderer::destroy_shadow_map()
@@ -922,8 +918,7 @@ void Renderer::begin_im_gui_frame()
     float fps = ImGui::GetIO().Framerate;
     ImGui::Text("FPS: %.1f  (%.3f ms/frame)", fps, 1000.0f / std::max(fps, 0.001f));
     float gpu_frame_ms = 0.0f;
-    for (float pass_ms : pass_times_ms_)
-        gpu_frame_ms += pass_ms;
+    for (float pass_ms : pass_times_ms_) gpu_frame_ms += pass_ms;
     ImGui::Text("CPU submit: %.3f ms  GPU passes: %.3f ms", cpu_frame_ms_, gpu_frame_ms);
     ImGui::Separator();
     for (uint32_t i = 0; i < kMaxPasses; ++i)
@@ -973,9 +968,9 @@ void Renderer::begin_im_gui_frame()
     {
         for (uint32_t pass : graph_.execution_order())
         {
-            ImGui::BulletText("%u: %.*s (%zu successor%s)", pass,
-                              static_cast<int>(graph_.pass_name(pass).size()), graph_.pass_name(pass).data(),
-                              graph_.successors(pass).size(), graph_.successors(pass).size() == 1 ? "" : "s");
+            ImGui::BulletText("%u: %.*s (%zu successor%s)", pass, static_cast<int>(graph_.pass_name(pass).size()),
+                              graph_.pass_name(pass).data(), graph_.successors(pass).size(),
+                              graph_.successors(pass).size() == 1 ? "" : "s");
         }
         if (ImGui::Button("Export render_graph.dot"))
         {
@@ -999,10 +994,9 @@ void Renderer::readback_timestamps()
     // guaranteed to be resolved because this parity's fence was waited on above
     // and every query in the range was written by an earlier frame.
     std::array<uint64_t, kMaxPasses * 2> timestamps{};
-    VkResult result =
-        vkGetQueryPoolResults(ctx_.device(), timestamp_pool_, frame_index_ * kMaxPasses * 2, kMaxPasses * 2,
-                              sizeof(timestamps), timestamps.data(), sizeof(uint64_t),
-                              VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    VkResult result = vkGetQueryPoolResults(ctx_.device(), timestamp_pool_, frame_index_ * kMaxPasses * 2,
+                                            kMaxPasses * 2, sizeof(timestamps), timestamps.data(), sizeof(uint64_t),
+                                            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
     if (result != VK_SUCCESS)
         return;
     for (uint32_t i = 0; i < kMaxPasses; ++i)
@@ -1094,9 +1088,10 @@ namespace
             (memory_properties.memoryTypes[info.memoryType].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
         if (!coherent)
         {
-            spdlog::warn("Persistently mapped buffer landed in non-coherent host memory (type {}); writes need "
-                         "vmaFlushAllocation on this device",
-                         info.memoryType);
+            spdlog::warn(
+                "Persistently mapped buffer landed in non-coherent host memory (type {}); writes need "
+                "vmaFlushAllocation on this device",
+                info.memoryType);
         }
     }
 
@@ -1382,8 +1377,8 @@ bool Renderer::save_shadow_map_dump(std::string& error)
     {
         return false;
     }
-    spdlog::info("Shadow map written to '{}' ({}x{} per layer, {} layers, raw 32-bit depths in RGB)",
-                 shadow_dump_path_, side, side, layers);
+    spdlog::info("Shadow map written to '{}' ({}x{} per layer, {} layers, raw 32-bit depths in RGB)", shadow_dump_path_,
+                 side, side, layers);
     return true;
 }
 
@@ -1583,8 +1578,8 @@ bool Renderer::save_hiz_dump(std::string& error)
     {
         return false;
     }
-    spdlog::info("Hi-Z pyramid written to '{}' ({}x{}, {} levels stacked, raw 32-bit distances)",
-                 hiz_dump_path_, width, height, state_.hiz_levels);
+    spdlog::info("Hi-Z pyramid written to '{}' ({}x{}, {} levels stacked, raw 32-bit distances)", hiz_dump_path_, width,
+                 height, state_.hiz_levels);
     return true;
 }
 
@@ -1646,7 +1641,7 @@ void Renderer::create_object_buffers()
     {
         // ObjectData[] SSBO (host-visible, filled per frame).
         create_host_buffer(ctx_, object_capacity_ * sizeof(ObjectData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                         frame.object_buffer, frame.object_alloc, frame.object_mapped);
+                           frame.object_buffer, frame.object_alloc, frame.object_mapped);
         // GPU-written indirect command + draw count buffers.
         VkBufferCreateInfo indirect_ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         indirect_ci.size = object_capacity_ * sizeof(VkDrawIndexedIndirectCommand);
@@ -1665,8 +1660,7 @@ void Renderer::create_object_buffers()
                                  &frame.draw_count_alloc, nullptr));
 
         // Host-visible transparent draw command list (sorted back-to-front on CPU).
-        create_host_buffer(ctx_,
-                           object_capacity_ * sizeof(VkDrawIndexedIndirectCommand) + sizeof(uint32_t),
+        create_host_buffer(ctx_, object_capacity_ * sizeof(VkDrawIndexedIndirectCommand) + sizeof(uint32_t),
                            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, frame.transparent_indirect_buffer,
                            frame.transparent_indirect_alloc, frame.transparent_indirect_mapped);
 
@@ -1947,16 +1941,16 @@ void Renderer::create_descriptors()
 
     // Point-light SSBO must exist before the set-3 descriptor below is written.
     create_host_buffer(ctx_, kMaxPointLights * sizeof(RuntimePointLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                     lights_buffer_, lights_alloc_, lights_mapped_);
+                       lights_buffer_, lights_alloc_, lights_mapped_);
     // Tiled-light cluster SSBOs (GPU-written): per-tile light list + grid header.
     // These are sized from the current extent in create_cluster_buffers() so the
     // tiled light grid survives any window size.
     state_.lights_buffer = lights_buffer_;
 
     // scene pass: per-frame camera/light UBO (set 1), also read by the cull compute
-    VkDescriptorSetLayoutBinding ubo_binding =
-        desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT);
+    VkDescriptorSetLayoutBinding ubo_binding = desc_set_layout_binding(
+        0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT);
     VkDescriptorSetLayoutCreateInfo ubo_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     ubo_layout_ci.bindingCount = 1;
     ubo_layout_ci.pBindings = &ubo_binding;
@@ -2082,10 +2076,10 @@ void Renderer::create_descriptors()
         0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT);
     VkDescriptorSetLayoutBinding mesh_binding = desc_set_layout_binding(
         1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT);
-    VkDescriptorSetLayoutBinding indirect_binding = desc_set_layout_binding(
-        2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, kCullViewCount);
-    VkDescriptorSetLayoutBinding count_binding = desc_set_layout_binding(
-        3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, kCullViewCount);
+    VkDescriptorSetLayoutBinding indirect_binding =
+        desc_set_layout_binding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, kCullViewCount);
+    VkDescriptorSetLayoutBinding count_binding =
+        desc_set_layout_binding(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, kCullViewCount);
     // Binding 4: instance index -> storage slot. Read only by the cull pass, which has
     // to emit the storage slot as firstInstance now that the object array is ordered
     // static-first rather than by instance index.
@@ -2106,9 +2100,9 @@ void Renderer::create_descriptors()
     // else; a storage buffer is also where per-view data belongs.
     VkDescriptorSetLayoutBinding view_binding =
         desc_set_layout_binding(8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT);
-    VkDescriptorSetLayoutBinding object_bindings[9] = {object_binding,         mesh_binding,      indirect_binding,
-                                                       count_binding,          slot_binding,      chunk_binding,
-                                                       instance_chunk_binding, stats_binding,     view_binding};
+    VkDescriptorSetLayoutBinding object_bindings[9] = {object_binding,         mesh_binding,  indirect_binding,
+                                                       count_binding,          slot_binding,  chunk_binding,
+                                                       instance_chunk_binding, stats_binding, view_binding};
     VkDescriptorSetLayoutCreateInfo object_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     object_layout_ci.bindingCount = 9;
     object_layout_ci.pBindings = object_bindings;
@@ -2135,11 +2129,11 @@ void Renderer::create_descriptors()
     // shader; the cluster compute pass builds bindings 1/2 from binding 0).
     VkDescriptorSetLayoutBinding light_bindings[3] = {
         desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                             VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT),
+                                VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT),
         desc_set_layout_binding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                             VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT),
+                                VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT),
         desc_set_layout_binding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                             VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT),
+                                VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT),
     };
     VkDescriptorSetLayoutCreateInfo light_layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     light_layout_ci.bindingCount = 3;
@@ -2162,8 +2156,9 @@ void Renderer::create_descriptors()
     // Binding 0 points at the point-light SSBO; bindings 1/2 (tile list + grid)
     // are written by create_cluster_buffers() once the extent-sized buffers exist.
     VkDescriptorBufferInfo lights_info{lights_buffer_, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet light_write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 0, 0, 1,
-                                        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &lights_info, nullptr};
+    VkWriteDescriptorSet light_write = {
+        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 0,      0, 1,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,      nullptr, &lights_info,      nullptr};
     vkUpdateDescriptorSets(device, 1, &light_write, 0, nullptr);
 }
 
@@ -2196,10 +2191,10 @@ void Renderer::create_cluster_buffers()
     VkDescriptorBufferInfo tiles_info{tile_list_buffer_, 0, VK_WHOLE_SIZE};
     VkDescriptorBufferInfo grid_info{tile_grid_buffer_, 0, VK_WHOLE_SIZE};
     VkWriteDescriptorSet writes[2] = {
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 1, 0, 1,
-         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &tiles_info, nullptr},
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 2, 0, 1,
-         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &grid_info, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         nullptr, &tiles_info, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         nullptr, &grid_info, nullptr},
     };
     vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
     spdlog::info("Tiled cluster buffers created ({}x{} tiles)", tiles_x, tiles_y);
@@ -2347,7 +2342,7 @@ void Renderer::extract_frustum_planes(const glm::mat4& view_proj, glm::vec4 out_
     out_planes[1] = row3 - row0; // right:  clip.w - clip.x >= 0
     out_planes[2] = row3 + row1; // bottom: clip.y + clip.w >= 0
     out_planes[3] = row3 - row1; // top:    clip.w - clip.y >= 0
-    out_planes[4] = row2;        // near (reverse-Z): clip.z >= 0
+    out_planes[4] = row2; // near (reverse-Z): clip.z >= 0
     out_planes[5] = row3 - row2; // far:    clip.w - clip.z >= 0
 }
 
@@ -2356,7 +2351,7 @@ void Renderer::update_camera(const App::Input& input)
     if (input.left_button)
     {
         camera_.orbit(static_cast<float>(input.cursor_delta.x) * 0.01f,
-                       static_cast<float>(input.cursor_delta.y) * 0.01f);
+                      static_cast<float>(input.cursor_delta.y) * 0.01f);
     }
     if (input.scroll != 0.0)
     {
@@ -2444,7 +2439,8 @@ void Renderer::fill_objects(Frame& frame, float time)
     {
         const SceneManager::RuntimeInstance& instance = instances[i];
         const glm::mat4& model = instance.transform;
-        out[i] = {model, prev_models_[i], instance.color, instance.params, instance.material_params, instance_bounds_[i],
+        out[i] = {model,           prev_models_[i],          instance.color,
+                  instance.params, instance.material_params, instance_bounds_[i],
                   instance.mesh_id};
         prev_models_[i] = model;
     }
@@ -2472,8 +2468,7 @@ void Renderer::fill_objects(Frame& frame, float time)
         }
     }
     // Farthest first (largest distance first) -> back-to-front.
-    std::sort(transparent.begin(), transparent.end(),
-              [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::sort(transparent.begin(), transparent.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
 
     VkDrawIndexedIndirectCommand* cmds = static_cast<VkDrawIndexedIndirectCommand*>(frame.transparent_indirect_mapped);
     uint32_t t = 0;
@@ -2496,7 +2491,7 @@ void Renderer::fill_objects(Frame& frame, float time)
     frame.transparent_count = static_cast<uint32_t>(transparent.size());
     // The draw count lives as a uint32 right after the command array.
     uint32_t* count = reinterpret_cast<uint32_t*>(static_cast<char*>(frame.transparent_indirect_mapped) +
-                                                   object_capacity_ * sizeof(VkDrawIndexedIndirectCommand));
+                                                  object_capacity_ * sizeof(VkDrawIndexedIndirectCommand));
     *count = frame.transparent_count;
 }
 
@@ -2511,8 +2506,7 @@ uint32_t Renderer::stream_async_meshes()
         const uint64_t vert_count = mesh.vertices.size();
         const uint64_t index_count = mesh.indices.size();
         const uint32_t streamed_index = scene_.add_mesh(mesh.vertices, mesh.indices);
-        const uint32_t mesh_id =
-            kModelMeshBaseId + static_cast<uint32_t>(model_.meshes().size()) + streamed_index;
+        const uint32_t mesh_id = kModelMeshBaseId + static_cast<uint32_t>(model_.meshes().size()) + streamed_index;
 
         // The streamed mesh becomes a scene mesh, declared as a model primitive
         // because that is what it is: geometry loaded from a file at runtime. Its
@@ -2539,9 +2533,8 @@ uint32_t Renderer::stream_async_meshes()
             instance.scale = glm::vec3(0.44f);
             // Driven, so dynamic: the manager adds the orbit driver for it.
             instance.is_static = false;
-            scene_manager_.add_streamed_instance(
-                mesh_id, mesh_desc, material, instance,
-                [this](const TextureRef& ref) { return resolve_texture_slot(ref); });
+            scene_manager_.add_streamed_instance(mesh_id, mesh_desc, material, instance,
+                                                 [this](const TextureRef& ref) { return resolve_texture_slot(ref); });
         }
         spdlog::info("Streamed async mesh {} ({} verts, {} indices)", id, vert_count, index_count);
     }
@@ -2569,9 +2562,10 @@ void Renderer::build_geometry()
 
     geometry_vertex_buffer_ =
         create_device_buffer(ctx_, vertices.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices.data(),
-                           geometry_vertex_alloc_);
-    geometry_index_buffer_ = create_device_buffer(ctx_, indices.size() * sizeof(uint32_t),
-                                               VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices.data(), geometry_index_alloc_);
+                             geometry_vertex_alloc_);
+    geometry_index_buffer_ =
+        create_device_buffer(ctx_, indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices.data(),
+                             geometry_index_alloc_);
     state_.geometry_vertex_buffer = geometry_vertex_buffer_;
     state_.geometry_index_buffer = geometry_index_buffer_;
     spdlog::info("Concatenated geometry: {} verts, {} indices", vertices.size(), indices.size());
@@ -2600,8 +2594,7 @@ void Renderer::build_mesh_data()
     for (const MeshData& mesh : model_.meshes())
     {
         MeshData md{};
-        const uint32_t lod_mesh =
-            mesh.counts.w == UINT32_MAX ? UINT32_MAX : mesh.counts.w + kModelMeshBaseId;
+        const uint32_t lod_mesh = mesh.counts.w == UINT32_MAX ? UINT32_MAX : mesh.counts.w + kModelMeshBaseId;
         md.counts = glm::uvec4(mesh.counts.x, mesh.counts.y + first_index, mesh.counts.z, lod_mesh);
         md.bounds = mesh.bounds;
         meshes_.push_back(md);
@@ -2614,8 +2607,8 @@ void Renderer::build_mesh_data()
         md.bounds = m.bounds;
         meshes_.push_back(md);
     }
-    mesh_data_buffer_ = create_device_buffer(ctx_, meshes_.size() * sizeof(MeshData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                          meshes_.data(), mesh_data_alloc_);
+    mesh_data_buffer_ = create_device_buffer(ctx_, meshes_.size() * sizeof(MeshData),
+                                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, meshes_.data(), mesh_data_alloc_);
     // The scene's spatial grid is built from these bounds, and for a mesh that came
     // from a file the loader is the only thing that knows them: a builder records a
     // placeholder radius, and a placeholder radius puts every instance in a box of the
@@ -2628,7 +2621,6 @@ void Renderer::build_mesh_data()
     }
     scene_manager_.set_mesh_bounds(mesh_bounds);
     spdlog::info("{} mesh records in SSBO", meshes_.size());
-
 }
 
 void Renderer::destroy_geometry()
@@ -2772,8 +2764,7 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
         cascade_light_projs[c] = light_proj;
     }
     state_.light_vp = cascade_vps[0];
-    for (int i = 0; i < 3; ++i)
-        state_.cascade_light_vps[i] = cascade_vps[i];
+    for (int i = 0; i < 3; ++i) state_.cascade_light_vps[i] = cascade_vps[i];
 
     // Per-view cull inputs. The camera view is filled below, once its jittered
     // matrix exists; the cascades cull against the light frustum so casters
@@ -2813,10 +2804,9 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     // can reach, which shows up as an edge that stays jagged while the camera
     // moves. 0.95 of a pixel keeps most of the coverage.
     constexpr float k_jitter_spread = 0.95f;
-    glm::vec2 jitter_ndc((halton(frame_counter_ + 1, 2) - 0.5f) * k_jitter_spread * 2.0f /
-                             static_cast<float>(swap_.extent().width),
-                         (halton(frame_counter_ + 1, 3) - 0.5f) * k_jitter_spread * 2.0f /
-                             static_cast<float>(swap_.extent().height));
+    glm::vec2 jitter_ndc(
+        (halton(frame_counter_ + 1, 2) - 0.5f) * k_jitter_spread * 2.0f / static_cast<float>(swap_.extent().width),
+        (halton(frame_counter_ + 1, 3) - 0.5f) * k_jitter_spread * 2.0f / static_cast<float>(swap_.extent().height));
     // VKENGINE_NO_JITTER pins the sample position. The jitter shifts the depth buffer by up
     // to half a pixel every frame, which is enough to move a coverage decision that was
     // made on the edge, so this is how "the rejection is unstable" is separated from "the
@@ -2847,9 +2837,8 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     state_.cull_views[kVkCameraCullView].proj = camera_.proj(aspect);
     // z = 1 enables the occlusion estimate for this view (it needs the camera's depth
     // buffer, which the cascades do not have); w is the relative bias the rejection applies.
-    state_.cull_views[kVkCameraCullView].viewport =
-        glm::vec4(static_cast<float>(state_.extent.width), static_cast<float>(state_.extent.height), 1.0f,
-                  occlusion_bias);
+    state_.cull_views[kVkCameraCullView].viewport = glm::vec4(
+        static_cast<float>(state_.extent.width), static_cast<float>(state_.extent.height), 1.0f, occlusion_bias);
     extract_frustum_planes(ubo->view_proj, state_.cull_views[kVkCameraCullView].planes);
     ubo->jitter = glm::vec4(jitter_ndc, 0.0f, 0.0f);
     ubo->prev_jitter = glm::vec4(prev_jitter_, 0.0f, 0.0f);
@@ -2857,7 +2846,7 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     ubo->light_vp1 = cascade_vps[1];
     ubo->light_vp2 = cascade_vps[2];
     ubo->cascade_splits = glm::vec4(cascade_splits_arr[0], cascade_splits_arr[1], cascade_splits_arr[2],
-                                     1.0f / static_cast<float>(config_.shadow_map_size)); // w = PCF texel size
+                                    1.0f / static_cast<float>(config_.shadow_map_size)); // w = PCF texel size
     ubo->camera_pos = glm::vec4(eye, 1.0f);
     ubo->light_dir = glm::vec4(light_dir, 0.0f);
     ubo->light_color = glm::vec4(1.6f, 1.35f, 1.05f, 1.0f); // HDR intensity (warm sunlight)
@@ -2889,10 +2878,9 @@ void Renderer::draw_frame()
         // the frame loop) but does not stall queues the way vkDeviceWaitIdle does
         // and keeps the pattern correct if another queue is ever added.
         std::array<VkFence, kMaxFramesInFlight> fences{};
-        for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
-            fences[i] = frames_[i].in_flight;
-        VK_CHECK(vkWaitForFences(ctx_.device(), static_cast<uint32_t>(fences.size()), fences.data(), VK_TRUE,
-                                 UINT64_MAX));
+        for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) fences[i] = frames_[i].in_flight;
+        VK_CHECK(
+            vkWaitForFences(ctx_.device(), static_cast<uint32_t>(fences.size()), fences.data(), VK_TRUE, UINT64_MAX));
 
         const bool fits_reserved_capacity = object_count() <= object_capacity_;
         destroy_geometry();
@@ -3004,8 +2992,7 @@ void Renderer::draw_frame()
     // the subtraction in unsigned arithmetic is what makes it wrap to the last slot on the
     // first frame, whose contents are the all-zero buffer created for exactly that case.
     state_.hiz_decision_write_buffer = hiz_decision_buffers_[frame_index_];
-    state_.hiz_decision_buffer =
-        hiz_decision_buffers_[(frame_index_ + kMaxFramesInFlight - 1) % kMaxFramesInFlight];
+    state_.hiz_decision_buffer = hiz_decision_buffers_[(frame_index_ + kMaxFramesInFlight - 1) % kMaxFramesInFlight];
     state_.hiz_decision_capacity = hiz_decision_capacity_;
     // This slot's cascade pyramids, published the same way and for the same reason: the
     // cascade cull of the next frame with this slot tests against them.
@@ -3017,9 +3004,9 @@ void Renderer::draw_frame()
         state_.hiz_cascade_views[cascade] = live ? hiz_cascade_views_[frame_index_][cascade] : VK_NULL_HANDLE;
         for (uint32_t level = 0; level < kMaxHiZLevels; ++level)
         {
-            state_.hiz_cascade_level_views[cascade][level] =
-                live && level < hiz_cascade_levels_ ? hiz_cascade_level_views_[frame_index_][cascade][level]
-                                                    : VK_NULL_HANDLE;
+            state_.hiz_cascade_level_views[cascade][level] = live && level < hiz_cascade_levels_
+                ? hiz_cascade_level_views_[frame_index_][cascade][level]
+                : VK_NULL_HANDLE;
         }
     }
     state_.shadow_map_size = config_.shadow_map_size;
@@ -3038,7 +3025,6 @@ void Renderer::draw_frame()
     dump_depth(cmd);
     dump_hiz(cmd);
     VK_CHECK(vkEndCommandBuffer(cmd));
-
 
     std::array<VkSemaphoreSubmitInfo, 2> wait_infos{};
     wait_infos[0] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
@@ -3071,8 +3057,7 @@ void Renderer::draw_frame()
 
     // CPU work ends here, before present. vkQueuePresentKHR also blocks while the
     // FIFO swapchain has no free image.
-    cpu_work_ms_ =
-        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - cpu_work_start).count();
+    cpu_work_ms_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - cpu_work_start).count();
 
     VkSwapchainKHR swapchain = swap_.handle();
     VkPresentInfoKHR present_info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -3097,7 +3082,8 @@ void Renderer::draw_frame()
 
     frame_index_ = (frame_index_ + 1) % kMaxFramesInFlight;
     ++frame_counter_;
-    cpu_frame_ms_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - cpu_frame_start).count();
+    cpu_frame_ms_ =
+        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - cpu_frame_start).count();
     // Bounded sample buffer: the statistics only need enough frames for a stable
     // p95, and an unbounded vector would make a long interactive session grow
     // without limit.
@@ -3130,8 +3116,7 @@ void Renderer::print_frame_statistics() const
     const double mean = sum / static_cast<double>(frames);
 
     float gpu_total_ms = 0.0f;
-    for (uint32_t i = 0; i < kMaxPasses; ++i)
-        gpu_total_ms += pass_times_ms_[i];
+    for (uint32_t i = 0; i < kMaxPasses; ++i) gpu_total_ms += pass_times_ms_[i];
 
     // Machine-readable single line, so runs at different --stress values can be
     // diffed and (later) scripted. cpu_ms is CPU work only (submit -> before
@@ -3143,11 +3128,11 @@ void Renderer::print_frame_statistics() const
     // static/dynamic split: the per-object record is 208 bytes, so a full rewrite is
     // object_count * 208 and a split is the dynamic subset alone.
     const double upload_per_frame = static_cast<double>(upload_bytes_) / static_cast<double>(frames);
-    spdlog::info("STAT_UPLOAD bytes_per_frame={:.0f} mb_per_frame={:.2f} per_object={:.1f} static_instances={} "
-                 "dynamic_instances={}",
-                 upload_per_frame, upload_per_frame / (1024.0 * 1024.0),
-                 object_count() > 0 ? upload_per_frame / object_count() : 0.0, static_instance_count_,
-                 dynamic_instance_count_);
+    spdlog::info(
+        "STAT_UPLOAD bytes_per_frame={:.0f} mb_per_frame={:.2f} per_object={:.1f} static_instances={} "
+        "dynamic_instances={}",
+        upload_per_frame, upload_per_frame / (1024.0 * 1024.0),
+        object_count() > 0 ? upload_per_frame / object_count() : 0.0, static_instance_count_, dynamic_instance_count_);
 
     // Cull diagnostics: the reject reasons for the camera view, printed when
     // VKENGINE_CULL_STATS is set. `occluded` is the measurement (centre point, previous
@@ -3186,8 +3171,7 @@ void Renderer::print_frame_statistics() const
             const uint32_t hiz_rejected = counter(kCamera, 6);
             const uint32_t hiz_decided = counter(kCamera, 7);
             const uint32_t hiz_withheld = counter(kCamera, 8);
-            const float chunk_share =
-                considered > 0 ? 100.0f * static_cast<float>(chunk_rejected) / considered : 0.0f;
+            const float chunk_share = considered > 0 ? 100.0f * static_cast<float>(chunk_rejected) / considered : 0.0f;
             // Both denominators are the instances that passed the exact frustum test:
             // nothing filters between that test and the draw command, so `emitted` counts
             // exactly those, and the decisions were made about the same set.
@@ -3196,11 +3180,12 @@ void Renderer::print_frame_statistics() const
                 frustum_passed > 0 ? 100.0f * static_cast<float>(occluded) / frustum_passed : 0.0f;
             const float rejected_share =
                 frustum_passed > 0 ? 100.0f * static_cast<float>(hiz_rejected) / frustum_passed : 0.0f;
-            spdlog::info("STAT_CULL slots={} chunk_rejected={} ({:.1f}%) sphere_rejected={} transparent={} "
-                         "frustum_passed={} emitted={} occluded={} ({:.1f}%) hiz_rejected={} ({:.1f}%)",
-                         considered, chunk_rejected, static_cast<double>(chunk_share), sphere_rejected, transparent,
-                         frustum_passed, emitted, occluded, static_cast<double>(occluded_share), hiz_rejected,
-                         static_cast<double>(rejected_share));
+            spdlog::info(
+                "STAT_CULL slots={} chunk_rejected={} ({:.1f}%) sphere_rejected={} transparent={} "
+                "frustum_passed={} emitted={} occluded={} ({:.1f}%) hiz_rejected={} ({:.1f}%)",
+                considered, chunk_rejected, static_cast<double>(chunk_share), sphere_rejected, transparent,
+                frustum_passed, emitted, occluded, static_cast<double>(occluded_share), hiz_rejected,
+                static_cast<double>(rejected_share));
             // The decision pass runs at the end of the frame, so `decided` describes what the
             // *next* frame with this slot will apply; `withheld` is what the guard refused to
             // apply this frame because the instance had moved since its decision.
@@ -3215,10 +3200,11 @@ void Renderer::print_frame_statistics() const
                 const uint32_t c_rejected = counter(view, 6);
                 const uint32_t c_passed = c_emitted + c_rejected;
                 const float c_share = c_passed > 0 ? 100.0f * static_cast<float>(c_rejected) / c_passed : 0.0f;
-                spdlog::info("STAT_CULL_CASCADE view={} slots={} frustum_passed={} emitted={} hiz_rejected={} ({:.1f}%) "
-                             "decided={} withheld_moved={}",
-                             view, counter(view, 0), c_passed, c_emitted, c_rejected, static_cast<double>(c_share),
-                             counter(view, 7), counter(view, 8));
+                spdlog::info(
+                    "STAT_CULL_CASCADE view={} slots={} frustum_passed={} emitted={} hiz_rejected={} ({:.1f}%) "
+                    "decided={} withheld_moved={}",
+                    view, counter(view, 0), c_passed, c_emitted, c_rejected, static_cast<double>(c_share),
+                    counter(view, 7), counter(view, 8));
             }
         }
     }

@@ -9,54 +9,54 @@ namespace vkengine
 namespace
 {
 
-// A malformed scene can have an error on every one of 50000 instances. Reporting
-// all of them costs more than the validation saves, so the list is capped and the
-// tail is summarized.
-constexpr size_t kMaxReportedErrors = 24;
+    // A malformed scene can have an error on every one of 50000 instances. Reporting
+    // all of them costs more than the validation saves, so the list is capped and the
+    // tail is summarized.
+    constexpr size_t kMaxReportedErrors = 24;
 
-bool is_finite(const glm::vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+    bool is_finite(const glm::vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 
-bool is_finite(const glm::quat& q)
-{
-    return std::isfinite(q.w) && std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z);
-}
-
-std::string at(const char* what, size_t index)
-{
-    char buffer[128];
-    std::snprintf(buffer, sizeof(buffer), "%s[%zu]", what, index);
-    return buffer;
-}
-
-class ErrorSink
-{
-public:
-    void add(std::string message)
+    bool is_finite(const glm::quat& q)
     {
-        ++total_;
-        if (errors_.size() < kMaxReportedErrors)
-        {
-            errors_.push_back(std::move(message));
-        }
+        return std::isfinite(q.w) && std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z);
     }
 
-    SceneValidationResult finish()
+    std::string at(const char* what, size_t index)
     {
-        SceneValidationResult result;
-        result.errors = std::move(errors_);
-        if (total_ > result.errors.size())
-        {
-            char buffer[96];
-            std::snprintf(buffer, sizeof(buffer), "... and %zu more error(s)", total_ - result.errors.size());
-            result.errors.emplace_back(buffer);
-        }
-        return result;
+        char buffer[128];
+        std::snprintf(buffer, sizeof(buffer), "%s[%zu]", what, index);
+        return buffer;
     }
 
-private:
-    std::vector<std::string> errors_;
-    size_t total_ = 0;
-};
+    class ErrorSink
+    {
+    public:
+        void add(std::string message)
+        {
+            ++total_;
+            if (errors_.size() < kMaxReportedErrors)
+            {
+                errors_.push_back(std::move(message));
+            }
+        }
+
+        SceneValidationResult finish()
+        {
+            SceneValidationResult result;
+            result.errors = std::move(errors_);
+            if (total_ > result.errors.size())
+            {
+                char buffer[96];
+                std::snprintf(buffer, sizeof(buffer), "... and %zu more error(s)", total_ - result.errors.size());
+                result.errors.emplace_back(buffer);
+            }
+            return result;
+        }
+
+    private:
+        std::vector<std::string> errors_;
+        size_t total_ = 0;
+    };
 
 } // namespace
 
@@ -199,8 +199,7 @@ SceneValidationResult validate_scene_data(const SceneData& scene)
         // `is_static` alone.
         if (scene.instances[motion.instance].is_static)
         {
-            sink.add(name + ": drives instances[" + std::to_string(motion.instance) +
-                     "], which is marked static");
+            sink.add(name + ": drives instances[" + std::to_string(motion.instance) + "], which is marked static");
         }
     }
 

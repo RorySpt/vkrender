@@ -28,8 +28,8 @@ class ShaderIncluder : public shaderc::CompileOptions::IncluderInterface
 public:
     explicit ShaderIncluder(std::filesystem::path shader_dir) : shader_dir_(std::move(shader_dir)) {}
 
-    shaderc_include_result* GetInclude(const char* requested_source, shaderc_include_type, const char* requesting_source,
-                                       size_t) override
+    shaderc_include_result* GetInclude(const char* requested_source, shaderc_include_type,
+                                       const char* requesting_source, size_t) override
     {
         const std::filesystem::path path = shader_dir_ / requested_source;
         std::ifstream file(path, std::ios::binary);

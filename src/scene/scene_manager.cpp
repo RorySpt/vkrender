@@ -15,40 +15,40 @@ namespace vkengine
 namespace
 {
 
-glm::mat4 compose(const InstanceDesc& instance)
-{
-    return glm::translate(glm::mat4(1.0f), instance.position) * glm::mat4_cast(instance.rotation) *
-        glm::scale(glm::mat4(1.0f), instance.scale);
-}
-
-// The largest axis scale: the bounding-sphere radius scales by it, and so does the
-// LOD angular-size test.
-float max_scale(const glm::vec3& scale) { return std::max({scale.x, scale.y, scale.z}); }
-
-// The renderer's mesh record index for a mesh. This is the mesh's index in
-// SceneData::meshes, because the renderer builds its mesh table in that order: the
-// built-ins occupy whatever positions the content gave them (both shipped scenes put
-// the cube at 0 and the ground plane at 1) and the model's primitives follow.
-//
-// Hardcoding "the model's meshes start at 2" here was wrong: the ordinal already is
-// the index, so adding the built-in count read one past the end of the renderer's
-// mesh table for every model instance.
-uint32_t mesh_record_id(const MeshDesc& mesh, uint32_t ordinal)
-{
-    switch (mesh.source)
+    glm::mat4 compose(const InstanceDesc& instance)
     {
-    case MeshDesc::Source::BuiltinCube:
-    case MeshDesc::Source::BuiltinGroundPlane:
-    case MeshDesc::Source::Model:
-        break;
+        return glm::translate(glm::mat4(1.0f), instance.position) * glm::mat4_cast(instance.rotation) *
+            glm::scale(glm::mat4(1.0f), instance.scale);
     }
-    return ordinal;
-}
+
+    // The largest axis scale: the bounding-sphere radius scales by it, and so does the
+    // LOD angular-size test.
+    float max_scale(const glm::vec3& scale) { return std::max({scale.x, scale.y, scale.z}); }
+
+    // The renderer's mesh record index for a mesh. This is the mesh's index in
+    // SceneData::meshes, because the renderer builds its mesh table in that order: the
+    // built-ins occupy whatever positions the content gave them (both shipped scenes put
+    // the cube at 0 and the ground plane at 1) and the model's primitives follow.
+    //
+    // Hardcoding "the model's meshes start at 2" here was wrong: the ordinal already is
+    // the index, so adding the built-in count read one past the end of the renderer's
+    // mesh table for every model instance.
+    uint32_t mesh_record_id(const MeshDesc& mesh, uint32_t ordinal)
+    {
+        switch (mesh.source)
+        {
+            case MeshDesc::Source::BuiltinCube:
+            case MeshDesc::Source::BuiltinGroundPlane:
+            case MeshDesc::Source::Model:
+                break;
+        }
+        return ordinal;
+    }
 
 } // namespace
 
 SceneManager::RuntimeInstance SceneManager::make_runtime(const MeshDesc& mesh, const MaterialDesc& material,
-                                                        const InstanceDesc& instance, int32_t texture_slot) const
+                                                         const InstanceDesc& instance, int32_t texture_slot) const
 {
     RuntimeInstance runtime{};
     runtime.material = instance.material;
@@ -181,8 +181,8 @@ bool SceneManager::apply(const SceneData& data, const TextureResolver& resolve, 
 }
 
 uint32_t SceneManager::add_streamed_instance(uint32_t renderer_mesh_id, const MeshDesc& mesh,
-                                            const MaterialDesc& material, const InstanceDesc& instance,
-                                            const TextureResolver& resolve)
+                                             const MaterialDesc& material, const InstanceDesc& instance,
+                                             const TextureResolver& resolve)
 {
     // One record per renderer mesh id: the instances of an asynchronously loaded mesh share
     // it, and they must all carry the same id -- see the declaration for what deriving the id
@@ -490,10 +490,9 @@ std::string SceneManager::chunk_histogram() const
 
     // Occupancy against the grid the scene's extent implies. A split where everything
     // lands in one cell is no split at all, which is what this catches.
-    const size_t grid_cells = static_cast<size_t>(chunk_grid_.x) * static_cast<size_t>(chunk_grid_.y) *
-        static_cast<size_t>(chunk_grid_.z);
-    const float occupancy =
-        grid_cells > 0 ? static_cast<float>(chunks_.size()) / static_cast<float>(grid_cells) : 0.0f;
+    const size_t grid_cells =
+        static_cast<size_t>(chunk_grid_.x) * static_cast<size_t>(chunk_grid_.y) * static_cast<size_t>(chunk_grid_.z);
+    const float occupancy = grid_cells > 0 ? static_cast<float>(chunks_.size()) / static_cast<float>(grid_cells) : 0.0f;
 
     // Eight buckets from smallest to largest, so the shape of the distribution is
     // visible rather than only its extremes.

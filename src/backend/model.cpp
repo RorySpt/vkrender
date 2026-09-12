@@ -136,8 +136,8 @@ namespace
             const uint32_t c = remap[source_indices[i + 2]];
             if (a == b || b == c || a == c)
                 continue;
-            const uint64_t triangle = static_cast<uint64_t>(a) | (static_cast<uint64_t>(b) << 16) |
-                (static_cast<uint64_t>(c) << 32);
+            const uint64_t triangle =
+                static_cast<uint64_t>(a) | (static_cast<uint64_t>(b) << 16) | (static_cast<uint64_t>(c) << 32);
             if (!emitted_triangles.insert(triangle).second)
                 continue;
             lod_indices.insert(lod_indices.end(), {a, b, c});
@@ -348,8 +348,7 @@ bool Model::load_from_file(Context& ctx, const std::string& path)
             indices.insert(indices.end(), primitive_indices.begin(), primitive_indices.end());
 
             MeshData mesh_data{};
-            mesh_data.counts =
-                glm::uvec4(static_cast<uint32_t>(index_count), first_index, base_vertex, UINT32_MAX);
+            mesh_data.counts = glm::uvec4(static_cast<uint32_t>(index_count), first_index, base_vertex, UINT32_MAX);
             mesh_data.bounds = glm::vec4((min_pos + max_pos) * 0.5f, glm::length((max_pos - min_pos) * 0.5f));
             meshes_.push_back(mesh_data);
 
@@ -359,9 +358,9 @@ bool Model::load_from_file(Context& ctx, const std::string& path)
                                   min_pos, max_pos, lod_vertices, lod_indices))
             {
                 MeshData lod{};
-                lod.counts = glm::uvec4(static_cast<uint32_t>(lod_indices.size()),
-                                        static_cast<uint32_t>(indices.size()), static_cast<uint32_t>(vertices.size()),
-                                        UINT32_MAX);
+                lod.counts =
+                    glm::uvec4(static_cast<uint32_t>(lod_indices.size()), static_cast<uint32_t>(indices.size()),
+                               static_cast<uint32_t>(vertices.size()), UINT32_MAX);
                 lod.bounds = mesh_data.bounds;
                 meshes_.back().counts.w = static_cast<uint32_t>(meshes_.size());
                 vertices.insert(vertices.end(), lod_vertices.begin(), lod_vertices.end());
@@ -380,7 +379,8 @@ bool Model::load_from_file(Context& ctx, const std::string& path)
                 if (pbr->base_color_texture.texture)
                 {
                     const cgltf_size ti = pbr->base_color_texture.texture - data->textures;
-                    material.base_color_tex = (ti < data->textures_count) ? static_cast<float>(texture_slots[ti]) : -1.0f;
+                    material.base_color_tex =
+                        (ti < data->textures_count) ? static_cast<float>(texture_slots[ti]) : -1.0f;
                 }
             }
             materials_.push_back(material);
@@ -405,8 +405,7 @@ bool Model::load_from_file(Context& ctx, const std::string& path)
 bool Model::upload_geometry(Context& ctx, const void* vertices, VkDeviceSize vertexBytes, const void* indices,
                             VkDeviceSize indexBytes)
 {
-    vertex_buffer_ =
-        create_device_buffer(ctx, vertexBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices, vertex_alloc_);
+    vertex_buffer_ = create_device_buffer(ctx, vertexBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices, vertex_alloc_);
     index_buffer_ = create_device_buffer(ctx, indexBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices, index_alloc_);
     return true;
 }

@@ -32,17 +32,14 @@ glm::vec3 Camera::eye() const
     return params_.target + dir * params_.distance;
 }
 
-glm::mat4 Camera::view() const
-{
-    return glm::lookAt(eye(), params_.target, glm::vec3(0.0f, 1.0f, 0.0f));
-}
+glm::mat4 Camera::view() const { return glm::lookAt(eye(), params_.target, glm::vec3(0.0f, 1.0f, 0.0f)); }
 
 glm::mat4 Camera::proj(float aspect) const
 {
     // Use Vulkan's zero-to-one depth range. The viewport has a downward Y axis, so
     // flip the projection's Y scale to keep an upright camera image.
-    glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(params_.fov_degrees), aspect, params_.near_plane,
-                                           params_.far_plane);
+    glm::mat4 proj =
+        glm::perspectiveRH_ZO(glm::radians(params_.fov_degrees), aspect, params_.near_plane, params_.far_plane);
     proj[1][1] *= -1.0f;
     // TAA: subpixel jitter shifts the clip position (in NDC units).
     proj[2][0] += jitter_.x;

@@ -33,12 +33,12 @@ inline constexpr uint32_t kModelTextureBaseSlot = ProceduralTexture::Count;
 // checkerboard -- so this array is the single place that mapping is written down.
 // A scene's TextureRef names a *pattern*, and resolves to the slot it lands in.
 inline constexpr ProceduralTexture::Id kProceduralTextureSlots[] = {
-    ProceduralTexture::Neutral,   // 0: the flat albedo most materials want
-    ProceduralTexture::Checker,   // 1
-    ProceduralTexture::Stripes,   // 2
-    ProceduralTexture::Rings,     // 3
-    ProceduralTexture::Noise,     // 4
-    ProceduralTexture::Ground,    // 5
+    ProceduralTexture::Neutral, // 0: the flat albedo most materials want
+    ProceduralTexture::Checker, // 1
+    ProceduralTexture::Stripes, // 2
+    ProceduralTexture::Rings, // 3
+    ProceduralTexture::Noise, // 4
+    ProceduralTexture::Ground, // 5
     ProceduralTexture::NormalMap, // 6: the only linear (non-colour) one
 };
 

@@ -33,10 +33,7 @@ namespace vkengine
 
 // The value of `name`, or nullptr when it is not set. The pointer belongs to the C runtime
 // and stays valid until the environment is modified, which this project never does.
-inline const char* env_value(const char* name)
-{
-    return std::getenv(name);
-}
+inline const char* env_value(const char* name) { return std::getenv(name); }
 
 #if defined(_MSC_VER) && defined(__clang__)
 #pragma clang diagnostic pop
@@ -46,10 +43,7 @@ inline const char* env_value(const char* name)
 
 // Whether `name` is set at all, whatever its value. This is the shape most of the switches
 // use: set it to anything to turn the diagnostic on.
-inline bool env_enabled(const char* name)
-{
-    return env_value(name) != nullptr;
-}
+inline bool env_enabled(const char* name) { return env_value(name) != nullptr; }
 
 // `name` as a float, or `fallback` when it is unset or does not parse at all.
 inline float env_float(const char* name, float fallback)

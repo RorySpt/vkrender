@@ -33,10 +33,7 @@ inline constexpr const char* kCullViewMacro = "kCullViewCount";
 
 // Side of the pyramid's level 0, given the full render extent: half resolution, rounded
 // up so an odd extent still covers its last column and row.
-inline constexpr uint32_t hiz_level0_dimension(uint32_t full)
-{
-    return full > 1 ? (full + 1u) / 2u : 1u;
-}
+inline constexpr uint32_t hiz_level0_dimension(uint32_t full) { return full > 1 ? (full + 1u) / 2u : 1u; }
 
 // Side of one level, given the full render extent.
 //
@@ -57,7 +54,7 @@ inline constexpr uint32_t hiz_level_dimension(uint32_t full, uint32_t level)
 inline constexpr uint32_t hiz_level_count(uint32_t width, uint32_t height)
 {
     const uint32_t base = hiz_level0_dimension(width) > hiz_level0_dimension(height) ? hiz_level0_dimension(width)
-                                                                                    : hiz_level0_dimension(height);
+                                                                                     : hiz_level0_dimension(height);
     uint32_t levels = 1;
     while (levels < kMaxHiZLevels && (base >> levels) > 0)
     {
