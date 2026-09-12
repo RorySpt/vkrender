@@ -180,17 +180,35 @@ bool SceneManager::apply(const SceneData& data, const TextureResolver& resolve, 
     return true;
 }
 
-uint32_t SceneManager::add_streamed_instance(const MeshDesc& mesh, const MaterialDesc& material,
-                                            const InstanceDesc& instance, const TextureResolver& resolve)
+uint32_t SceneManager::add_streamed_instance(uint32_t renderer_mesh_id, const MeshDesc& mesh,
+                                            const MaterialDesc& material, const InstanceDesc& instance,
+                                            const TextureResolver& resolve)
 {
-    meshes_.push_back(mesh);
-    materials_.push_back(material);
+    // One record per renderer mesh id: the instances of an asynchronously loaded mesh share
+    // it, and they must all carry the same id -- see the declaration for what deriving the id
+    // from this table's ordinal did instead.
+    uint32_t mesh_index = 0;
+    uint32_t material_index = 0;
+    const auto existing = streamed_mesh_records_.find(renderer_mesh_id);
+    if (existing == streamed_mesh_records_.end())
+    {
+        meshes_.push_back(mesh);
+        materials_.push_back(material);
+        mesh_index = static_cast<uint32_t>(meshes_.size()) - 1;
+        material_index = static_cast<uint32_t>(materials_.size()) - 1;
+        streamed_mesh_records_.emplace(renderer_mesh_id, std::make_pair(mesh_index, material_index));
+    }
+    else
+    {
+        mesh_index = existing->second.first;
+        material_index = existing->second.second;
+    }
 
-    // The instance's own indices have to be rewritten onto the entries just appended,
-    // since the caller describes the mesh and material by value rather than by index.
+    // The instance's own indices have to be rewritten onto those entries, since the caller
+    // describes the mesh and material by value rather than by index.
     InstanceDesc local = instance;
-    local.mesh = static_cast<uint32_t>(meshes_.size()) - 1;
-    local.material = static_cast<uint32_t>(materials_.size()) - 1;
+    local.mesh = mesh_index;
+    local.material = material_index;
 
     const int32_t texture_slot = resolve ? resolve(material.base_color_texture) : -1;
     // A streamed instance orbits the scene centre, which is what the handwritten
@@ -199,7 +217,12 @@ uint32_t SceneManager::add_streamed_instance(const MeshDesc& mesh, const Materia
     // not move, or "upload the static prefix once" would silently upload stale data.
     Driver driver{};
     driver.instance = static_cast<uint32_t>(instances_.size());
-    instances_.push_back(make_runtime(meshes_.back(), materials_.back(), local, texture_slot));
+    RuntimeInstance runtime = make_runtime(meshes_[mesh_index], materials_[material_index], local, texture_slot);
+    // make_runtime derives the id from the ordinal it was handed, which in this table is the
+    // *scene* mesh index; the renderer indexes its own table with it, so the caller's id is
+    // what goes in.
+    runtime.mesh_id = renderer_mesh_id;
+    instances_.push_back(runtime);
     driver.base = instances_.back().transform;
     driver.axis = glm::vec3(0.0f, 1.0f, 0.0f);
     driver.origin = glm::vec3(0.0f);

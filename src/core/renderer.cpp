@@ -284,9 +284,26 @@ void Renderer::update_instance_bounds()
 {
     const std::vector<SceneManager::RuntimeInstance>& instances = scene_manager_.instances();
     instance_bounds_.resize(instances.size());
+    // A mesh id that this table does not have is a bug in whoever assigned it -- the streamed
+    // path did exactly that once, and in a release build the read went past the end of the
+    // vector into whatever followed it, which produced plausible-looking bounds for the wrong
+    // mesh. It is reported (once per call) and the instance is left with a zero radius, which
+    // the cull then drops, rather than silently reading memory.
+    bool reported_bad_id = false;
     for (size_t i = 0; i < instances.size(); ++i)
     {
         const SceneManager::RuntimeInstance& instance = instances[i];
+        if (instance.mesh_id >= meshes_.size())
+        {
+            if (!reported_bad_id)
+            {
+                reported_bad_id = true;
+                spdlog::error("instance {} has mesh id {} but the mesh table has {} entries", i, instance.mesh_id,
+                              meshes_.size());
+            }
+            instance_bounds_[i] = glm::vec4(0.0f);
+            continue;
+        }
         const MeshData& mesh = meshes_[instance.mesh_id];
         const glm::mat4& model = instance.transform;
         const float radius = instance.radius_scale * mesh.bounds.w;
@@ -2382,8 +2399,9 @@ uint32_t Renderer::stream_async_meshes()
             instance.scale = glm::vec3(0.44f);
             // Driven, so dynamic: the manager adds the orbit driver for it.
             instance.is_static = false;
-            scene_manager_.add_streamed_instance(mesh_desc, material, instance,
-                                                [this](const TextureRef& ref) { return resolve_texture_slot(ref); });
+            scene_manager_.add_streamed_instance(
+                mesh_id, mesh_desc, material, instance,
+                [this](const TextureRef& ref) { return resolve_texture_slot(ref); });
         }
         spdlog::info("Streamed async mesh {} ({} verts, {} indices)", id, vert_count, index_count);
     }
@@ -2875,7 +2893,6 @@ void Renderer::draw_frame()
     state_.cull_view_count = 1 + active_shadow_cascades_;
     state_.shadow_cascade_count = active_shadow_cascades_;
     state_.rendered_shadow_cascades = rendered_shadow_cascades_;
-
     ResourceHandle present = build_graph(swap_.images()[image_index_], swap_.views()[image_index_]);
     graph_.set_timestamp_pool(timestamp_pool_, frame_index_ * kMaxPasses * 2);
     graph_.execute(cmd, present);
@@ -2883,7 +2900,6 @@ void Renderer::draw_frame()
     capture_frame(cmd, swap_.images()[image_index_]);
     dump_shadow_map(cmd);
     dump_depth(cmd);
-
     VK_CHECK(vkEndCommandBuffer(cmd));
 
 

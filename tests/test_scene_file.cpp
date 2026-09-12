@@ -851,14 +851,32 @@ void test_manager_streamed_instance_appends()
     instance.position = glm::vec3(1.0f, 2.0f, 3.0f);
     instance.is_static = false;
 
-    const uint32_t index = manager.add_streamed_instance(mesh, material, instance, demo_resolver);
+    const uint32_t index = manager.add_streamed_instance(4, mesh, material, instance, demo_resolver);
     CHECK(manager.instance_count() == before + 1);
     CHECK(same_vec4(manager.instances()[index].color, material.base_color));
+
+    // The instance carries the *renderer's* mesh id, not this table's mesh index: the two
+    // tables have different lengths (one entry per scene mesh here, one per drawable mesh
+    // there), and the renderer is the one that indexes a mesh table with it.
+    CHECK(manager.instances()[index].mesh_id == 4u);
 
     // Appended instances are dynamic and must land after every existing one, so the
     // static prefix the renderer uploads once never moves.
     CHECK(manager.static_count() == scene_static_count);
     CHECK(index >= manager.static_count());
+
+    // A second instance of the same mesh reuses its record and carries the same id. Getting
+    // this wrong is what the id parameter exists to prevent: the streamed crown used to give
+    // its four instances the ids 4, 5, 6 and 7 while the renderer had one entry at 4, so
+    // three of them indexed past the end of the renderer's mesh table.
+    const uint32_t mesh_count_before = manager.mesh_count();
+    InstanceDesc second = instance;
+    second.position = glm::vec3(-1.0f, 2.0f, -3.0f);
+    const uint32_t second_index = manager.add_streamed_instance(4, mesh, material, second, demo_resolver);
+    CHECK(manager.instance_count() == before + 2);
+    CHECK(manager.mesh_count() == mesh_count_before); // shared, not appended again
+    CHECK(manager.instances()[second_index].mesh_id == 4u);
+    CHECK(manager.instances()[second_index].mesh == manager.instances()[index].mesh);
 
     // The appended instance orbits, so it must have moved by the time it is updated.
     manager.update(2.0f);

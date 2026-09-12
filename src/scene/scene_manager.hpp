@@ -23,7 +23,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace vkengine
@@ -54,8 +56,20 @@ public:
     // The mesh descriptor and the material are appended too, so indices stay
     // meaningful for anything that inspects the scene afterwards. Returns the index
     // of the new instance.
-    uint32_t add_streamed_instance(const MeshDesc& mesh, const MaterialDesc& material, const InstanceDesc& instance,
-                                   const TextureResolver& resolve);
+    //
+    // `renderer_mesh_id` is the index the *renderer's* mesh table has for this mesh. It is
+    // passed in rather than derived here because the two tables are not the same length:
+    // this one has an entry per scene mesh, the renderer's has one per drawable mesh (and
+    // per LOD). Deriving the instance's id from this table's ordinal -- which is what
+    // happened before -- gave the four instances of one loaded mesh the ids 4, 5, 6 and 7
+    // while the renderer had exactly one entry at 4: three of them then indexed past the end
+    // of that table. In Release that is a silent read of whatever follows it (wrong bounds,
+    // so wrong culling); in Debug it is an out-of-range assertion.
+    //
+    // Repeated calls with the same id reuse the mesh and material record, so a mesh shared by
+    // several instances is described once.
+    uint32_t add_streamed_instance(uint32_t renderer_mesh_id, const MeshDesc& mesh, const MaterialDesc& material,
+                                   const InstanceDesc& instance, const TextureResolver& resolve);
 
     // Advances the driven instances to `time` seconds and rewrites their transforms.
     void update(float time);
@@ -179,6 +193,11 @@ private:
 
     std::vector<MeshDesc> meshes_;
     std::vector<MaterialDesc> materials_;
+    // Renderer mesh id -> (this table's mesh index, this table's material index), for the
+    // meshes that arrived at runtime. Keyed by the renderer's id because that is the one an
+    // instance has to carry, and it is what identifies "the same mesh" across several
+    // streamed instances.
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> streamed_mesh_records_;
     // Local-space bounding spheres, indexed by mesh record id. Supplied by the renderer
     // rather than read from MeshDesc: for a mesh that came from a file only the loader
     // knows the real extent.
