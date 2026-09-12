@@ -25,31 +25,49 @@ struct HiZQuery
 
 // Screen-space half extent in pixels of a sphere of `radius` at axial distance `axial`,
 // under a projection whose largest axis scale is `proj_scale`. The true projected radius
-// is bounded by radius * proj_scale / (axial - radius), which is the smallest denominator
-// the sphere can produce.
-float hiz_screen_radius(float radius, float axial, float proj_scale, float near_plane, float viewport_max)
+// is bounded by radius * proj_scale / (axial - radius) for a perspective projection, which
+// is the smallest denominator the sphere can produce.
+//
+// An orthographic projection -- the shadow cascades -- has no such division: its
+// world-to-NDC scale is constant, so the projected radius is radius * proj_scale and
+// dividing by the distance there would shrink the rectangle with range, which is exactly
+// the direction that loses geometry. The two cases are told apart by proj[2][3], which is
+// -1 for a right-handed perspective matrix and 0 for an orthographic one.
+float hiz_screen_radius(float radius, float axial, mat4 proj, float near_plane, float viewport_max)
 {
-    const float denominator = max(axial - radius, near_plane);
-    return radius * proj_scale / denominator * 0.5 * viewport_max;
+    const float scale = max(abs(proj[0][0]), abs(proj[1][1]));
+    const float extent = proj[2][3] != 0.0 ? radius * scale / max(axial - radius, near_plane) : radius * scale;
+    return extent * 0.5 * viewport_max;
+}
+
+// Axial distance of a point under this view, from its clip-space position.
+//
+// A perspective projection hands it over: clip.w is -z_view. An orthographic one has
+// clip.w == 1, so the distance is recovered from the NDC depth with the projection's own
+// coefficients (ndc = -a * distance + b, hence distance = (b - ndc) / a).
+float hiz_axial_distance(vec4 clip, mat4 proj)
+{
+    return proj[2][3] != 0.0 ? clip.w : (proj[3][2] - clip.z / clip.w) / proj[2][2];
 }
 
 // Projects one bounding sphere and accumulates it into the query. `valid` becomes false if
 // the sphere cannot be bounded on screen, which the caller must treat as "visible".
-void hiz_accumulate(inout HiZQuery q, mat4 view_proj, vec3 centre, float radius, float proj_scale, float near_plane,
+void hiz_accumulate(inout HiZQuery q, mat4 view_proj, mat4 proj, vec3 centre, float radius, float near_plane,
                     vec2 viewport)
 {
     vec4 clip = view_proj * vec4(centre, 1.0);
-    if (clip.w <= radius) // straddles or sits behind the eye: no meaningful projection
+    const float axial = hiz_axial_distance(clip, proj);
+    if (clip.w <= 0.0 || axial <= radius) // straddles or sits behind the eye: no usable projection
     {
         q.valid = false;
         return;
     }
     const vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
     const vec2 pixel = uv * viewport;
-    const float extent = hiz_screen_radius(radius, clip.w, proj_scale, near_plane, max(viewport.x, viewport.y));
+    const float extent = hiz_screen_radius(radius, axial, proj, near_plane, max(viewport.x, viewport.y));
     q.lo = min(q.lo, pixel - extent);
     q.hi = max(q.hi, pixel + extent);
-    q.near_dist = max(q.near_dist, clip.w - radius);
+    q.near_dist = max(q.near_dist, axial - radius);
 }
 
 // The whole query for one instance: the sphere in the current frame and the sphere in the
@@ -57,17 +75,16 @@ void hiz_accumulate(inout HiZQuery q, mat4 view_proj, vec3 centre, float radius,
 // the pyramid was built from the previous frame's depth, in which this instance stood
 // where the previous model matrix put it. Testing only the current footprint would compare
 // a moved instance against its own stale pixels.
-HiZQuery hiz_query(mat4 view_proj, mat4 prev_view_proj, mat4 prev_model, vec3 local_centre, vec3 world_centre,
-                   float radius, float proj_scale, float near_plane, vec2 viewport)
+HiZQuery hiz_query(mat4 view_proj, mat4 prev_view_proj, mat4 proj, mat4 prev_model, vec3 local_centre,
+                   vec3 world_centre, float radius, float near_plane, vec2 viewport)
 {
     HiZQuery q;
     q.lo = vec2(1e30);
     q.hi = vec2(-1e30);
     q.near_dist = 0.0;
     q.valid = true;
-    hiz_accumulate(q, view_proj, world_centre, radius, proj_scale, near_plane, viewport);
-    hiz_accumulate(q, prev_view_proj, (prev_model * vec4(local_centre, 1.0)).xyz, radius, proj_scale, near_plane,
-                   viewport);
+    hiz_accumulate(q, view_proj, proj, world_centre, radius, near_plane, viewport);
+    hiz_accumulate(q, prev_view_proj, proj, (prev_model * vec4(local_centre, 1.0)).xyz, radius, near_plane, viewport);
     // A rectangle that does not intersect the viewport has nothing to test against, and an
     // instance whose centre projects off screen but whose sphere still touches the frustum
     // must not be rejected on the strength of pixels it does not occupy.

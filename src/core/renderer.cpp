@@ -127,6 +127,9 @@ bool Renderer::init(App& app)
     state_.cull_view_count = 1 + active_shadow_cascades_;
     state_.shadow_cascade_count = active_shadow_cascades_;
     state_.rendered_shadow_cascades = rendered_shadow_cascades_;
+    // The shadow map's side, from the single place that decides it. The shadow pass publishes
+    // it, the light projections are fitted to it, and the cascade pyramids are sized from it.
+    state_.shadow_map_size = config_.shadow_map_size;
 
     // Occlusion rejection is on by default: it is the point of the pyramid. The switch
     // exists so a run with it off is one flag away, which is what makes "the picture did
@@ -137,7 +140,12 @@ bool Renderer::init(App& app)
     {
         hiz_enabled_ = true; // re-testing the rejections of a run that makes none is empty
     }
-    spdlog::info("Hi-Z occlusion rejection: {}{}", hiz_enabled_ ? "on" : "off",
+    // The cascade views have their own switch, because the two paths answer different
+    // questions and their costs land in different passes: attributing a change in the
+    // shadow pass to the cascade test needs the camera's test left exactly as it was.
+    hiz_cascades_enabled_ = hiz_enabled_ && read_env("VKENGINE_NO_HIZ_CASCADE").empty();
+    spdlog::info("Hi-Z occlusion rejection: {}{}{}", hiz_enabled_ ? "on" : "off",
+                 hiz_enabled_ ? (hiz_cascades_enabled_ ? " (camera + shadow cascades)" : " (camera only)") : "",
                  hiz_validate_ ? ", with every rejection re-tested against the current frame" : "");
 
     if (!create_swapchain())
@@ -313,6 +321,7 @@ void Renderer::destroy()
     destroy_depth_copy();
     destroy_hiz_pyramids();
     destroy_capture_buffer();
+    destroy_shadow_dump_buffer();
     if (timestamp_pool_)
     {
         vkDestroyQueryPool(ctx_.device(), timestamp_pool_, nullptr);
@@ -421,6 +430,11 @@ void Renderer::create_hiz_pyramids()
 {
     VkDevice device = ctx_.device();
     hiz_levels_ = hiz_level_count(state_.extent.width, state_.extent.height);
+    // The cascades' pyramids are sized from the shadow map, whose level 0 is half of one
+    // layer. Only the cascades this run renders are built: a pyramid nothing can test
+    // against is memory and a dispatch nobody reads.
+    const uint32_t cascade_count = std::min(active_shadow_cascades_, kVkShadowCascades);
+    hiz_cascade_levels_ = cascade_count > 0 ? hiz_level_count(config_.shadow_map_size, config_.shadow_map_size) : 0;
     for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
     {
         const VkExtent2D level0{hiz_level_dimension(state_.extent.width, 0),
@@ -448,6 +462,30 @@ void Renderer::create_hiz_pyramids()
             level_view.subresourceRange.baseMipLevel = level;
             VK_CHECK(vkCreateImageView(device, &level_view, nullptr, &hiz_level_views_[i][level]));
         }
+
+        const VkExtent2D cascade_level0{hiz_level_dimension(config_.shadow_map_size, 0),
+                                        hiz_level_dimension(config_.shadow_map_size, 0)};
+        for (uint32_t c = 0; c < cascade_count; ++c)
+        {
+            VkImageCreateInfo cascade_info =
+                image_ci(VK_FORMAT_R32_SFLOAT, cascade_level0,
+                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                         VK_SAMPLE_COUNT_1_BIT, hiz_cascade_levels_);
+            VK_CHECK(vmaCreateImage(ctx_.allocator(), &cascade_info, &alloc_info, &hiz_cascade_images_[i][c],
+                                    &hiz_cascade_allocs_[i][c], nullptr));
+            VkImageViewCreateInfo cascade_view =
+                image_view_ci(hiz_cascade_images_[i][c], VK_FORMAT_R32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT,
+                              VK_IMAGE_VIEW_TYPE_2D, hiz_cascade_levels_, 1);
+            VK_CHECK(vkCreateImageView(device, &cascade_view, nullptr, &hiz_cascade_views_[i][c]));
+            for (uint32_t level = 0; level < hiz_cascade_levels_; ++level)
+            {
+                VkImageViewCreateInfo level_view =
+                    image_view_ci(hiz_cascade_images_[i][c], VK_FORMAT_R32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT,
+                                  VK_IMAGE_VIEW_TYPE_2D, 1, 1);
+                level_view.subresourceRange.baseMipLevel = level;
+                VK_CHECK(vkCreateImageView(device, &level_view, nullptr, &hiz_cascade_level_views_[i][c][level]));
+            }
+        }
     }
 
     if (hiz_sampler_ == VK_NULL_HANDLE)
@@ -470,12 +508,14 @@ void Renderer::create_hiz_pyramids()
     // whatever the allocation happened to contain -- rejections made from noise, at the
     // start of every run, whose effect the temporal filter then carries forward. A pyramid
     // full of "very far" means "nothing occludes anything", which is the honest state for
-    // a pyramid that has not been built yet.
+    // a pyramid that has not been built yet. The cascades' pyramids are in the same
+    // position: the first frames of a run would test the shadow map against uninitialized
+    // memory, and a wrong cascade rejection is a shadow that goes missing.
     constexpr float kHiZEmptyDistance = 1.0e30f;
     ctx_.immediate_submit(
         [&](VkCommandBuffer cmd)
         {
-            for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
+            auto clear_chain = [&](VkImage image, uint32_t mips)
             {
                 VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
                 barrier.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
@@ -484,8 +524,8 @@ void Renderer::create_hiz_pyramids()
                 barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
                 barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                barrier.image = hiz_images_[i];
-                barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, hiz_levels_, 0, 1};
+                barrier.image = image;
+                barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1};
                 VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
                 dep.imageMemoryBarrierCount = 1;
                 dep.pImageMemoryBarriers = &barrier;
@@ -493,7 +533,7 @@ void Renderer::create_hiz_pyramids()
 
                 VkClearColorValue clear{};
                 clear.float32[0] = kHiZEmptyDistance;
-                vkCmdClearColorImage(cmd, hiz_images_[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1,
+                vkCmdClearColorImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1,
                                      &barrier.subresourceRange);
 
                 barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
@@ -506,11 +546,21 @@ void Renderer::create_hiz_pyramids()
                 clear_dep.imageMemoryBarrierCount = 1;
                 clear_dep.pImageMemoryBarriers = &barrier;
                 vkCmdPipelineBarrier2(cmd, &clear_dep);
+            };
+            for (uint32_t i = 0; i < kMaxFramesInFlight; ++i)
+            {
+                clear_chain(hiz_images_[i], hiz_levels_);
+                for (uint32_t c = 0; c < cascade_count; ++c)
+                {
+                    clear_chain(hiz_cascade_images_[i][c], hiz_cascade_levels_);
+                }
             }
         });
-    spdlog::info("Hi-Z pyramids created ({}x{} level 0, {} levels, {} frames in flight)",
+    spdlog::info("Hi-Z pyramids created ({}x{} level 0, {} levels, {} frames in flight; {} cascade chains "
+                 "{}x{} level 0)",
                  hiz_level_dimension(state_.extent.width, 0), hiz_level_dimension(state_.extent.height, 0), hiz_levels_,
-                 kMaxFramesInFlight);
+                 kMaxFramesInFlight, cascade_count, hiz_level_dimension(config_.shadow_map_size, 0),
+                 hiz_cascade_levels_);
 }
 
 void Renderer::destroy_hiz_pyramids()
@@ -538,6 +588,29 @@ void Renderer::destroy_hiz_pyramids()
             hiz_images_[i] = VK_NULL_HANDLE;
             hiz_allocs_[i] = VK_NULL_HANDLE;
         }
+        for (uint32_t c = 0; c < kVkShadowCascades; ++c)
+        {
+            for (VkImageView& level_view : hiz_cascade_level_views_[i][c])
+            {
+                if (level_view)
+                {
+                    vkDestroyImageView(device, level_view, nullptr);
+                    level_view = VK_NULL_HANDLE;
+                }
+            }
+            if (hiz_cascade_views_[i][c])
+            {
+                vkDestroyImageView(device, hiz_cascade_views_[i][c], nullptr);
+                hiz_cascade_views_[i][c] = VK_NULL_HANDLE;
+            }
+            if (hiz_cascade_images_[i][c])
+            {
+                vkDestroyImage(device, hiz_cascade_images_[i][c], nullptr);
+                vmaFreeMemory(ctx_.allocator(), hiz_cascade_allocs_[i][c]);
+                hiz_cascade_images_[i][c] = VK_NULL_HANDLE;
+                hiz_cascade_allocs_[i][c] = VK_NULL_HANDLE;
+            }
+        }
     }
     if (hiz_sampler_)
     {
@@ -545,6 +618,7 @@ void Renderer::destroy_hiz_pyramids()
         hiz_sampler_ = VK_NULL_HANDLE;
     }
     hiz_levels_ = 0;
+    hiz_cascade_levels_ = 0;
 }
 
 void Renderer::create_shadow_map()
@@ -556,7 +630,8 @@ void Renderer::create_shadow_map()
     // array is allocated for the maximum, so raising the cascade count is a config
     // change rather than a new image.
     VkImageCreateInfo image_info = image_ci(state_.depth_format, {config_.shadow_map_size, config_.shadow_map_size},
-                                           VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                           VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                               VK_IMAGE_USAGE_TRANSFER_SRC_BIT, // --dump-shadow-map copies it out
                                            VK_SAMPLE_COUNT_1_BIT, 1, kMaxShadowCascades);
     VmaAllocationCreateInfo alloc_info{};
     alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -1127,12 +1202,126 @@ bool Renderer::save_capture(std::string& error)
     return true;
 }
 
+// Copies the live cascade layers of the shadow map into a host-visible staging buffer.
+//
+// Recorded after the graph has executed, so the map holds this frame's finished render.
+// The graph leaves it in DEPTH_STENCIL_READ_ONLY (the scene and Hi-Z passes sample it), and
+// that is restored at the end here: leaving it in TRANSFER_SRC would be legal, since the
+// shadow pass enters it as UNDEFINED and clears every layer it draws, but "the shadow map
+// ends the frame readable" is an invariant worth keeping true in every run.
+void Renderer::dump_shadow_map(VkCommandBuffer cmd)
+{
+    const uint32_t layers = shadow_dump_layers_ > 0 ? shadow_dump_layers_ : active_shadow_cascades_;
+    if (shadow_dump_path_.empty() || state_.shadow_image == VK_NULL_HANDLE || layers == 0)
+    {
+        return;
+    }
+    const VkDeviceSize layer_bytes =
+        static_cast<VkDeviceSize>(config_.shadow_map_size) * config_.shadow_map_size * sizeof(float);
+    const VkDeviceSize required = layer_bytes * layers;
+    if (shadow_dump_buffer_ == VK_NULL_HANDLE || shadow_dump_size_ < required)
+    {
+        destroy_shadow_dump_buffer();
+        create_host_buffer(ctx_, required, VK_BUFFER_USAGE_TRANSFER_DST_BIT, shadow_dump_buffer_, shadow_dump_alloc_,
+                           shadow_dump_mapped_);
+        shadow_dump_size_ = required;
+    }
+
+    VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = state_.shadow_image;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, layers};
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 1;
+    dep.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(cmd, &dep);
+
+    for (uint32_t layer = 0; layer < layers; ++layer)
+    {
+        VkBufferImageCopy region{};
+        region.bufferOffset = layer_bytes * layer;
+        region.bufferRowLength = 0; // tightly packed rows
+        region.bufferImageHeight = 0;
+        region.imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, layer, 1};
+        region.imageOffset = {0, 0, 0};
+        region.imageExtent = {config_.shadow_map_size, config_.shadow_map_size, 1};
+        vkCmdCopyImageToBuffer(cmd, state_.shadow_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, shadow_dump_buffer_, 1,
+                               &region);
+    }
+
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    VkDependencyInfo restore{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    restore.imageMemoryBarrierCount = 1;
+    restore.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(cmd, &restore);
+    shadow_dump_ready_ = true;
+}
+
+void Renderer::destroy_shadow_dump_buffer()
+{
+    if (shadow_dump_buffer_)
+    {
+        vkDestroyBuffer(ctx_.device(), shadow_dump_buffer_, nullptr);
+        vmaFreeMemory(ctx_.allocator(), shadow_dump_alloc_);
+        shadow_dump_buffer_ = VK_NULL_HANDLE;
+        shadow_dump_alloc_ = VK_NULL_HANDLE;
+        shadow_dump_mapped_ = nullptr;
+        shadow_dump_size_ = 0;
+    }
+}
+
+bool Renderer::save_shadow_map_dump(std::string& error)
+{
+    if (shadow_dump_path_.empty())
+    {
+        error = "no shadow map dump was requested";
+        return false;
+    }
+    if (!shadow_dump_ready_ || shadow_dump_mapped_ == nullptr)
+    {
+        error = "no shadow map was dumped (the run may have rendered none)";
+        return false;
+    }
+    VK_CHECK(vkDeviceWaitIdle(ctx_.device()));
+
+    const uint32_t layers = shadow_dump_layers_ > 0 ? shadow_dump_layers_ : active_shadow_cascades_;
+    const uint32_t side = config_.shadow_map_size;
+    const size_t pixels = static_cast<size_t>(side) * side * layers;
+    // The depths are floats, and the point of this file is to compare two runs exactly, so
+    // all four bytes of each 32-bit pattern go out as they are, one per channel. The alpha
+    // channel is data here, not opacity: dropping it would leave 24 bits of a float and
+    // make "identical" mean "identical to within a factor of two".
+    const auto* source = static_cast<const uint8_t*>(shadow_dump_mapped_);
+    std::vector<uint8_t> packed(pixels * 4u);
+    std::memcpy(packed.data(), source, packed.size());
+
+    if (!write_png_rgba8(shadow_dump_path_, side, side * layers, packed.data(), static_cast<size_t>(side) * 4u, error))
+    {
+        return false;
+    }
+    spdlog::info("Shadow map written to '{}' ({}x{} per layer, {} layers, raw 32-bit depths in RGB)",
+                 shadow_dump_path_, side, side, layers);
+    return true;
+}
+
 void Renderer::create_dynamic_buffers()
 {
     for (Frame& frame : frames_)
     {
         create_host_buffer(ctx_, sizeof(SceneUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, frame.ubo_buffer,
-                         frame.ubo_alloc, frame.ubo_mapped);
+                           frame.ubo_alloc, frame.ubo_mapped);
 
         VkDescriptorBufferInfo buffer_info{frame.ubo_buffer, 0, sizeof(SceneUBO)};
         VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -1212,10 +1401,12 @@ void Renderer::create_object_buffers()
                            frame.cull_stats_buffer, frame.cull_stats_alloc, frame.cull_stats_mapped);
         frame.cull_stats_capacity = kCullViewCount * kCullStatCount;
 
-        // The list of Hi-Z rejections, re-tested by the validation pass. Sized like the
-        // object buffers because every instance could in principle be rejected.
-        create_host_buffer(ctx_, object_capacity_ * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           frame.hiz_reject_buffer, frame.hiz_reject_alloc, frame.hiz_reject_mapped);
+        // The lists of Hi-Z rejections, one segment per cull view, re-tested by the
+        // validation pass. Each segment is sized like the object buffers because every
+        // instance of a view could in principle be rejected by it.
+        create_host_buffer(ctx_, kCullViewCount * object_capacity_ * sizeof(uint32_t),
+                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, frame.hiz_reject_buffer, frame.hiz_reject_alloc,
+                           frame.hiz_reject_mapped);
         frame.hiz_reject_capacity = object_capacity_;
 
         // One indirect/count pair per shadow cascade. These are GPU-written and
@@ -2208,6 +2399,10 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     const float tan_half_v = std::tan(glm::radians(camera_.fov_degrees()) * 0.5f);
     const float tan_half_h = tan_half_v * aspect;
     glm::mat4 cascade_vps[3];
+    // The projections alone, kept out of the products: the occlusion test of a cascade needs
+    // the light's own Z coefficients to turn a sampled shadow depth back into a distance,
+    // and view_proj[3][2] has the light's translation folded into it.
+    glm::mat4 cascade_light_projs[3];
     for (int c = 0; c < 3; ++c)
     {
         float near_slice = (c == 0) ? k_near : cascade_splits_arr[c - 1];
@@ -2269,6 +2464,7 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
                                                center_y + half_extent, near_d, far_d);
         light_proj[1][1] *= -1.0f;
         cascade_vps[c] = light_proj * light_view;
+        cascade_light_projs[c] = light_proj;
     }
     state_.light_vp = cascade_vps[0];
     for (int i = 0; i < 3; ++i)
@@ -2277,6 +2473,17 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     // Per-view cull inputs. The camera view is filled below, once its jittered
     // matrix exists; the cascades cull against the light frustum so casters
     // outside the camera frustum still reach the shadow map.
+    //
+    // The relative depth bias both occlusion tests apply, as one value:
+    // VKENGINE_OCCLUSION_BIAS is a diagnostic knob because the measured rate is an upper
+    // bound whose size depends on how much slack the test is given, and reporting that
+    // dependence is more honest than fixing it silently.
+    float occlusion_bias = 0.01f;
+    if (const char* override_value = std::getenv("VKENGINE_OCCLUSION_BIAS"))
+    {
+        occlusion_bias = static_cast<float>(std::atof(override_value));
+    }
+
     state_.cull_views[kVkCameraCullView].count = frame.draw_count_buffer;
     state_.cull_views[kVkCameraCullView].indirect = frame.indirect_buffer;
     for (uint32_t cascade = 0; cascade < active_shadow_cascades_; ++cascade)
@@ -2286,6 +2493,17 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
         extract_frustum_planes(cascade_vps[cascade], view.planes);
         view.count = frame.cascade_count_buffer[cascade];
         view.indirect = frame.cascade_indirect_buffer[cascade];
+        // The occlusion test of a cascade needs the same three things the camera's does, and
+        // one of them differs in kind: the projection is orthographic, so the test derives a
+        // distance from the shadow depth with the other of its two formulas and bounds an
+        // instance's screen size without dividing by range. The previous matrix is the light's
+        // own from the frame before, because the cascades follow the camera and their boxes
+        // move with it. z = 0: the single-sample occlusion estimate needs the camera's depth
+        // buffer and has no meaning here.
+        view.proj = cascade_light_projs[cascade];
+        view.prev_view_proj = prev_cascade_light_vps_[cascade];
+        view.viewport = glm::vec4(static_cast<float>(config_.shadow_map_size),
+                                  static_cast<float>(config_.shadow_map_size), 0.0f, occlusion_bias);
     }
 
     // TAA subpixel jitter: a Halton sequence across the pixel's sample grid, so
@@ -2330,15 +2548,8 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
     // that Camera::proj folds in lands in the matrix's x and y rows, not in the Z
     // coefficients this is read for, so the jittered matrix is the right one to hand over.
     state_.cull_views[kVkCameraCullView].proj = camera_.proj(aspect);
-    // z = 1 enables the occlusion estimate for this view; w is the relative depth bias it
-    // applies. The bias is a diagnostic knob (VKENGINE_OCCLUSION_BIAS) because the
-    // measured rate is an upper bound whose size depends on how much slack the test is
-    // given, and reporting that dependence is more honest than fixing it silently.
-    float occlusion_bias = 0.01f;
-    if (const char* override_value = std::getenv("VKENGINE_OCCLUSION_BIAS"))
-    {
-        occlusion_bias = static_cast<float>(std::atof(override_value));
-    }
+    // z = 1 enables the occlusion estimate for this view (it needs the camera's depth
+    // buffer, which the cascades do not have); w is the relative bias the rejection applies.
     state_.cull_views[kVkCameraCullView].viewport =
         glm::vec4(static_cast<float>(state_.extent.width), static_cast<float>(state_.extent.height), 1.0f,
                   occlusion_bias);
@@ -2362,6 +2573,12 @@ void Renderer::update_scene_uniforms(Frame& frame, float aspect, const glm::vec3
 
     prev_view_proj_ = ubo->view_proj;
     prev_jitter_ = jitter_ndc;
+    for (uint32_t cascade = 0; cascade < active_shadow_cascades_ && cascade < kVkShadowCascades; ++cascade)
+    {
+        // The light matrices move with the camera, so the cascade tests need the frame
+        // before this one to bound where a caster stood in the shadow map they read.
+        prev_cascade_light_vps_[cascade] = cascade_vps[cascade];
+    }
 }
 
 void Renderer::draw_frame()
@@ -2475,11 +2692,31 @@ void Renderer::draw_frame()
     state_.hiz_sampler = hiz_sampler_;
     state_.hiz_levels = hiz_levels_;
     state_.hiz_enabled = hiz_enabled_;
+    state_.hiz_cascades_enabled = hiz_cascades_enabled_;
     state_.hiz_validate = hiz_validate_;
     for (uint32_t level = 0; level < kMaxHiZLevels; ++level)
     {
         state_.hiz_level_views[level] = level < hiz_levels_ ? hiz_level_views_[frame_index_][level] : VK_NULL_HANDLE;
     }
+    // This slot's cascade pyramids, published the same way and for the same reason: the
+    // cascade cull of the next frame with this slot tests against them.
+    state_.hiz_cascade_levels = hiz_cascade_levels_;
+    for (uint32_t cascade = 0; cascade < kVkShadowCascades; ++cascade)
+    {
+        const bool live = cascade < active_shadow_cascades_ && cascade < kVkShadowCascades;
+        state_.hiz_cascade_images[cascade] = live ? hiz_cascade_images_[frame_index_][cascade] : VK_NULL_HANDLE;
+        state_.hiz_cascade_views[cascade] = live ? hiz_cascade_views_[frame_index_][cascade] : VK_NULL_HANDLE;
+        for (uint32_t level = 0; level < kMaxHiZLevels; ++level)
+        {
+            state_.hiz_cascade_level_views[cascade][level] =
+                live && level < hiz_cascade_levels_ ? hiz_cascade_level_views_[frame_index_][cascade][level]
+                                                    : VK_NULL_HANDLE;
+        }
+    }
+    state_.shadow_map_size = config_.shadow_map_size;
+    // The layers a dump would write: what this run actually renders, so a diagnostic run
+    // with fewer cascades dumps fewer layers rather than a stale one.
+    shadow_dump_layers_ = rendered_shadow_cascades_;
     state_.cull_view_count = 1 + active_shadow_cascades_;
     state_.shadow_cascade_count = active_shadow_cascades_;
     state_.rendered_shadow_cascades = rendered_shadow_cascades_;
@@ -2489,6 +2726,7 @@ void Renderer::draw_frame()
     graph_.execute(cmd, present);
     taa_pass_.advance(); // next frame reads the history this frame wrote
     capture_frame(cmd, swap_.images()[image_index_]);
+    dump_shadow_map(cmd);
 
     VK_CHECK(vkEndCommandBuffer(cmd));
 
@@ -2612,7 +2850,14 @@ void Renderer::print_frame_statistics() const
     // (VKENGINE_HIZ_VALIDATE): rejections that the *current* frame's pyramid says were
     // visible after all. The static count is the one that indicates a defect -- an instance
     // that did not move and a camera that did not move have no innocent explanation for one.
-    if (read_env("VKENGINE_CULL_STATS").length() > 0 && frames_.size() > 0)
+    //
+    // Either switch opens the printout. Asking for the validation and then seeing nothing is
+    // the one combination that must not happen: the counters it spends GPU time producing
+    // are the whole point of turning it on, and until now they were printed only when
+    // VKENGINE_CULL_STATS was set as well.
+    const bool want_cull_stats = read_env("VKENGINE_CULL_STATS").length() > 0;
+    const bool want_hiz_validate = read_env("VKENGINE_HIZ_VALIDATE").length() > 0;
+    if ((want_cull_stats || want_hiz_validate) && frames_.size() > 0)
     {
         // The counters live in host-visible memory the GPU writes, so reading them needs
         // the GPU to be done: without this wait the read lands on whichever frame
@@ -2625,16 +2870,21 @@ void Renderer::print_frame_statistics() const
         const auto* stats = static_cast<const uint32_t*>(frames_[last_frame_slot].cull_stats_mapped);
         if (stats != nullptr)
         {
-            const uint32_t considered = stats[0];
-            const uint32_t chunk_rejected = stats[1];
-            const uint32_t sphere_rejected = stats[2];
-            const uint32_t transparent = stats[3];
-            const uint32_t emitted = stats[4];
-            const uint32_t occluded = stats[5];
-            const uint32_t hiz_rejected = stats[6];
-            const uint32_t hiz_validated = stats[7];
-            const uint32_t hiz_false = stats[8];
-            const uint32_t hiz_false_static = stats[9];
+            // One block of kCullStatCount counters per view, at view * kCullStatCount.
+            const auto counter = [stats](uint32_t view, uint32_t index)
+            { return stats[view * kCullStatCount + index]; };
+            constexpr uint32_t kCamera = kVkCameraCullView;
+
+            const uint32_t considered = counter(kCamera, 0);
+            const uint32_t chunk_rejected = counter(kCamera, 1);
+            const uint32_t sphere_rejected = counter(kCamera, 2);
+            const uint32_t transparent = counter(kCamera, 3);
+            const uint32_t emitted = counter(kCamera, 4);
+            const uint32_t occluded = counter(kCamera, 5);
+            const uint32_t hiz_rejected = counter(kCamera, 6);
+            const uint32_t hiz_validated = counter(kCamera, 7);
+            const uint32_t hiz_false = counter(kCamera, 8);
+            const uint32_t hiz_false_static = counter(kCamera, 9);
             const float chunk_share =
                 considered > 0 ? 100.0f * static_cast<float>(chunk_rejected) / considered : 0.0f;
             // Both denominators are the instances that passed the exact frustum test:
@@ -2654,6 +2904,32 @@ void Renderer::print_frame_statistics() const
             {
                 spdlog::info("STAT_HIZ validated={} false_rejects={} false_rejects_unmoved={}", hiz_validated, hiz_false,
                              hiz_false_static);
+            }
+
+            // The cascades, one line per cascade: the numbers that say what the shadow pass
+            // was asked to draw. `frustum_passed` is again emitted + hiz_rejected, because
+            // nothing between the light-frustum test and the draw command filters.
+            uint32_t cascade_validated = 0;
+            uint32_t cascade_false = 0;
+            uint32_t cascade_false_static = 0;
+            for (uint32_t cascade = 0; cascade < active_shadow_cascades_ && cascade < kVkShadowCascades; ++cascade)
+            {
+                const uint32_t view = 1 + cascade;
+                const uint32_t c_emitted = counter(view, 4);
+                const uint32_t c_rejected = counter(view, 6);
+                const uint32_t c_passed = c_emitted + c_rejected;
+                const float c_share = c_passed > 0 ? 100.0f * static_cast<float>(c_rejected) / c_passed : 0.0f;
+                cascade_validated += counter(view, 7);
+                cascade_false += counter(view, 8);
+                cascade_false_static += counter(view, 9);
+                spdlog::info("STAT_CULL_CASCADE view={} slots={} frustum_passed={} emitted={} hiz_rejected={} ({:.1f}%)",
+                             view, counter(view, 0), c_passed, c_emitted, c_rejected,
+                             static_cast<double>(c_share));
+            }
+            if (hiz_validate_)
+            {
+                spdlog::info("STAT_HIZ_CASCADE validated={} false_rejects={} false_rejects_unmoved={}",
+                             cascade_validated, cascade_false, cascade_false_static);
             }
         }
     }

@@ -27,7 +27,7 @@ public:
     //
     // The layout has to agree with the std430 block exactly: a mismatch is silently wrong
     // values, not an error. Everything per *view* (the planes, the matrices, the viewport)
-    // lives in binding 8 instead, which is what keeps this block at 48 bytes -- inside the
+    // lives in binding 8 instead, which is what keeps this block at 60 bytes -- inside the
     // guaranteed 128.
     struct CullPC
     {
@@ -35,13 +35,16 @@ public:
         int32_t use_lod = 1;        // 1 = pick LOD by angular size; 0 = force LOD0
         float lod_threshold = 0.018f;
         int32_t view_index = 0;
-        int32_t collect_stats = 0;  // 1 = accumulate the cull diagnostic counters
+        int32_t collect_stats = 0;  // 1 = accumulate this view's cull diagnostic counters
         int32_t use_chunk_cull = 1; // 1 = test the spatial cell before the object
         int32_t use_hiz = 1;        // 0 = off, 1 = reject, 2 = count only (for validation)
+        int32_t count_hiz = 0;      // 1 = count this view's rejections
         int32_t write_reject_list = 0; // 1 = record rejections for the validation pass
         float near_plane = 0.1f;    // the projection's near plane, for the radius bound
+        uint32_t stats_base = 0;    // first counter of this view's block, in cullStats
+        uint32_t reject_base = 0;   // first slot of this view's reject segment
     };
-    static_assert(sizeof(CullPC) == 48);
+    static_assert(sizeof(CullPC) == 60);
 
     // Byte size of the push-constant range this pass needs; checked against the device
     // limit before the pipeline is created.
@@ -50,23 +53,26 @@ public:
 private:
     Pipeline pipeline_;
     static constexpr uint32_t kWorkgroup = 64;
-    // Set 1: this frame's depth copy, which the cull pass is the only reader of. A
-    // separate set because the image is external and its view/layout are resolved per
-    // frame from the graph, while set 0 is the renderer's per-frame geometry data.
+    // Set 1: the depth-derived resources of one cull view -- the previous frame's depth
+    // copy and that view's Hi-Z pyramid. A separate set because the images are external and
+    // their views/layouts are resolved per frame from the graph, while set 0 is the
+    // renderer's per-frame geometry data.
     //
-    // One set per frame in flight, like the TAA/SSAO sets: a set that a submitted
-    // command buffer may still be executing cannot be written, and the same set bound by
-    // three frames in flight is exactly that. Frames sharing a slot are serialized by the
-    // slot's fence, so rewriting the slot's own set is safe.
+    // One set per (frame in flight, cull view): a set that a submitted command buffer may
+    // still be executing cannot be written, and the same set bound by three frames in flight
+    // is exactly that. Frames sharing a slot are serialized by the slot's fence, so
+    // rewriting the slot's own sets is safe. Four sets per slot rather than one because each
+    // view samples a different pyramid, and the dispatch loop binds one view at a time.
     VkDescriptorSetLayout depth_layout_ = VK_NULL_HANDLE;
-    std::array<VkDescriptorSet, kMaxFramesInFlight> depth_sets_{};
+    std::array<std::array<VkDescriptorSet, kVkCullViewCount>, kMaxFramesInFlight> depth_sets_{};
     VkDescriptorPool depth_pool_ = VK_NULL_HANDLE;
     VkSampler depth_sampler_ = VK_NULL_HANDLE;
     // See TaaPass::cached_views_: skip the write when the slot's views and layouts are
-    // unchanged, which after the first frame per slot is always. Two entries per slot: the
-    // depth copy and the Hi-Z pyramid.
-    std::array<std::array<VkImageView, 2>, kMaxFramesInFlight> cached_depth_views_{};
-    std::array<std::array<VkImageLayout, 2>, kMaxFramesInFlight> cached_depth_layouts_{};
+    // unchanged, which after the first frame per slot is always. Two entries per (slot,
+    // view): the depth copy and the Hi-Z pyramid.
+    std::array<std::array<std::array<VkImageView, 2>, kVkCullViewCount>, kMaxFramesInFlight> cached_depth_views_{};
+    std::array<std::array<std::array<VkImageLayout, 2>, kVkCullViewCount>, kMaxFramesInFlight>
+        cached_depth_layouts_{};
     // RecordContext exposes the command buffer and graph resources but not the device, and
     // the depth set is rewritten during record().
     Context* ctx_ = nullptr;
@@ -104,20 +110,31 @@ private:
     std::array<VkImageLayout, kMaxFramesInFlight> cached_layouts_{};
 };
 
-// Builds the Hi-Z pyramid the cull pass tests against, one dispatch per level.
+// Builds the Hi-Z pyramids the cull pass tests against, one dispatch per level.
 //
-// The source is the scene pass's own resolved depth -- the same image the depth copy
-// copies, so the pyramid and the copy can never disagree. Reading the copy instead would
-// also work, except that the copy's frame-end layout is "color attachment" (the cull reads
-// it at the start of the next frame, the depth copy pass writes it here), and a second
-// reader after the writer would leave it in the read layout and break that assumption.
+// Two sources, one shader. The camera's pyramid comes from the scene pass's own resolved
+// depth -- the same image the depth copy copies, so the pyramid and the copy can never
+// disagree. Reading the copy instead would also work, except that the copy's frame-end
+// layout is "color attachment" (the cull reads it at the start of the next frame, the depth
+// copy pass writes it here), and a second reader after the writer would leave it in the
+// read layout and break that assumption. Each cascade's pyramid comes from that cascade's
+// layer of the shadow map this frame just rendered, with the light's orthographic
+// projection coefficients.
 //
-// The pyramid is persistent per frame in flight, like the depth copy, because the cull
-// pass of a later frame reads it: the frames that touch one slot's pyramid are the ones
+// The cascades' pyramids are built *after* the shadow pass that fills their source, so the
+// cull pass of the next frame with this slot is what reads them: same cross-frame direction
+// as the camera's, one pass later in the frame.
+//
+// The pyramids are persistent per frame in flight, like the depth copy, because the cull
+// pass of a later frame reads them: the frames that touch one slot's pyramids are the ones
 // serialized by that slot's fence.
 class HiZBuildPass : public Pass
 {
 public:
+    // One pyramid per source: index 0 is the camera's, 1..kVkShadowCascades are the
+    // cascades'. The descriptor sets and the level chains are indexed by it.
+    static constexpr uint32_t kSourceCount = 1 + kVkShadowCascades;
+
     void create(Context& ctx, RenderState& state) override;
     void destroy(Context& ctx) override;
     void declare(ResourceBuilder& b, RenderState& state) override;
@@ -126,11 +143,12 @@ public:
 
     struct HiZBuildPC
     {
-        // distance = b / (depth + a): the inverse of the projection's depth mapping.
+        // The inverse of the source projection's depth mapping. Which of the two formulas
+        // applies is decided by `ortho`; see hiz_build.comp.glsl.
         float proj_a = 0.0f;
         float proj_b = 0.0f;
         int32_t level = 0;
-        int32_t levels = 0;
+        int32_t ortho = 0;
     };
     static_assert(sizeof(HiZBuildPC) == 16);
 
@@ -140,15 +158,34 @@ private:
     VkDescriptorSetLayout layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     VkSampler depth_sampler_ = VK_NULL_HANDLE;
-    std::array<VkDescriptorSet, kMaxFramesInFlight> sets_{};
-    std::array<VkImageView, kMaxFramesInFlight> cached_depth_views_{};
-    std::array<VkImageLayout, kMaxFramesInFlight> cached_depth_layouts_{};
-    // The pyramid's views are fixed per slot once created, so the set is written on the
-    // slot's first frame and whenever the depth view moves.
-    std::array<bool, kMaxFramesInFlight> set_initialized_{};
+    std::array<std::array<VkDescriptorSet, kSourceCount>, kMaxFramesInFlight> sets_{};
+    std::array<std::array<VkImageView, kSourceCount>, kMaxFramesInFlight> cached_depth_views_{};
+    std::array<std::array<VkImageLayout, kSourceCount>, kMaxFramesInFlight> cached_depth_layouts_{};
+    // The pyramids' views are fixed per slot once created, so a set is written on the
+    // slot's first frame and whenever the source view moves (the camera's source is a
+    // transient whose view can change when the pool reallocates; the cascade layers' views
+    // do not).
+    std::array<std::array<bool, kSourceCount>, kMaxFramesInFlight> set_initialized_{};
+
+    // The source a set is bound to: the resolved scene depth, or a cascade's shadow layer.
+    struct BuildSource
+    {
+        ResourceHandle handle = kInvalidHandle; // graph handle of the source image
+        uint32_t pyramid_index = 0;             // index into the renderer's pyramid arrays
+        uint32_t levels = 0;                    // levels in that pyramid's chain
+        // The *full* resolution the pyramid was sized from (the render extent, or the shadow
+        // map side): the per-level dispatch size comes from it through the same rule the
+        // image was created with, so the two cannot drift.
+        uint32_t level0_width = 0;
+        uint32_t level0_height = 0;
+        float proj_a = 0.0f;
+        float proj_b = 0.0f;
+        bool ortho = false;
+    };
 };
 
-// Re-tests the cull pass's rejections against the current frame's pyramid.
+// Re-tests the cull pass's rejections against the current frame's pyramids, one dispatch
+// per cull view.
 //
 // Always registered, dispatched with zero groups when the check is off: a pass that is
 // sometimes in the graph and sometimes not makes the graph dump and the timestamp table
@@ -165,20 +202,23 @@ public:
     struct HiZValidatePC
     {
         int32_t view_index = 0;
-        float proj_scale = 1.0f;
         float near_plane = 0.1f;
         float bias_ratio = 0.01f;
+        uint32_t stats_base = 0;  // first counter of this view's block, in cullStats
+        uint32_t reject_base = 0; // first slot of this view's reject segment
     };
-    static_assert(sizeof(HiZValidatePC) == 16);
+    static_assert(sizeof(HiZValidatePC) == 20);
 
 private:
     Context* ctx_ = nullptr;
     Pipeline pipeline_;
     VkDescriptorSetLayout layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
-    std::array<VkDescriptorSet, kMaxFramesInFlight> sets_{};
-    std::array<VkImageView, kMaxFramesInFlight> cached_views_{};
-    std::array<VkImageLayout, kMaxFramesInFlight> cached_layouts_{};
+    // One set per (frame in flight, cull view): the pyramid and the reject segment are
+    // per view, and a set a submitted command buffer may still be using cannot be rewritten.
+    std::array<std::array<VkDescriptorSet, kVkCullViewCount>, kMaxFramesInFlight> sets_{};
+    std::array<std::array<VkImageView, kVkCullViewCount>, kMaxFramesInFlight> cached_views_{};
+    std::array<std::array<VkImageLayout, kVkCullViewCount>, kMaxFramesInFlight> cached_layouts_{};
 };
 
 // Tiled forward lighting: assign point lights to screen-space tiles via compute,
@@ -219,7 +259,6 @@ public:
 private:
     Pipeline pipeline_;
     ResourceHandle shadow_handle_ = kInvalidHandle;
-    static constexpr uint32_t kSize = 2048;
 };
 
 // PBR scene pass: sky background + instanced geometry, MSAA color + motion

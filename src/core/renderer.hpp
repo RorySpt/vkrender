@@ -73,6 +73,13 @@ public:
     // message when nothing was captured or the file cannot be written.
     bool save_capture(std::string& error);
 
+    // The same bracket for the shadow map: the live cascade layers are copied out, one
+    // above the other, with each texel's raw 32-bit depth written as four bytes. This is
+    // the resource the cascade test changes, and comparing two runs' dumps is how "the
+    // rejections did not cost any shadow" becomes a measurement instead of a hope.
+    void request_shadow_map_dump(const std::string& path) { shadow_dump_path_ = path; }
+    bool save_shadow_map_dump(std::string& error);
+
 private:
     struct SceneUBO
     {
@@ -125,8 +132,8 @@ private:
     // its buffers are sized once for the worst case rather than recreated whenever the
     // grid changes -- a recreate would force the descriptor set to be rewritten.
     static constexpr uint32_t kMaxChunks = 4096;
-    // Cull diagnostic counters per view; keep in sync with cull.comp.glsl.
-    static constexpr uint32_t kCullStatCount = 10;
+    // Cull diagnostic counters per view live in core/frame_state.hpp (kCullStatCount),
+    // because the cull, validation and build passes all index that block.
     static constexpr uint32_t kMaxPointLights = 64;
     static constexpr uint32_t kClusterTileSize = 16;    // px per tile (x and y)
     static constexpr uint32_t kMaxLightsPerTile = 32;   // cap per-tile light count
@@ -189,6 +196,8 @@ private:
     // requested for this run.
     void capture_frame(VkCommandBuffer cmd, VkImage present_image);
     void destroy_capture_buffer();
+    void dump_shadow_map(VkCommandBuffer cmd);
+    void destroy_shadow_dump_buffer();
     // The per-frame-in-flight copies of the resolved depth that the cull pass reads for
     // its occlusion estimate. Extent-sized, so they are recreated with the swapchain.
     void create_depth_copy();
@@ -329,10 +338,22 @@ private:
     VmaAllocation hiz_allocs_[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkImageView hiz_views_[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkImageView hiz_level_views_[kMaxFramesInFlight][kMaxHiZLevels]{};
+    // One pyramid per (cascade, frame in flight), built from that cascade's shadow map
+    // layer. Indexed [slot][cascade] to match the rest of the per-frame resources.
+    VkImage hiz_cascade_images_[kMaxFramesInFlight][kVkShadowCascades]{};
+    VmaAllocation hiz_cascade_allocs_[kMaxFramesInFlight][kVkShadowCascades]{};
+    VkImageView hiz_cascade_views_[kMaxFramesInFlight][kVkShadowCascades]{};
+    VkImageView hiz_cascade_level_views_[kMaxFramesInFlight][kVkShadowCascades][kMaxHiZLevels]{};
     VkSampler hiz_sampler_ = VK_NULL_HANDLE;
     uint32_t hiz_levels_ = 0;
+    uint32_t hiz_cascade_levels_ = 0;
     bool hiz_enabled_ = true;
+    bool hiz_cascades_enabled_ = true;
     bool hiz_validate_ = false;
+    // The light view-projection of each cascade one frame earlier, for the cascade
+    // occlusion tests: the cascades follow the camera, so their matrices move with it, and
+    // the pyramid they test against was built with the matrices of the frame before.
+    glm::mat4 prev_cascade_light_vps_[kVkShadowCascades] = {glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)};
 
     // Screenshot support: the presented image is copied here on the GPU and written out
     // when the run ends. Extent-sized, so it is recreated with the swapchain, and created
@@ -343,6 +364,19 @@ private:
     void* capture_mapped_ = nullptr;
     VkDeviceSize capture_size_ = 0;
     bool capture_ready_ = false;
+
+    // Shadow-map dump: the same mechanism for the cascade layers, because the shadow map is
+    // where a wrongly rejected caster shows up first, and a picture of a frame at 1280x720
+    // cannot resolve a handful of wrong texels in a 2048x2048 map. The values are written
+    // out as their raw 32-bit patterns, so two runs' dumps compare exactly rather than
+    // through an 8-bit approximation of a float.
+    std::string shadow_dump_path_;
+    VkBuffer shadow_dump_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation shadow_dump_alloc_ = VK_NULL_HANDLE;
+    void* shadow_dump_mapped_ = nullptr;
+    VkDeviceSize shadow_dump_size_ = 0;
+    uint32_t shadow_dump_layers_ = 0;
+    bool shadow_dump_ready_ = false;
 
     std::array<Frame, kMaxFramesInFlight> frames_;
     // One "rendering finished" semaphore per swapchain image: a semaphore is only

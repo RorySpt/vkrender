@@ -34,16 +34,19 @@ layout(set = 0, binding = 4) readonly buffer SlotBuffer { uint instanceSlots[]; 
 // granularity the per-object test cannot provide.
 layout(set = 0, binding = 5) readonly buffer ChunkBuffer { vec4 chunkBounds[]; }; // min,max per chunk
 layout(set = 0, binding = 6) readonly buffer InstanceChunkBuffer { uint instanceChunk[]; };
-// Diagnostic counters, written only when pc.collect_stats is set. Layout:
+// Diagnostic counters, written only when pc.collect_stats is set. One block of
+// kCullStatCount counters per cull view, at pc.stats_base (which the CPU sets to
+// view * kCullStatCount), so every view's funnel can be read separately instead of the
+// four dispatches overwriting each other. Layout within the block:
 //   [0] slots considered   [1] rejected by the coarse chunk test
 //   [2] rejected by the per-object sphere test   [3] rejected as transparent   [4] emitted
 //   [5] occluded, by the depth estimate below (camera view only)
-//   [6] rejected by the Hi-Z test (also the length of the reject list below)
+//   [6] rejected by the Hi-Z test (also the length of this view's reject segment below)
 //   [7..9] written by the validation pass, not here
 layout(set = 0, binding = 7) buffer StatsBuffer { uint cullStats[]; };
-// The slots the Hi-Z test rejected, appended in rejection order. Only written when the
-// validation pass is enabled: it is the list that pass re-tests, so the cost is paid only
-// where the answer is read.
+// The slots the Hi-Z test rejected, one segment per view starting at pc.reject_base. Only
+// written when the validation pass is enabled: it is the list that pass re-tests, so the
+// cost is paid only where the answer is read.
 layout(set = 0, binding = 9) writeonly buffer RejectBuffer { uint hizRejected[]; };
 layout(set = 0, binding = 8) readonly buffer CullViewBuffer { CullViewData views[]; };
 // The previous frame's resolved depth (one copy per frame in flight, so the copy read
@@ -61,13 +64,16 @@ layout(push_constant, std430) uniform CullPC {
     int  use_lod;     // 1 = pick LOD from angular size; 0 = force mesh_id (LOD0)
     float lod_threshold;
     int  view_index;  // which indirect/count buffer this dispatch writes
-    int  collect_stats; // 1 = accumulate the diagnostic counters
+    int  collect_stats; // 1 = accumulate the diagnostic counters of this view's block
     int  use_chunk_cull; // 1 = test the spatial cell before the object
     int  use_hiz;     // 0 = off, 1 = reject, 2 = count without rejecting (validation)
-    int  write_reject_list; // 1 = append rejections to hizRejected for the validation pass
+    int  count_hiz;   // 1 = count this view's rejections in cullStats[stats_base + 6]
+    int  write_reject_list; // 1 = append rejections to this view's reject segment
     float near_plane; // the projection's near plane, for the screen-radius bound
-    // 48 bytes of members, which std430 leaves at 48: the block only needs explicit
-    // padding when the members do not already fill a multiple of 16. The C++ side has a
+    uint stats_base;  // first counter of this view's block in cullStats
+    uint reject_base; // first slot of this view's segment in hizRejected
+    // 60 bytes of members, 15 words. std430 rounds the block up to 64, but the members end
+    // at 60 and that is what the push constant range has to cover. The C++ side has a
     // static_assert on the same number.
 } pc;
 
@@ -153,7 +159,7 @@ void main() {
     ObjectData obj = objects[i];
 
     if (pc.collect_stats != 0) {
-        atomicAdd(cullStats[0], 1u);
+        atomicAdd(cullStats[pc.stats_base + 0u], 1u);
     }
 
     // Coarse level: one box test rejects every instance in a cell that the view cannot
@@ -167,7 +173,7 @@ void main() {
             vec3 hi = chunkBounds[chunk * 2u + 1u].xyz;
             if (!boxVisible(lo, hi)) {
                 if (pc.collect_stats != 0) {
-                    atomicAdd(cullStats[1], 1u);
+                    atomicAdd(cullStats[pc.stats_base + 1u], 1u);
                 }
                 return;
             }
@@ -178,13 +184,13 @@ void main() {
     // back-to-front) in the transparent pass, not in the opaque indirect draw.
     if (obj.color.a < 1.0) {
         if (pc.collect_stats != 0) {
-            atomicAdd(cullStats[3], 1u);
+            atomicAdd(cullStats[pc.stats_base + 3u], 1u);
         }
         return;
     }
     if (!sphereVisible(obj.bounds.xyz, obj.bounds.w)) {
         if (pc.collect_stats != 0) {
-            atomicAdd(cullStats[2], 1u);
+            atomicAdd(cullStats[pc.stats_base + 2u], 1u);
         }
         return;
     }
@@ -195,35 +201,40 @@ void main() {
     if (pc.collect_stats != 0 && views[pc.view_index].viewport.z > 0.5) {
         float centre_distance;
         if (centreOccluded(obj.bounds.xyz, obj.bounds.w, centre_distance)) {
-            atomicAdd(cullStats[5], 1u);
+            atomicAdd(cullStats[pc.stats_base + 5u], 1u);
         }
     }
 
     // The Hi-Z rejection: the instance is dropped when every texel of its footprint in the
-    // previous frame's depth is farther than its nearest point, i.e. when the previous
-    // frame proved it completely hidden. The denominator here is "what the frame before
-    // this one actually left on screen", which is why the test has to be conservative
-    // about motion (hiz_common.glsl bounds the footprint under both frames) rather than
-    // trusting the current one.
-    if (pc.use_hiz != 0 && pc.view_index == 0) {
+    // previous frame's depth is nearer than its nearest point, i.e. when the frame before
+    // this one proved it completely hidden. The denominator here is "what the previous
+    // frame actually left on screen", which is why the test has to be conservative about
+    // motion (hiz_common.glsl bounds the footprint under both frames) rather than trusting
+    // the current one.
+    //
+    // Every view has its own pyramid: the camera's is built from its depth copy, each
+    // cascade's from that cascade's shadow map layer. A cascade's pyramid answers a
+    // different question -- what the *light* cannot reach -- and its projection is
+    // orthographic, which hiz_common.glsl tells apart from the camera's by the matrix.
+    if (pc.use_hiz != 0) {
         const CullViewData view = views[pc.view_index];
-        const HiZQuery query = hiz_query(view.view_proj, view.prev_view_proj, obj.prev_model,
+        const HiZQuery query = hiz_query(view.view_proj, view.prev_view_proj, view.proj, obj.prev_model,
                                          meshes[obj.mesh_id].bounds.xyz, obj.bounds.xyz, obj.bounds.w,
-                                         max(abs(view.proj[0][0]), abs(view.proj[1][1])), pc.near_plane,
-                                         view.viewport.xy);
+                                         pc.near_plane, view.viewport.xy);
         if (hiz_occluded(hiz, query, view.viewport.w)) {
-            if (pc.collect_stats != 0) {
+            uint index = 0u;
+            if (pc.count_hiz != 0) {
                 // One atomic produces both the count and this rejection's index in the
                 // list the validation pass re-tests.
-                uint index = atomicAdd(cullStats[6], 1u);
-                if (pc.write_reject_list != 0) {
-                    // `i` is the storage slot: this dispatch covers the object array, which
-                    // is written in storage order (static prefix first), so the invocation
-                    // index and the slot are the same number. The validation pass reads
-                    // objects[i] back, and has to name the instance this test decided about
-                    // rather than the instance that happens to carry that content index.
-                    hizRejected[index] = i;
-                }
+                index = atomicAdd(cullStats[pc.stats_base + 6u], 1u);
+            }
+            if (pc.write_reject_list != 0) {
+                // `i` is the storage slot: this dispatch covers the object array, which
+                // is written in storage order (static prefix first), so the invocation
+                // index and the slot are the same number. The validation pass reads
+                // objects[i] back, and has to name the instance this test decided about
+                // rather than the instance that happens to carry that content index.
+                hizRejected[pc.reject_base + index] = i;
             }
             // Mode 2 counts without rejecting: the pyramid then keeps every instance, which is
             // how the test is judged separately from the effect of the rejections themselves.
@@ -257,7 +268,7 @@ void main() {
     cmd.firstInstance = i;
     indirects[nonuniformEXT(pc.view_index)].commands[slot] = cmd;
     if (pc.collect_stats != 0) {
-        atomicAdd(cullStats[4], 1u);
+        atomicAdd(cullStats[pc.stats_base + 4u], 1u);
     }
 
 }

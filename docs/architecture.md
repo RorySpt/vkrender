@@ -118,17 +118,34 @@ frame in flight, like the depth copy and for the same reason (the frames that to
 slot's pyramid are the ones its fence serializes), and it is cleared to a very large
 distance at creation so the first frames cannot reject from uninitialized memory.
 
-`VKENGINE_CULL_STATS` reports what it rejected (`hiz_rejected`), and `VKENGINE_HIZ_VALIDATE`
-re-tests every rejection against the *current* frame's pyramid with the same code: an
-instance the cull removed that the current depth says was visible is reported as a false
-reject. That check is the reason the technique is trustworthy here rather than merely
-plausible -- it is what found a sampler clamping the whole mip chain to level 1, and a
-pre-existing draw-command bug where the instance -> slot table was indexed by a value that
-was already a slot (every scene whose content is not static-first was drawing instances
-with other instances' transforms). Measured at 50000 objects: 28308 of 39510 instances
-rejected, 30-55 false rejects (0.1-0.2%, all of them moving instances), scene pass 8.86 ->
-4.24 ms. The 8 instances that flicker between frames are documented in
-docs/scene_architecture.md stage 5, along with the two designs that would remove them.
+Each **shadow cascade uses the same test** against a pyramid built from that cascade's own
+shadow map layer, with the light's orthographic projection. Two parts of the shared test
+have to branch on the projection: the depth-to-distance conversion (perspective divides,
+`d = b / (ndc + a)`; orthographic recovers the distance from the NDC depth,
+`d = (b - ndc) / a`) and the screen radius of a bounding sphere (perspective divides by
+range, orthographic does not). Which one applies comes from `proj[2][3]`, not from a
+separate flag that could disagree with the matrix. A caster that is completely hidden from
+the light cannot change the shadow map, so dropping it is free by construction -- and the
+measurement that says so is a texel-by-texel comparison of the shadow map with the test on
+and off, not an inspection of the picture.
+
+`VKENGINE_CULL_STATS` reports what each view rejected (`hiz_rejected`, one counter block
+per view), and `VKENGINE_HIZ_VALIDATE` re-tests every rejection against the *current*
+frame's pyramid with the same code: an instance the cull removed that the current depth
+says was visible is reported as a false reject, and `false_rejects_unmoved` narrows that to
+the instances that did not move and whose own footprint is not covered either. That check
+is the reason the technique is trustworthy here rather than merely plausible -- it is what
+found a sampler clamping the whole mip chain to level 1, and a pre-existing draw-command
+bug where the instance -> slot table was indexed by a value that was already a slot (every
+scene whose content is not static-first was drawing instances with other instances'
+transforms). Measured at 50000 objects: the camera view rejects 76% of the instances that
+pass its frustum and the three cascades reject 41% each, which takes the scene pass
+8.86 -> 4.24 ms and the shadow pass 16.7 -> 10.7 ms; with the camera and the instances held
+still, every rejection of both paths is confirmed by the current frame (0 false rejects).
+Shadowing changes by 3 texels out of 12.6 million in the worst measured configuration
+(50000 objects, orbiting camera) and by none at all when the camera is still. The 8
+instances that flicker between frames are documented in docs/scene_architecture.md
+stage 5, along with the two designs that would remove them.
 
 HDR scene color flows through SSAO, TAA, bloom and ACES tonemapping. Exposure,
 bloom, AO, contrast, saturation and sharpening are adjustable in the debug UI.

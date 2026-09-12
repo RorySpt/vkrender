@@ -32,6 +32,10 @@ struct Options
     // Where to write the last rendered frame as a PNG. Capture is per-frame work (one
     // image copy), so it only happens when this is set.
     std::string screenshot;
+    // Where to write the shadow map as a PNG: the live cascade layers stacked vertically,
+    // each texel's depth as its raw 32-bit pattern. Two runs' dumps compare exactly, which
+    // is what makes "the culling did not change the shadows" checkable.
+    std::string dump_shadow_map;
     // Stress scene: 0 keeps the curated demo scene. See docs/architecture.md for
     // what each number exercises.
     uint32_t stress_objects = 0;
@@ -50,7 +54,7 @@ void print_usage()
               "                [--require-validation] [--dump-render-graph FILE]\n"
               "                [--scene FILE | --stress N [--stress-lights N]] [--dump-scene FILE]\n"
               "                [--shadow-map-size N] [--shadow-cascades N] [--samples N] [--exposure F]\n"
-              "                [--screenshot FILE]");
+              "                [--screenshot FILE] [--dump-shadow-map FILE]");
 }
 
 // Upper bound on --stress. The per-frame object SSBO is 208 bytes per object per
@@ -134,6 +138,12 @@ bool parse_options(int argc, char** argv, Options& options)
             if (++i >= argc)
                 return false;
             options.dump_scene = argv[i];
+        }
+        else if (std::strcmp(argv[i], "--dump-shadow-map") == 0)
+        {
+            if (++i >= argc)
+                return false;
+            options.dump_shadow_map = argv[i];
         }
         else if (std::strcmp(argv[i], "--shadow-map-size") == 0)
         {
@@ -313,6 +323,7 @@ int main(int argc, char** argv)
     }
 
     renderer.request_capture(options.screenshot);
+    renderer.request_shadow_map_dump(options.dump_shadow_map);
     uint32_t rendered_frames = 0;
     while (!app.should_close() && (options.max_frames == 0 || rendered_frames < options.max_frames))
     {
@@ -332,6 +343,18 @@ int main(int argc, char** argv)
             renderer.destroy();
             ctx.destroy();
             return 8;
+        }
+    }
+
+    if (!options.dump_shadow_map.empty())
+    {
+        std::string error;
+        if (!renderer.save_shadow_map_dump(error))
+        {
+            spdlog::error("Failed to write shadow map to '{}': {}", options.dump_shadow_map, error);
+            renderer.destroy();
+            ctx.destroy();
+            return 9;
         }
     }
 

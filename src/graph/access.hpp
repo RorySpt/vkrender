@@ -69,7 +69,11 @@ inline UsageSpec usage_spec(ResourceUsage usage)
             break;
         case ResourceUsage::DepthRead:
             s.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-            s.stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            // Compute is included for the same reason as ShaderRead above: the Hi-Z build
+            // and validation passes read depth images from compute shaders, and a barrier
+            // that waited only for the fragment stage would not order those reads after the
+            // attachment write that produced the depth.
+            s.stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             s.access = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
             s.is_write = false;
             break;

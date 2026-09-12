@@ -14,23 +14,38 @@
 // in (the depth copy this reads is that frame's own depth, copied before the pyramid was
 // built).
 //
+// Two kinds of source, with two depth-to-distance mappings: the camera's perspective depth
+// copy, and one layer of the shadow map, whose cascades are orthographic. The flag comes
+// from the CPU, which knows which of the two it is building, and the two formulas are the
+// inverses of the two projections:
+//
+//   perspective    ndc = -a + b / d        ->  d = b / (ndc + a)
+//   orthographic   ndc = -a * d + b        ->  d = (b - ndc) / a
+//
+// Using the wrong one is not a small error but a meaningless one: the two projections'
+// coefficients are of completely different magnitude, so the results are not distances at
+// all and the test that consumes them either rejects everything or nothing. That failure
+// has already been seen here once, in the other half of the pipeline -- a projection that
+// was never uploaded made every distance collapse to zero and the run reported 98% of the
+// scene occluded. Hence the flag rather than a guess from the coefficients.
+//
 // One dispatch per level: level 0 reads the depth copy, every other level reads its
 // parent. The dispatches are separated by barriers the pass records, because writing a
 // level while reading its parent is a hazard the graph cannot see -- it is one pass.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
-layout(set = 0, binding = 0) uniform sampler2D scene_depth; // the resolved depth copy
+layout(set = 0, binding = 0) uniform sampler2D scene_depth; // this pyramid's source depth
 layout(set = 0, binding = 1) uniform sampler2D hiz_parent;  // this pyramid, previous level
 // One storage view per level: imageStore needs a view whose mip is the one being written.
 layout(set = 0, binding = 2, r32f) uniform image2D hiz_levels[kMaxHiZLevels];
 
 layout(push_constant) uniform HiZBuildPC {
-    // distance = b / (depth + a), the inverse of the projection's depth mapping.
+    // The projection's Z coefficients, as the source's own frame wrote them.
     float proj_a;
     float proj_b;
     int level;      // which level this dispatch writes
-    int levels;     // total levels in the chain
+    int ortho;      // 1 = orthographic source (a shadow cascade), 0 = the camera
 } pc;
 
 void main()
@@ -59,7 +74,8 @@ void main()
                 const float depth = texelFetch(scene_depth, p, 0).r;
                 // Depth 0 is the near plane and 1 the far plane, so the conversion is
                 // finite over the whole range (its denominator never reaches zero).
-                farthest = max(farthest, pc.proj_b / (depth + pc.proj_a));
+                farthest = max(farthest, pc.ortho != 0 ? (pc.proj_b - depth) / pc.proj_a
+                                                       : pc.proj_b / (depth + pc.proj_a));
             }
         }
     }
