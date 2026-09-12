@@ -2115,8 +2115,9 @@ void PostPass::create(Context& ctx, RenderState& state)
         glm::vec4 params; // exposure, bloom intensity, unused, unused
         glm::vec4 grade; // contrast, saturation, unused, unused
         glm::vec4 sharpen; // sharpen amount, 0,0,0
+        glm::vec4 aa; // FXAA amount, 0,0,0
     };
-    static_assert(sizeof(PostParams) == 48);
+    static_assert(sizeof(PostParams) == 64);
     VkPushConstantRange push_constant{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PostParams)};
     pipeline_ = Pipeline::create(ctx, vs, fs, empty_layout, {set_layout_}, &push_constant, 1,
                                  std::vector<VkFormat>{state.swap_format}, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT);
@@ -2172,11 +2173,15 @@ void PostPass::record(RecordContext& ctx, RenderState& state)
     vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.pipeline());
     vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.layout(), 0, 1,
                             &sets_[state.frame_index], 0, nullptr);
+    // The same layout create() asserts on; it is declared twice because the two use
+    // sites are a pipeline creation and a per-frame fill, and C++ has no way to share
+    // a local struct between them without hoisting it out of the function.
     struct PostParams
     {
         glm::vec4 params;
         glm::vec4 grade;
         glm::vec4 sharpen;
+        glm::vec4 aa; // FXAA amount
     };
     PostParams params{};
     // x = 1.0: exposure is applied exactly once, by the first bloom stage, which
@@ -2199,6 +2204,11 @@ void PostPass::record(RecordContext& ctx, RenderState& state)
     static const float k_motion_scale = env_float("VKENGINE_SHARPEN_MOTION", 1.0f);
     const float sharpen_motion_scale = 1.0f / (1.0f + state.camera_angular_speed * k_motion_scale);
     params.sharpen = glm::vec4(state.sharpen * sharpen_motion_scale, 0.0f, 0.0f, 0.0f);
+    // FXAA, last in the chain. VKENGINE_FXAA overrides the amount for diagnosis: 0
+    // leaves the filter off entirely, which is how its effect was separated from the
+    // temporal accumulator's.
+    static const float k_fxaa_amount = env_float("VKENGINE_FXAA", 1.0f);
+    params.aa = glm::vec4(k_fxaa_amount, 0.0f, 0.0f, 0.0f);
     vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
     vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
     vkCmdEndRendering(ctx.cmd());
