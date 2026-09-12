@@ -8,14 +8,6 @@ layout(local_size_x = 64) in;
 
 #include "scene_types.glsl"
 
-struct DrawCommand {
-    uint indexCount;
-    uint instanceCount;
-    uint firstIndex;
-    int vertexOffset;
-    uint firstInstance;
-};
-
 layout(set = 0, binding = 0) readonly buffer ObjectBuffer { ObjectData objects[]; };
 layout(set = 0, binding = 1) readonly buffer MeshBuffer { MeshData meshes[]; };
 // Per-view command buffers: one entry per cull view (0 = camera, 1..3 = shadow
@@ -44,7 +36,8 @@ layout(set = 0, binding = 6) readonly buffer InstanceChunkBuffer { uint instance
 //   [6] dropped by an occlusion decision (this view's, applied here)
 //   [7] decided by this frame's decision pass (written there, not here)
 //   [8] decisions withheld because the instance moved since they were made (written here)
-//   [9] unused, kept for the stride
+//   [9] decisions made about the transparent list (written by the decision pass, camera only)
+//   [10] transparent entries the transparent cull emptied with those decisions (written there)
 layout(set = 0, binding = 7) buffer StatsBuffer { uint cullStats[]; };
 layout(set = 0, binding = 8) readonly buffer CullViewBuffer { CullViewData views[]; };
 // The previous frame's resolved depth (one copy per frame in flight, so the copy read

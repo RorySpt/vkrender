@@ -30,6 +30,10 @@ inline constexpr uint32_t kVkShadowCascades = 3;
 inline constexpr uint32_t kVkCullViewCount = 1 + kVkShadowCascades;
 inline constexpr uint32_t kVkCameraCullView = 0;
 inline constexpr const char* kCullViewMacro = "kCullViewCount";
+// The camera's view index as a shader macro as well. The transparent draw list is culled
+// through the camera's decisions alone -- that list is only ever drawn by the camera -- so a
+// shader that tested another view's bit would be applying a cascade's proof to the wrong depth.
+inline constexpr const char* kCameraViewMacro = "kCameraCullView";
 
 // Side of the pyramid's level 0, given the full render extent: half resolution, rounded
 // up so an odd extent still covers its last column and row.

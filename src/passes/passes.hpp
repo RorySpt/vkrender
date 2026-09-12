@@ -191,6 +191,49 @@ private:
 // that re-ran the same test against the current depth. The re-test was vacuous -- it called
 // the same function on the same input -- and the thing it was standing in for is checked
 // directly instead, by comparing a frame rendered with the decisions against one without.
+// Applies the camera's occlusion decisions to the transparent draw list.
+//
+// That list is built and sorted on the CPU -- back to front, because that order is the
+// blending result -- so applying a decision to it is not a compaction: this pass walks it in
+// place and sets instanceCount to zero for the entries a decision proved hidden. An indirect
+// command with no instances draws nothing, the survivors keep their positions, and the order
+// the CPU established is untouched.
+//
+// It runs after the cull pass (which is the frame's first user of both buffers it touches) and
+// before the scene pass, which is what draws the list. The decisions it applies are the
+// camera's, from the previous frame, under the same "is it still inside the certified sphere"
+// rule the opaque path uses.
+class TransparentCullPass : public Pass
+{
+public:
+    void create(Context& ctx, RenderState& state) override;
+    void destroy(Context& ctx) override;
+    void declare(ResourceBuilder& b, RenderState& state) override;
+    void record(RecordContext& ctx, RenderState& state) override;
+    const char* name() const override { return "transparentCull"; }
+
+    struct TransparentCullPC
+    {
+        uint32_t count = 0; // entries in this frame's list
+        uint32_t stats_base = 0xffffffffu; // first counter of the camera view's block
+        uint32_t use_hiz = 1; // 0 = leave the list alone, 1 = empty it, 2 = count only
+        uint32_t pad = 0;
+    };
+    static_assert(sizeof(TransparentCullPC) == 16);
+
+private:
+    Context* ctx_ = nullptr;
+    Pipeline pipeline_;
+    VkDescriptorSetLayout layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    // One set per frame in flight: the list is this slot's and the decisions are this slot's.
+    std::array<VkDescriptorSet, kMaxFramesInFlight> sets_{};
+    // Both handles are per slot and can move when the object capacity changes, so the set is
+    // rewritten when they do rather than assumed.
+    std::array<VkBuffer, kMaxFramesInFlight> cached_list_{};
+    std::array<VkBuffer, kMaxFramesInFlight> cached_decisions_{};
+};
+
 class HiZDecidePass : public Pass
 {
 public:

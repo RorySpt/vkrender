@@ -116,7 +116,7 @@ only exists after a frame has been rendered:
 |---|---|
 | `cull_slots` | Three runs that end on three different frame slots decide the same number of instances, and in a frozen scene each slot applies exactly what it decided. This is the regression for the seeding defect in `docs/scene_architecture.md` stage 8 (one slot out of three certified spheres inflated by the distance to the world origin): the rendered image was byte-identical, so no comparison of pictures could see it, and only the per-frame counters could. |
 | `cull_guard` | With the certified region reduced to the instance's own sphere (`VKENGINE_HIZ_MOTION_MARGIN=0`) the cull pass withholds decisions instead of applying them -- the branch that runs in no other configuration -- and with the scene frozen it withholds nothing. |
-| `cull_ground_truth` | Four configurations -- nothing moving; instances frozen with the camera orbiting; both moving; and the guard-firing case above -- rendered with the decisions and without them, are identical in the depth buffer and the shadow map: 0 of 921600 and 0 of 12582912 texels. Plus the control that a comparison which cannot fail is worthless: 50000 instances against 1000 differ by millions of bytes. |
+| `cull_ground_truth` | Four configurations -- nothing moving; instances frozen with the camera orbiting; both moving; and the guard-firing case above -- rendered with the decisions and without them, are identical in the depth buffer and the shadow map: 0 of 921600 and 0 of 12582912 texels. Plus the control that a comparison which cannot fail is worthless: 50000 instances against 1000 differ by millions of bytes. And the transparent list's own comparison: both switches act, depth and shadow stay byte-identical, and the colour moves no more than the LSB-level differences that the culling already produces (it prints both numbers). |
 | `motion_vectors` | The same defect seen through the *other* reader of the previous transform: `--dump-velocity` in a frozen scene must be at the sky's reprojection noise (4.4e-06 in UV units, identical across all three slots) and must show motion when the scene moves. With the seeding defect back in place, one slot reports 1.30 -- a screen width of motion in a scene where nothing moves -- while the other two stay at 4.4e-06. |
 | `dump_flags` | Every dump switch, run once, with the validation verdict required to pass: a dump copied out of an image without the usage flag it needs is a spec violation the driver usually hides. Two of the four had exactly that (`--dump-hiz` since stage 8, `--dump-velocity` in its first version), and nothing had been reading those runs' verdicts. |
 
@@ -385,6 +385,39 @@ cannot change; the dump comparison is what says it did not.
 > cannot see). The earlier recommendation to put the decision back at the start of the frame is
 > withdrawn.
 
+The **transparent list** is culled by the same decisions, one pass later in the frame. That list is
+built on the CPU -- every instance with `color.a < 1`, sorted back to front, because for a blended
+list the order *is* the result -- so it cannot be compacted the way the opaque list is (the cull pass
+allocates the opaque slots with atomics, which is exactly the order a blended list must not have).
+`transparentCull` walks the list in place instead and sets `instanceCount` to zero for the entries a
+decision proved hidden: an indirect command with no instances draws nothing, the survivors keep their
+positions, and the CPU's order is untouched. The decision pass now decides transparent instances too,
+for the camera view only, since that is the only view the list is drawn in.
+
+| `--stress 50000`, frozen | transparent entries | scene pass | whole frame |
+|---|---|---|---|
+| decisions applied | 7543 -> **2829 drawn** (4714 emptied) | 2.846 ms | — |
+| decisions not applied | 7543 drawn | 4.361 ms | — |
+| nothing drawn at all (`VKENGINE_NO_TRANSPARENT`) | 0 | 2.05 ms | — |
+
+Medians of five interleaved pairs after a warm-up pair, 120 frames each, frozen scene: **1.52 ms off
+the scene pass (35% of it)**, against a ceiling of 2.70 ms for drawing no transparent geometry at all.
+The pass itself costs 0.002 ms.
+
+What the change may *not* do is break the picture, and that is where the check is weaker than the
+opaque path's: transparent instances write no depth and cast no shadows, so the depth and shadow dumps
+are the easy half -- they are byte-identical, 0 of 921600 and 0 of 12582912, exactly as they should be.
+The colour is the real check, and it is not texel-exact: the culling moves 666 texels of 921600
+(0.072%) by a few LSB, against a 96-texel noise floor for two runs of the *same* setting. For scale,
+the pre-existing **opaque** culling moves 1058 texels (0.115%) in the same scene -- so the transparent
+piece is no worse than behaviour that has passed every depth and shadow comparison since stage 5. What
+that difference is remains open: it is not the depth resolve (building the pyramid from the farthest
+of the four MSAA samples instead of sample zero changes it from 1058 to 1056 texels, i.e. not at all),
+and the depth buffer is byte-identical either way, so the culled instances really are behind everything
+at every resolved texel. `cull_ground_truth` asserts what the numbers support: both switches do what
+they say, depth and shadow are untouched, and the colour stays orders of magnitude below what dropping
+a visible instance would cost.
+
 The three shadow cascades make their own decisions against a pyramid built from their own shadow map
 layer:
 
@@ -439,6 +472,7 @@ becoming 0 (`VKENGINE_LOD_THRESHOLD=of` is ignored rather than disabling the LOD
 | `VKENGINE_OCCLUSION_BIAS` | The relative depth slack the occlusion test uses, as a fraction of the instance's centre distance (default `0.01`). |
 | `VKENGINE_NO_HIZ` | Turns the occlusion decisions off for every view. The pyramids and the decisions are still computed, so a run with and without it differs in exactly one thing: whether the decisions are applied. This is how "the draw list shrank" and "what was drawn did not change" are measured separately. |
 | `VKENGINE_NO_HIZ_CASCADE` | Turns the decisions off for the shadow cascades only, leaving the camera's exactly as it was. This is how a change in the shadow pass is attributed to the cascade decisions rather than to the camera's. |
+| `VKENGINE_NO_HIZ_TRANSPARENT` | Turns the decisions off for the transparent draw list only, leaving the camera's opaque ones and the cascades' exactly as they were. This is how a change in the transparent pass is attributed to the transparent decisions rather than to the camera's. |
 | `VKENGINE_HIZ_COUNT_ONLY` | Counts the decisions without applying them, for every view. Every instance is then drawn, which separates "is the decision right" from "what do the rejections do to the depth they were decided from". |
 | `VKENGINE_HIZ_IGNORE_MOTION` | Applies a decision even to instances that have left the sphere it was certified about -- the thing the containment check exists to prevent. It is how that check's cost is measured (`docs/scene_architecture.md` stage 8). |
 | `VKENGINE_HIZ_MOTION_MARGIN` | Multiple of an instance's observed per-frame displacement that the occlusion decision adds to its radius, i.e. how much room the certified region is given to grow before the cull pass applies the decision. `2` by default, which at the scene's motion rates always covers the one frame in between: with it, `withheld_moved` is 0 and the "left the region" branch never runs. `0` certifies the instance's current sphere only, so any instance that moves is withheld instead of dropped (measured: 7907 of the camera view's decisions at 50000 objects, 4017/3761/4168 in the three cascades) -- which is how that branch is exercised and its conservatism verified rather than assumed. |

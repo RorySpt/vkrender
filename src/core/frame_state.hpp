@@ -60,6 +60,7 @@ struct ChunkBounds
 enum class PassId : uint32_t
 {
     Cull = 0,
+    TransparentCull,
     Cluster,
     Shadow,
     Scene,
@@ -106,10 +107,12 @@ enum class OutputSlot : uint32_t
 // [4] emitted, [5] the single-sample occlusion estimate), the occlusion rejections this view
 // applied ([6]), the decisions the decision pass made for it ([7], which the *next* frame to
 // use this slot applies), and the decisions it withheld because the instance had moved since
-// ([8]). The block is a stride, not just a size: the counters of view v start at
+// ([8]). [9] and [10] are the transparent list's: the decisions made about it (camera view
+// only, since that list is drawn by the camera alone) and the entries the transparent cull
+// emptied with them. The block is a stride, not just a size: the counters of view v start at
 // v * kCullStatCount, so the per-view dispatches and the decision pass write separate
 // funnels instead of overwriting each other's.
-inline constexpr uint32_t kCullStatCount = 10;
+inline constexpr uint32_t kCullStatCount = 11;
 
 struct CullView
 {

@@ -349,6 +349,7 @@ private:
 
     // Self-contained passes.
     CullPass cull_pass_;
+    TransparentCullPass transparent_cull_pass_;
     ClusterPass cluster_pass_;
     ShadowPass shadow_pass_;
     ScenePass scene_pass_;

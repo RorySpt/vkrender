@@ -52,6 +52,7 @@ namespace
         // descriptor array and the GLSL array cannot drift apart.
         options.AddMacroDefinition(kHiZLevelMacro, std::to_string(kMaxHiZLevels));
         options.AddMacroDefinition(kCullViewMacro, std::to_string(kVkCullViewCount));
+        options.AddMacroDefinition(kCameraViewMacro, std::to_string(kVkCameraCullView));
         return options;
     }
 

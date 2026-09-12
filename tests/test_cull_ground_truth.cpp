@@ -71,6 +71,7 @@ struct Config
     bool freeze;
     const char* orbit; // nullptr = camera still
     const char* motion_margin; // nullptr = the default
+    bool no_transparent = false; // leave the transparent list's decisions unapplied
 };
 
 const Config kConfigs[] = {
@@ -87,6 +88,7 @@ struct Render
     bool skip = false;
     Image depth;
     Image shadow;
+    Image color;
 };
 
 Render render(const std::string& binary, const Config& config, bool decisions, const std::filesystem::path& work)
@@ -110,12 +112,18 @@ Render render(const std::string& binary, const Config& config, bool decisions, c
     {
         vkengine::test::set_env("VKENGINE_NO_HIZ", "1");
     }
+    if (config.no_transparent)
+    {
+        vkengine::test::set_env("VKENGINE_NO_HIZ_TRANSPARENT", "1");
+    }
 
     const std::string tag = std::string(config.name) + (decisions ? "-on" : "-off");
     const std::filesystem::path depth = work / (tag + "_depth.png");
     const std::filesystem::path shadow = work / (tag + "_shadow.png");
-    const std::vector<std::string> args = {"--smoke-test", "--stress",     config.stress,       "--frames",     "20",
-                                           "--dump-depth", depth.string(), "--dump-shadow-map", shadow.string()};
+    const std::filesystem::path color = work / (tag + "_color.png");
+    const std::vector<std::string> args = {
+        "--smoke-test", "--stress",          config.stress,   "--frames",     "20",          "--dump-depth",
+        depth.string(), "--dump-shadow-map", shadow.string(), "--dump-color", color.string()};
 
     Render out;
     const Run run = vkengine::test::run_engine(binary, args, work / (tag + ".log"));
@@ -135,11 +143,12 @@ Render render(const std::string& binary, const Config& config, bool decisions, c
 
     out.depth = load_image(depth);
     out.shadow = load_image(shadow);
-    out.ok = out.depth.error.empty() && out.shadow.error.empty();
+    out.color = load_image(color);
+    out.ok = out.depth.error.empty() && out.shadow.error.empty() && out.color.error.empty();
     if (!out.ok)
     {
-        std::printf("FAIL: %s: cannot read the dumps (depth: %s, shadow: %s)\n", tag.c_str(), out.depth.error.c_str(),
-                    out.shadow.error.c_str());
+        std::printf("FAIL: %s: cannot read the dumps (depth: %s, shadow: %s, colour: %s)\n", tag.c_str(),
+                    out.depth.error.c_str(), out.shadow.error.c_str(), out.color.error.c_str());
         ++failures;
     }
     return out;
@@ -171,8 +180,8 @@ long long compare(const std::string& what, const Image& reference, const Image& 
 void remove_dumps(const std::filesystem::path& work, const char* name)
 {
     std::error_code ignored;
-    for (const char* suffix :
-         {"-on_depth.png", "-off_depth.png", "-on_shadow.png", "-off_shadow.png", "-on.log", "-off.log"})
+    for (const char* suffix : {"-on_depth.png", "-off_depth.png", "-on_shadow.png", "-off_shadow.png", "-on_color.png",
+                               "-off_color.png", "-on.log", "-off.log"})
     {
         std::filesystem::remove(work / (std::string(name) + suffix), ignored);
     }
@@ -240,6 +249,51 @@ int main(int argc, char** argv)
         }
         remove_dumps(work, "sensitivity-1000");
         remove_dumps(work, kConfigs[2].name);
+    }
+
+    // The transparent list's culling, which is a different question: those instances write no
+    // depth and cast no shadow, so the depth and shadow dumps are the *easy* half -- what the
+    // change could actually break is the picture. The colour comparison therefore has to carry
+    // the check, and it has to carry a tolerance, because the shaded frame is not reproducible
+    // texel for texel (see the README: draw order decides which of two instances at exactly the
+    // same depth wins, and the cull pass allocates slots with atomics). What is asserted is
+    // what the numbers support: both switches do what they say, the depth and shadow buffers
+    // are untouched, and the colour moves no more than the same order as the opaque list's
+    // culling already does -- thousands of texels would mean visible instances were dropped.
+    {
+        std::printf("transparent-culling:\n");
+        Config config{"transparent", "50000", true, nullptr, nullptr};
+        const Render on = render(binary, config, true, work);
+        if (on.skip)
+        {
+            return kSkipReturnCode;
+        }
+        // The same scene with the transparent list left alone, and a third run of that same
+        // setting, which is the noise floor the first comparison is read against.
+        config.no_transparent = true;
+        const Render off = render(binary, config, true, work);
+        const Render control = render(binary, config, true, work);
+        if (off.skip || control.skip)
+        {
+            return kSkipReturnCode;
+        }
+        if (on.ok && off.ok && control.ok)
+        {
+            check(compare("depth", on.depth, off.depth) == 0,
+                  "the transparent decisions changed no depth texel (they write none)");
+            check(compare("shadow", on.shadow, off.shadow) == 0,
+                  "the transparent decisions changed no shadow texel (they cast none)");
+            const long long changed = compare("colour", on.color, off.color);
+            const long long floor = compare("colour-control", off.color, control.color);
+            check(changed >= 0 && floor >= 0, "the colour dumps were readable");
+            std::printf("  colour changed %lld bytes of %zu (a texel is four of them) against a %lld byte floor\n",
+                        changed, on.color.texels() * 4u, floor);
+            // A wrong rejection drops a visible instance, which changes tens of thousands of
+            // texels -- hundreds of thousands of bytes. The bound sits an order of magnitude
+            // below that and two above what the LSB-level differences have measured.
+            check(changed <= 20000, "the transparent decisions left the picture alone to within the noise");
+        }
+        remove_dumps(work, config.name);
     }
 
     std::printf("ground_truth: %s\n", failures == 0 ? "PASS" : "FAIL");

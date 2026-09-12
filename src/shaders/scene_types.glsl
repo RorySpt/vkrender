@@ -57,4 +57,17 @@ struct HizDecision {
     vec4 sphere; // xyz = certified world centre, w = certified radius
 };
 
+// One entry of an indirect draw buffer: the layout of VkDrawIndexedIndirectCommand, which is
+// also what the CPU writes when it builds the transparent list. It lives here rather than in
+// each user because two shaders write it -- the cull pass appends the opaque draws, the
+// transparent cull empties the entries a decision proved hidden -- and a struct that drifts
+// between them is silently wrong field values rather than a compile error.
+struct DrawCommand {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int vertexOffset;
+    uint firstInstance;
+};
+
 #endif // VKENGINE_SCENE_TYPES_GLSL

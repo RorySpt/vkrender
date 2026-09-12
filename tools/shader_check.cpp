@@ -54,6 +54,7 @@ constexpr ShaderSource kShaders[] = {
     {"bloom_down.frag.glsl", shaderc_fragment_shader},
     {"bloom_up.frag.glsl", shaderc_fragment_shader},
     {"cull.comp.glsl", shaderc_compute_shader},
+    {"transparent_cull.comp.glsl", shaderc_compute_shader},
     {"hiz_build.comp.glsl", shaderc_compute_shader},
     {"hiz_decide.comp.glsl", shaderc_compute_shader},
     {"cluster.comp.glsl", shaderc_compute_shader},
@@ -87,6 +88,7 @@ int main(int argc, char** argv)
     // that only compiles in one of the two places cannot pass here and fail there.
     options.AddMacroDefinition(vkengine::kHiZLevelMacro, std::to_string(vkengine::kMaxHiZLevels));
     options.AddMacroDefinition(vkengine::kCullViewMacro, std::to_string(vkengine::kVkCullViewCount));
+    options.AddMacroDefinition(vkengine::kCameraViewMacro, std::to_string(vkengine::kVkCameraCullView));
     // Same include resolution the renderer uses, so a shader that only compiles because a
     // header was found cannot pass here and fail there.
     options.SetIncluder(std::make_unique<vkengine::ShaderIncluder>(shader_dir));

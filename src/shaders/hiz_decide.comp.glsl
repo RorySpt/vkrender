@@ -60,9 +60,17 @@ void main()
     const ObjectData obj = objects[i];
     const MeshData mesh = meshes[obj.mesh_id];
 
-    // Transparent objects are drawn by the transparent pass and are not part of the opaque
-    // draw list this decides about, so they get no bits at all. Leaving them at whatever the
-    // buffer held would be a decision about an instance nothing asked about.
+    // Transparent objects are drawn by the transparent pass, so they are not part of the
+    // opaque draw list this decides about -- but they are drawn, and the same test answers
+    // the same question about them: if every depth texel under their rectangle is nearer
+    // than their nearest point, blending them in cannot change a pixel. They are therefore
+    // decided too, and only for the camera view, because that is the only view the
+    // transparent list is drawn in; a cascade bit for them would be a proof nothing reads.
+    //
+    // Note what is *not* claimed for them: an opaque instance's own pixels are in the depth
+    // buffer, which is why drawing it can never be rejected. A transparent instance writes no
+    // depth, so that argument does not apply -- what covers it is that the buffer it is tested
+    // against is this frame's and its own contribution is not in it.
     const bool opaque = obj.color.a >= 1.0;
 
     // What the certificate covers. The instance is certified at a slightly larger radius than
@@ -91,6 +99,10 @@ void main()
         {
             continue;
         }
+        if (!opaque && view != kCameraCullView)
+        {
+            continue; // the transparent list is camera-only; see above
+        }
         const CullViewData view_data = views[view];
         // One frame, one matrix: the query covers the instance where it is now, in the space
         // the pyramid was built in. There is no second frame to bound for, which is exactly
@@ -98,15 +110,17 @@ void main()
         // no longer part of CullViewData.
         const HiZQuery query = hiz_query(view_data.view_proj, view_data.proj, obj.model, mesh.bounds.xyz,
                                          obj.bounds.xyz, certified_radius, pc.near_plane, view_data.viewport.xy);
-        if (opaque && hiz_occluded(view_hiz[view], query, view_data.viewport.w))
+        if (hiz_occluded(view_hiz[view], query, view_data.viewport.w))
         {
             bits |= 1u << view;
             if (pc.stats_base != 0xffffffffu)
             {
-                // [7] of this view's block: what this frame decided, which the next frame
-                // with this slot applies. Reported next to the count of what was actually
-                // applied, so "the test and its application disagree" is visible.
-                atomicAdd(cullStats[pc.stats_base + uint(view) * pc.stats_stride + 7u], 1u);
+                // [7] of this view's block: what this frame decided about the opaque list,
+                // which the next frame with this slot applies. Reported next to the count of
+                // what was actually applied, so "the test and its application disagree" is
+                // visible. Transparent decisions go to [9] instead, for the same reason the
+                // two lists are separate: they are applied by different passes.
+                atomicAdd(cullStats[pc.stats_base + uint(view) * pc.stats_stride + (opaque ? 7u : 9u)], 1u);
             }
         }
     }

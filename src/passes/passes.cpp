@@ -812,6 +812,135 @@ void HiZBuildPass::record(RecordContext& ctx, RenderState& state)
 // HiZDecidePass
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// TransparentCullPass
+// ---------------------------------------------------------------------------
+
+void TransparentCullPass::create(Context& ctx, RenderState& state)
+{
+    ctx_ = &ctx;
+
+    VkDescriptorSetLayoutBinding bindings[2] = {
+        desc_set_layout_binding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT),
+        desc_set_layout_binding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT),
+    };
+    VkDescriptorSetLayoutCreateInfo layout_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    layout_ci.bindingCount = 2;
+    layout_ci.pBindings = bindings;
+    VK_CHECK(vkCreateDescriptorSetLayout(ctx.device(), &layout_ci, nullptr, &layout_));
+
+    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxFramesInFlight * 2};
+    VkDescriptorPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pool_ci.maxSets = kMaxFramesInFlight;
+    pool_ci.poolSizeCount = 1;
+    pool_ci.pPoolSizes = &pool_size;
+    VK_CHECK(vkCreateDescriptorPool(ctx.device(), &pool_ci, nullptr, &pool_));
+    VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    alloc.descriptorPool = pool_;
+    alloc.descriptorSetCount = 1;
+    alloc.pSetLayouts = &layout_;
+    for (VkDescriptorSet& set : sets_)
+    {
+        VK_CHECK(vkAllocateDescriptorSets(ctx.device(), &alloc, &set));
+    }
+
+    auto cs = compile_glsl(load_shader_file("transparent_cull.comp.glsl"), VK_SHADER_STAGE_COMPUTE_BIT,
+                           "transparent_cull.comp.glsl");
+    if (cs.empty())
+    {
+        spdlog::critical("Failed to compile the transparent cull shader");
+        std::abort();
+    }
+    VkPushConstantRange push_constant{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(TransparentCullPC)};
+    pipeline_ = Pipeline::create_compute(ctx, cs, {state.scene_object_layout, layout_}, &push_constant, 1);
+}
+
+void TransparentCullPass::destroy(Context& ctx)
+{
+    pipeline_.destroy(ctx.device());
+    if (pool_)
+    {
+        vkDestroyDescriptorPool(ctx.device(), pool_, nullptr);
+        pool_ = VK_NULL_HANDLE;
+        sets_ = {};
+    }
+    if (layout_)
+    {
+        vkDestroyDescriptorSetLayout(ctx.device(), layout_, nullptr);
+        layout_ = VK_NULL_HANDLE;
+    }
+}
+
+void TransparentCullPass::declare(ResourceBuilder& b, RenderState& state)
+{
+    Frame& frame = *state.frame;
+    if (frame.transparent_indirect_buffer == VK_NULL_HANDLE || state.hiz_decision_buffer == VK_NULL_HANDLE)
+    {
+        return;
+    }
+    b.read_buffer(frame.object_buffer, BufferUsage::StorageRead);
+    b.read_buffer(state.hiz_decision_buffer, BufferUsage::StorageRead);
+    // Read *and* write: this pass reads the entries the CPU wrote for this frame and writes
+    // back the ones a decision emptied. Declaring both is what orders it after the cull pass
+    // (the frame's other user of the list) and before the scene pass, which draws it -- the
+    // graph derives that from the hazard rather than from the order the passes were added.
+    b.write_buffer(frame.transparent_indirect_buffer, BufferUsage::StorageWrite);
+}
+
+void TransparentCullPass::record(RecordContext& ctx, RenderState& state)
+{
+    Frame& frame = *state.frame;
+    if (frame.transparent_count == 0 || frame.transparent_indirect_buffer == VK_NULL_HANDLE ||
+        state.hiz_decision_buffer == VK_NULL_HANDLE)
+    {
+        return;
+    }
+
+    VkDescriptorSet set = sets_[state.frame_index];
+    if (cached_list_[state.frame_index] != frame.transparent_indirect_buffer ||
+        cached_decisions_[state.frame_index] != state.hiz_decision_buffer)
+    {
+        cached_list_[state.frame_index] = frame.transparent_indirect_buffer;
+        cached_decisions_[state.frame_index] = state.hiz_decision_buffer;
+        VkDescriptorBufferInfo list_info{frame.transparent_indirect_buffer, 0, VK_WHOLE_SIZE};
+        VkDescriptorBufferInfo decision_info{state.hiz_decision_buffer, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet writes[2] = {
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr,
+             &list_info, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr,
+             &decision_info, nullptr},
+        };
+        vkUpdateDescriptorSets(ctx_->device(), 2, writes, 0, nullptr);
+    }
+
+    vkCmdBindPipeline(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.pipeline());
+    VkDescriptorSet sets[2] = {frame.object_set, set};
+    vkCmdBindDescriptorSets(ctx.cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.layout(), 0, 2, sets, 0, nullptr);
+
+    const bool stats = env_enabled("VKENGINE_CULL_STATS");
+    TransparentCullPC pc{};
+    pc.count = frame.transparent_count;
+    // The camera's block: the transparent list is culled through the camera's decisions, so
+    // its counters belong with the camera's rather than with a cascade's.
+    pc.stats_base = stats ? kVkCameraCullView * kCullStatCount : 0xffffffffu;
+    // Same switches as the opaque path, and for the same reasons: VKENGINE_NO_HIZ leaves the
+    // list alone (so "the draw list shrank" and "what was drawn did not change" stay
+    // separable), and VKENGINE_HIZ_COUNT_ONLY counts what a decision would have emptied while
+    // still drawing it, which is how the decision's cost is measured apart from its saving.
+    // VKENGINE_NO_HIZ_TRANSPARENT is the same idea one level down, like VKENGINE_NO_HIZ_CASCADE
+    // is for the cascades: it turns this list's decisions off while leaving the camera's opaque
+    // ones and the cascades' exactly as they were, which is what attributes a change in the
+    // transparent pass to the transparent decisions rather than to the camera's.
+    const bool enabled = state.hiz_enabled && !env_enabled("VKENGINE_NO_HIZ_TRANSPARENT");
+    pc.use_hiz = enabled ? (env_enabled("VKENGINE_HIZ_COUNT_ONLY") ? 2u : 1u) : 0u;
+    vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    vkCmdDispatch(ctx.cmd(), (pc.count + 63u) / 64u, 1, 1);
+}
+
+// ---------------------------------------------------------------------------
+// HiZDecidePass
+// ---------------------------------------------------------------------------
+
 void HiZDecidePass::create(Context& ctx, RenderState& state)
 {
     ctx_ = &ctx;

@@ -20,8 +20,9 @@
 #include <filesystem>
 #include <fstream>
 
-constexpr const char* kPassNames[] = {"cull",      "cluster", "shadow", "scene", "depthCopy", "hizBuild",
-                                      "hizDecide", "ssao",    "taa",    "bloom", "post",      "ui"};
+constexpr const char* kPassNames[] = {"cull",     "transparentCull", "cluster", "shadow", "scene", "depthCopy",
+                                      "hizBuild", "hizDecide",       "ssao",    "taa",    "bloom", "post",
+                                      "ui"};
 
 // The overlay indexes kPassNames by the pass's timestamp slot, which follows
 // build_graph()'s registration order and therefore PassId. Pin the mapping at
@@ -38,10 +39,11 @@ static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::
 static_assert(std::string_view(kPassNames[static_cast<size_t>(vkengine::PassId::Ui)]) == "ui");
 
 constexpr const char* kShaderFiles[] = {
-    "scene.vert.glsl",    "scene.frag.glsl",      "shadow.vert.glsl",    "shadow.frag.glsl",    "post.vert.glsl",
-    "post.frag.glsl",     "cull.comp.glsl",       "cluster.comp.glsl",   "sky.vert.glsl",       "sky.frag.glsl",
-    "taa.vert.glsl",      "taa.frag.glsl",        "ssao.frag.glsl",      "ssao_blur.frag.glsl", "bloom_down.frag.glsl",
-    "bloom_up.frag.glsl", "depth_copy.frag.glsl", "hiz_build.comp.glsl", "hiz_decide.comp.glsl"};
+    "scene.vert.glsl",      "scene.frag.glsl",     "shadow.vert.glsl",     "shadow.frag.glsl",
+    "post.vert.glsl",       "post.frag.glsl",      "cull.comp.glsl",       "cluster.comp.glsl",
+    "sky.vert.glsl",        "sky.frag.glsl",       "taa.vert.glsl",        "taa.frag.glsl",
+    "ssao.frag.glsl",       "ssao_blur.frag.glsl", "bloom_down.frag.glsl", "bloom_up.frag.glsl",
+    "depth_copy.frag.glsl", "hiz_build.comp.glsl", "hiz_decide.comp.glsl", "transparent_cull.comp.glsl"};
 
 namespace vkengine
 {
@@ -1810,10 +1812,13 @@ void Renderer::create_object_buffers()
         VK_CHECK(vmaCreateBuffer(ctx_.allocator(), &count_ci, &count_alloc_info, &frame.draw_count_buffer,
                                  &frame.draw_count_alloc, nullptr));
 
-        // Host-visible transparent draw command list (sorted back-to-front on CPU).
+        // Host-visible transparent draw command list (sorted back-to-front on CPU). STORAGE as
+        // well as INDIRECT: the transparent cull pass reads it and empties the entries a
+        // decision proved hidden, so it is a storage buffer that happens to be drawn from.
         create_host_buffer(ctx_, object_capacity_ * sizeof(VkDrawIndexedIndirectCommand) + sizeof(uint32_t),
-                           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, frame.transparent_indirect_buffer,
-                           frame.transparent_indirect_alloc, frame.transparent_indirect_mapped);
+                           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           frame.transparent_indirect_buffer, frame.transparent_indirect_alloc,
+                           frame.transparent_indirect_mapped);
 
         // Instance index -> storage slot, read by the cull pass. Host-visible and
         // rewritten only when the instance list changes (startup and streamed
@@ -2450,6 +2455,7 @@ void Renderer::create_passes()
             shader_mtimes_[name] = mtime;
     }
     cull_pass_.create(ctx_, state_);
+    transparent_cull_pass_.create(ctx_, state_);
     cluster_pass_.create(ctx_, state_);
     shadow_pass_.create(ctx_, state_);
     scene_pass_.create(ctx_, state_);
@@ -2477,6 +2483,7 @@ void Renderer::destroy_passes()
     shadow_pass_.destroy(ctx_);
     cluster_pass_.destroy(ctx_);
     cull_pass_.destroy(ctx_);
+    transparent_cull_pass_.destroy(ctx_);
 }
 
 void Renderer::extract_frustum_planes(const glm::mat4& view_proj, glm::vec4 out_planes[6])
@@ -3359,8 +3366,11 @@ void Renderer::print_frame_statistics() const
                 static_cast<double>(rejected_share));
             // The decision pass runs at the end of the frame, so `decided` describes what the
             // *next* frame with this slot will apply; `withheld` is what the guard refused to
-            // apply this frame because the instance had moved since its decision.
-            spdlog::info("STAT_HIZ_DECIDE decided={} withheld_moved={}", hiz_decided, hiz_withheld);
+            // apply this frame because the instance had moved since its decision. The
+            // transparent list has its own pair: what was decided about it (camera view only)
+            // and how many entries the transparent cull emptied with those decisions.
+            spdlog::info("STAT_HIZ_DECIDE decided={} withheld_moved={} transparent_decided={} transparent_culled={}",
+                         hiz_decided, hiz_withheld, counter(kCamera, 9), counter(kCamera, 10));
 
             // The cascades, one line per cascade: the numbers that say what the shadow pass
             // was asked to draw.
@@ -3407,6 +3417,11 @@ ResourceHandle Renderer::build_graph(VkImage swapImage, VkImageView swapView)
             [this, &pass](RecordContext& c) { pass.record(c, state_); });
     };
     add(cull_pass_);
+    // Right after the cull pass: it applies the camera's decisions to the transparent draw
+    // list the CPU built, which the scene pass then draws. It depends on nothing the cull
+    // pass produces -- both read the same decisions buffer from the previous frame -- but the
+    // graph orders them by their shared use of the list.
+    add(transparent_cull_pass_);
     add(cluster_pass_);
     add(shadow_pass_);
     add(scene_pass_);

@@ -134,6 +134,23 @@ have to branch on the projection: the depth-to-distance conversion (perspective 
 range, orthographic does not). Which one applies comes from `proj[2][3]`, not from a
 separate flag that could disagree with the matrix.
 
+The **transparent list** is culled by the same decisions, and it needs its own pass because it
+is built differently: the CPU writes every instance with `color.a < 1` into an indirect buffer
+sorted back to front, since for a blended list the draw order is the result. Compacting that
+list the way the opaque one is compacted -- an atomic counter handing out slots -- would
+produce an arbitrary order and change the picture, so `transparentCull` walks the list in
+place and sets `instanceCount` to zero for the entries a decision proved hidden: an indirect
+command with no instances draws nothing, and the survivors keep their positions. It runs
+between the cull pass and the scene pass, applies the camera view's decisions only (the
+transparent list is drawn by the camera alone), and costs 0.002 ms per frame. Measured on the
+frozen 50000-object scene: 4714 of 7543 entries emptied, and the scene pass drops from a
+median 4.361 to 2.846 ms -- 1.52 ms, against a 2.70 ms ceiling for drawing no transparent
+geometry at all. The depth and shadow buffers are byte-identical, as they must be (those
+instances write no depth and cast no shadows); the colour moves 666 of 921600 texels by a few
+LSB against a 96-texel noise floor, which is the same order as what the opaque list's culling
+has always done (1058 texels) and is not explained by the depth resolve -- see the README,
+where the measurement is written down along with what was ruled out.
+
 The verification is a **texel-by-texel comparison of the rendered result**: `--dump-depth`
 and `--dump-shadow-map` write the camera's depth and the shadow map out as raw 32-bit
 values, and `tools/compare_dump.ps1` compares two runs. Rendering with the decisions and
