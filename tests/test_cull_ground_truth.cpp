@@ -72,6 +72,20 @@ struct Config
     const char* orbit; // nullptr = camera still
     const char* motion_margin; // nullptr = the default
     bool no_transparent = false; // leave the transparent list's decisions unapplied
+    // Turn on the counter block and read the two culled counts back out of the run, so a
+    // comparison that found no difference can be told apart from one where nothing was culled.
+    bool counters = false;
+    // The recipe for an exact colour comparison: TAA history bypassed (each frame is then a
+    // function of that frame alone) and the unsharp mask's motion attenuation pinned (it is
+    // driven by the camera's angular speed, which is wall-clock derived). With those two, the
+    // frame is reproducible texel for texel on a scene whose surfaces never land on the same
+    // depth -- and the stress scene stops doing that below a couple of thousand instances.
+    bool pinned = false;
+    // Give the cull pass a deterministic draw order (VKENGINE_DETERMINISTIC_ORDER). Without it
+    // the order comes from an atomic counter race, so two runs of one configuration differ in a
+    // hundred-odd texels and the comparison below could only be a bound. With it the frame is a
+    // function of the scene, which is what makes an assertion of *zero* mean something.
+    bool deterministic_order = false;
 };
 
 const Config kConfigs[] = {
@@ -89,6 +103,8 @@ struct Render
     Image depth;
     Image shadow;
     Image color;
+    long long opaque_culled = -1; // what the cull pass applied, camera view
+    long long transparent_culled = -1; // entries the transparent cull emptied
 };
 
 Render render(const std::string& binary, const Config& config, bool decisions, const std::filesystem::path& work)
@@ -115,6 +131,19 @@ Render render(const std::string& binary, const Config& config, bool decisions, c
     if (config.no_transparent)
     {
         vkengine::test::set_env("VKENGINE_NO_HIZ_TRANSPARENT", "1");
+    }
+    if (config.counters)
+    {
+        vkengine::test::set_env("VKENGINE_CULL_STATS", "1");
+    }
+    if (config.pinned)
+    {
+        vkengine::test::set_env("VKENGINE_TAA_FEEDBACK", "0");
+        vkengine::test::set_env("VKENGINE_SHARPEN_MOTION", "0");
+    }
+    if (config.deterministic_order)
+    {
+        vkengine::test::set_env("VKENGINE_DETERMINISTIC_ORDER", "1");
     }
 
     const std::string tag = std::string(config.name) + (decisions ? "-on" : "-off");
@@ -150,6 +179,11 @@ Render render(const std::string& binary, const Config& config, bool decisions, c
         std::printf("FAIL: %s: cannot read the dumps (depth: %s, shadow: %s, colour: %s)\n", tag.c_str(),
                     out.depth.error.c_str(), out.shadow.error.c_str(), out.color.error.c_str());
         ++failures;
+    }
+    if (config.counters)
+    {
+        out.opaque_culled = vkengine::test::counter(run.output, "STAT_CULL slots", "hiz_rejected");
+        out.transparent_culled = vkengine::test::counter(run.output, "STAT_HIZ_DECIDE", "transparent_culled");
     }
     return out;
 }
@@ -292,6 +326,54 @@ int main(int argc, char** argv)
             // texels -- hundreds of thousands of bytes. The bound sits an order of magnitude
             // below that and two above what the LSB-level differences have measured.
             check(changed <= 20000, "the transparent decisions left the picture alone to within the noise");
+        }
+        remove_dumps(work, config.name);
+    }
+
+    // The one place where the comparison is not a bound but an equality. The scene size matters:
+    // the stress scene puts its instances on a ring around the centre, and once it is big enough
+    // two of their surfaces land on the same depth in the same pixel -- which is what makes the
+    // frame irreproducible run to run (121 of 921600 texels between two runs of one configuration
+    // at 50000 instances with the culling switched off entirely) and what leaves a systematic
+    // ~2000-byte colour difference behind even when the order is fixed. At a thousand instances
+    // none of that happens: with the deterministic order the frame is a function of the scene, and
+    // the culling removes hundreds of instances without moving one byte of the colour, the depth
+    // or the shadow map. The counts are asserted next to it so the check cannot pass vacuously.
+    {
+        std::printf("sparse-exact (the culling removes instances and moves no byte):\n");
+        Config config{"sparse", "1000", true, nullptr, nullptr};
+        config.counters = true;
+        config.pinned = true;
+        config.deterministic_order = true;
+        const Render on = render(binary, config, true, work); // both culling paths
+        if (on.skip)
+        {
+            return kSkipReturnCode;
+        }
+        // The same scene with the decisions switched off entirely, twice: the second run is the
+        // noise floor this configuration has, and it is zero here rather than the ~120 texels
+        // the dense scenes have.
+        const Render off = render(binary, config, false, work);
+        const Render control = render(binary, config, false, work);
+        if (off.skip || control.skip)
+        {
+            return kSkipReturnCode;
+        }
+        if (on.ok && off.ok && control.ok)
+        {
+            std::printf("  culled: opaque %lld, transparent %lld (and %lld / %lld with them off)\n", on.opaque_culled,
+                        on.transparent_culled, off.opaque_culled, off.transparent_culled);
+            check(on.opaque_culled > 0 && on.transparent_culled > 0,
+                  "both culling paths removed instances in this configuration");
+            check(off.opaque_culled == 0 && off.transparent_culled == 0,
+                  "and neither removed anything with VKENGINE_NO_HIZ");
+            const long long changed = compare("colour", on.color, off.color);
+            std::printf("  %lld colour bytes changed by the culling\n", changed);
+            check(changed == 0, "the culling changed no colour byte at all");
+            check(compare("depth", on.depth, off.depth) == 0, "the culling changed no depth byte");
+            check(compare("shadow", on.shadow, off.shadow) == 0, "the culling changed no shadow byte");
+            check(compare("colour-control", off.color, control.color) == 0,
+                  "and two runs of one configuration produced the same frame");
         }
         remove_dumps(work, config.name);
     }

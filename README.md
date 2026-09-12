@@ -116,7 +116,7 @@ only exists after a frame has been rendered:
 |---|---|
 | `cull_slots` | Three runs that end on three different frame slots decide the same number of instances, and in a frozen scene each slot applies exactly what it decided. This is the regression for the seeding defect in `docs/scene_architecture.md` stage 8 (one slot out of three certified spheres inflated by the distance to the world origin): the rendered image was byte-identical, so no comparison of pictures could see it, and only the per-frame counters could. |
 | `cull_guard` | With the certified region reduced to the instance's own sphere (`VKENGINE_HIZ_MOTION_MARGIN=0`) the cull pass withholds decisions instead of applying them -- the branch that runs in no other configuration -- and with the scene frozen it withholds nothing. |
-| `cull_ground_truth` | Four configurations -- nothing moving; instances frozen with the camera orbiting; both moving; and the guard-firing case above -- rendered with the decisions and without them, are identical in the depth buffer and the shadow map: 0 of 921600 and 0 of 12582912 texels. Plus the control that a comparison which cannot fail is worthless: 50000 instances against 1000 differ by millions of bytes. And the transparent list's own comparison: both switches act, depth and shadow stay byte-identical, and the colour moves no more than the LSB-level differences that the culling already produces (it prints both numbers). |
+| `cull_ground_truth` | Four configurations -- nothing moving; instances frozen with the camera orbiting; both moving; and the guard-firing case above -- rendered with the decisions and without them, are identical in the depth buffer and the shadow map: 0 of 921600 and 0 of 12582912 texels. Plus the control that a comparison which cannot fail is worthless: 50000 instances against 1000 differ by millions of bytes. And the transparent list's own comparison: both switches act, depth and shadow stay byte-identical, and the colour moves no more than the LSB-level differences that the culling already produces (it prints both numbers). And one section that is an equality rather than a bound: at 1000 instances, with the draw order fixed, the culling removes 439 opaque and 67 transparent instances and moves **0** bytes of colour, depth or shadow. |
 | `motion_vectors` | The same defect seen through the *other* reader of the previous transform: `--dump-velocity` in a frozen scene must be at the sky's reprojection noise (4.4e-06 in UV units, identical across all three slots) and must show motion when the scene moves. With the seeding defect back in place, one slot reports 1.30 -- a screen width of motion in a scene where nothing moves -- while the other two stay at 4.4e-06. |
 | `dump_flags` | Every dump switch, run once, with the validation verdict required to pass: a dump copied out of an image without the usage flag it needs is a spec violation the driver usually hides. Two of the four had exactly that (`--dump-hiz` since stage 8, `--dump-velocity` in its first version), and nothing had been reading those runs' verdicts. |
 
@@ -171,6 +171,12 @@ and two runs whose frame rates differ (which is exactly what culling changes) dr
 scene phase. Measured this way at 50000 objects with the camera orbiting, the culling changes
 **0 of 921600** depth texels and **0 of 12582912** shadow texels, and two runs of the same
 configuration are byte-identical as well.
+
+The script refuses a dump that is missing or empty rather than reporting a comparison of
+nothing. It used to fall through to its summary line in that case and print `differing=0`,
+which is indistinguishable from a perfect match: a run whose dump directory had been deleted
+wrote nothing, exited on the failed write, and every comparison against the file it never
+wrote came back clean.
 
 `--dump-hiz` (the camera's pyramid, levels stacked) and `--dump-velocity` (the motion vectors,
 two 16-bit halves per texel) use the same encoding, and `--dump-velocity` is what makes the
@@ -480,6 +486,7 @@ becoming 0 (`VKENGINE_LOD_THRESHOLD=of` is ignored rather than disabling the LOD
 |----------|--------|
 | `VKENGINE_LOG` | Log level: `trace`/`debug`/`info`/`warn`/`error`/`off`. Release defaults to `info`, Debug to `debug`. |
 | `VKENGINE_DIAG_ORBIT` | Orbits the camera by this many radians per frame. The renderer otherwise has no autonomous camera motion, so this is how artifacts that only appear while the view moves are reproduced (and screenshotted). |
+| `VKENGINE_CAMERA_YAW`, `VKENGINE_CAMERA_PITCH` | The camera's fixed angles (radians), defaulting to the pose every measurement in these docs was taken at. They are how the same measurement is repeated from a second viewpoint without a mouse, and the viewpoint is not cosmetic: it decides which of the scene's symmetric surfaces ever land on the same depth, and a comparison of two runs is exact from some viewpoints and a few hundred texels short of exact from others. |
 | `VKENGINE_TAA_FEEDBACK` | Overrides the static-pixel temporal feedback. `0` bypasses history entirely, which separates "the current frame is wrong" from "history accumulation is wrong". |
 | `VKENGINE_NO_SSAO` | Set to anything to make the SSAO pass emit an unoccluded buffer, isolating it from the rest of the chain. |
 | `VKENGINE_LOD_THRESHOLD` | Overrides the angular radius at which the reduced mesh is used. `99` forces the LOD everywhere; `0` disables it. |

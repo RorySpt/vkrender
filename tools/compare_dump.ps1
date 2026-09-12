@@ -20,9 +20,25 @@ param(
 
 Add-Type -AssemblyName System.Drawing
 
+# A missing or empty dump is an error, not an empty comparison. This used to fall through to
+# the summary line with zero texels, which printed "differing=0 (NaN%)" -- indistinguishable
+# from a perfect match, and it cost an afternoon: a run whose dump directory had been deleted
+# wrote nothing, exited on the failed write, and every comparison against the missing file
+# reported a clean zero.
 function Read-Map([string]$path)
 {
-    $image = [System.Drawing.Image]::FromFile((Resolve-Path $path))
+    if (-not (Test-Path -LiteralPath $path))
+    {
+        Write-Error "no such dump: $path" -ErrorAction Continue
+        exit 1
+    }
+    $item = Get-Item -LiteralPath $path
+    if ($item.Length -eq 0)
+    {
+        Write-Error "empty dump: $path" -ErrorAction Continue
+        exit 1
+    }
+    $image = [System.Drawing.Image]::FromFile($item.FullName)
     $bitmap = New-Object System.Drawing.Bitmap $image
     $data = New-Object 'System.Byte[]' ($bitmap.Width * $bitmap.Height * 4)
     $i = 0

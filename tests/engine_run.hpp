@@ -57,10 +57,21 @@ inline void unset_env(const std::string& name)
 // the comparison.
 inline void clear_engine_env()
 {
-    for (const char* name :
-         {"VKENGINE_CULL_STATS", "VKENGINE_FREEZE_MOTION", "VKENGINE_NO_JITTER", "VKENGINE_FIXED_TIMESTEP",
-          "VKENGINE_DIAG_ORBIT", "VKENGINE_NO_HIZ", "VKENGINE_NO_HIZ_CASCADE", "VKENGINE_HIZ_COUNT_ONLY",
-          "VKENGINE_HIZ_IGNORE_MOTION", "VKENGINE_HIZ_MOTION_MARGIN", "VKENGINE_OCCLUSION_BIAS", "VKENGINE_LOG"})
+    // Every switch any section of any of these tests sets. A switch that is missing here leaks
+    // into the next section: VKENGINE_NO_HIZ_TRANSPARENT did exactly that, and the section that
+    // was supposed to run with the transparent culling on ran with it off -- which looked like
+    // a culling that removed nothing rather than like a test that asked for the wrong thing.
+    for (const char* name : {"VKENGINE_CULL_STATS",        "VKENGINE_FREEZE_MOTION",
+                             "VKENGINE_NO_JITTER",         "VKENGINE_FIXED_TIMESTEP",
+                             "VKENGINE_DIAG_ORBIT",        "VKENGINE_NO_HIZ",
+                             "VKENGINE_NO_HIZ_CASCADE",    "VKENGINE_NO_HIZ_TRANSPARENT",
+                             "VKENGINE_HIZ_COUNT_ONLY",    "VKENGINE_HIZ_IGNORE_MOTION",
+                             "VKENGINE_HIZ_MOTION_MARGIN", "VKENGINE_OCCLUSION_BIAS",
+                             "VKENGINE_TAA_FEEDBACK",      "VKENGINE_SHARPEN_MOTION",
+                             "VKENGINE_STRESS_LIGHTS",     "VKENGINE_LOD_THRESHOLD",
+                             "VKENGINE_NO_SSAO",           "VKENGINE_NO_CHUNK_CULL",
+                             "VKENGINE_NO_TRANSPARENT",    "VKENGINE_CAMERA_YAW",
+                             "VKENGINE_CAMERA_PITCH",      "VKENGINE_LOG"})
     {
         unset_env(name);
     }

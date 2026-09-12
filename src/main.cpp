@@ -1,4 +1,5 @@
 #include "core/app.hpp"
+#include "core/env.hpp"
 #include "core/log.hpp"
 #include "core/paths.hpp"
 #include "core/renderer.hpp"
@@ -287,6 +288,14 @@ int main(int argc, char** argv)
         config.samples = options.samples;
     if (options.exposure > 0.0f)
         config.exposure = options.exposure;
+    // The camera's fixed angles, from the environment rather than from a flag: they are not a
+    // setting, they are how a measurement is taken from a second viewpoint without a mouse. The
+    // default is the angle the measurements in the docs were taken at, and the stress scene is
+    // symmetric enough that the angle decides whether any two of its surfaces ever land on the
+    // same depth -- which is what makes a comparison of two runs exact from one viewpoint and a
+    // few hundred texels short of exact from another. See the README.
+    config.camera_yaw = env_float("VKENGINE_CAMERA_YAW", config.camera_yaw);
+    config.camera_pitch = env_float("VKENGINE_CAMERA_PITCH", config.camera_pitch);
     if (const char* error = config.validate())
     {
         spdlog::critical("Invalid renderer configuration: {}", error);
