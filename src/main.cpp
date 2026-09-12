@@ -45,6 +45,10 @@ struct Options
     // the occlusion certificate is built from, and the one path neither the depth nor the
     // shadow dump can see: a stale transform shows up as motion nobody performed.
     std::string dump_velocity;
+    // And the finished frame, tone-mapped and before the debug overlay: the ground truth for
+    // anything that changes the draw list rather than the depth, where a wrong rejection
+    // leaves every depth value intact.
+    std::string dump_color;
     // Stress scene: 0 keeps the curated demo scene. See docs/architecture.md for
     // what each number exercises.
     uint32_t stress_objects = 0;
@@ -65,7 +69,7 @@ void print_usage()
         "                [--scene FILE | --stress N [--stress-lights N]] [--dump-scene FILE]\n"
         "                [--shadow-map-size N] [--shadow-cascades N] [--samples N] [--exposure F]\n"
         "                [--screenshot FILE] [--dump-shadow-map FILE] [--dump-depth FILE] [--dump-hiz FILE]\n"
-        "                [--dump-velocity FILE]");
+        "                [--dump-velocity FILE] [--dump-color FILE]");
 }
 
 // Upper bound on --stress. The per-frame object SSBO is 208 bytes per object per
@@ -173,6 +177,12 @@ bool parse_options(int argc, char** argv, Options& options)
             if (++i >= argc)
                 return false;
             options.dump_velocity = argv[i];
+        }
+        else if (std::strcmp(argv[i], "--dump-color") == 0)
+        {
+            if (++i >= argc)
+                return false;
+            options.dump_color = argv[i];
         }
         else if (std::strcmp(argv[i], "--shadow-map-size") == 0)
         {
@@ -357,6 +367,7 @@ int main(int argc, char** argv)
     renderer.request_depth_dump(options.dump_depth);
     renderer.request_hiz_dump(options.dump_hiz);
     renderer.request_velocity_dump(options.dump_velocity);
+    renderer.request_color_dump(options.dump_color);
     uint32_t rendered_frames = 0;
     while (!app.should_close() && (options.max_frames == 0 || rendered_frames < options.max_frames))
     {
@@ -424,6 +435,18 @@ int main(int argc, char** argv)
             renderer.destroy();
             ctx.destroy();
             return 12;
+        }
+    }
+
+    if (!options.dump_color.empty())
+    {
+        std::string error;
+        if (!renderer.save_color_dump(error))
+        {
+            spdlog::error("Failed to write the frame to '{}': {}", options.dump_color, error);
+            renderer.destroy();
+            ctx.destroy();
+            return 13;
         }
     }
 

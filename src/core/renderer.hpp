@@ -94,6 +94,11 @@ public:
     // here and not in the depth or the shadow map, which is why this dump exists.
     void request_velocity_dump(const std::string& path) { velocity_dump_path_ = path; }
     bool save_velocity_dump(std::string& error);
+    // And the frame itself, tone-mapped and before the debug overlay. This is the ground truth
+    // for anything that changes the *draw list* rather than the depth: skipping an instance
+    // that was fully hidden changes no depth value, so only the colour can say it was right.
+    void request_color_dump(const std::string& path) { color_dump_path_ = path; }
+    bool save_color_dump(std::string& error);
 
 private:
     struct SceneUBO
@@ -222,6 +227,9 @@ private:
     // before the frame and be read afterwards.
     void prepare_velocity_dump();
     void destroy_velocity_dump_buffer();
+    // The same two steps for the colour dump, whose copy the post pass records.
+    void prepare_color_dump();
+    void destroy_color_dump_buffer();
     // The per-frame-in-flight copies of the resolved depth that the cull pass reads for
     // its occlusion estimate. Extent-sized, so they are recreated with the swapchain.
     void create_depth_copy();
@@ -432,6 +440,15 @@ private:
     void* velocity_dump_mapped_ = nullptr;
     VkDeviceSize velocity_dump_size_ = 0;
     bool velocity_dump_ready_ = false;
+
+    // Colour dump: the swapchain image's bytes, copied by the post pass before the overlay
+    // goes on. BGRA or RGBA depending on the swapchain, exactly as captured.
+    std::string color_dump_path_;
+    VkBuffer color_dump_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation color_dump_alloc_ = VK_NULL_HANDLE;
+    void* color_dump_mapped_ = nullptr;
+    VkDeviceSize color_dump_size_ = 0;
+    bool color_dump_ready_ = false;
 
     std::array<Frame, kMaxFramesInFlight> frames_;
     // One "rendering finished" semaphore per swapchain image: a semaphore is only

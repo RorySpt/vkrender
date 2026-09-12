@@ -2004,7 +2004,8 @@ void PostPass::declare(ResourceBuilder& b, RenderState& state)
 {
     b.read_image(pass_output(state, OutputSlot::TaaOutput), ResourceUsage::ShaderRead);
     b.read_image(pass_output(state, OutputSlot::Bloom), ResourceUsage::ShaderRead);
-    ImageDesc swap_desc{state.swap_format, state.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
+    ImageDesc swap_desc{state.swap_format, state.extent,
+                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
     present_handle_ = b.add_external_image("swapchain", swap_image_, swap_view_, swap_desc, VK_IMAGE_LAYOUT_UNDEFINED,
                                            ResourceUsage::ColorWrite);
     pass_output(state, OutputSlot::Present) = present_handle_;
@@ -2062,6 +2063,50 @@ void PostPass::record(RecordContext& ctx, RenderState& state)
     vkCmdPushConstants(ctx.cmd(), pipeline_.layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), &params);
     vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
     vkCmdEndRendering(ctx.cmd());
+
+    // --dump-color copies the finished frame out here, before the UI pass draws its overlay
+    // into the same image: the overlay carries the frame rate, so a dump taken after it would
+    // differ between two runs of the same scene for reasons that have nothing to do with what
+    // is being checked. As in the TAA pass, the layout goes back to what this pass declared
+    // before it ends, so the graph's model of the swapchain image stays true and the UI pass
+    // finds it where it expects to.
+    if (state.color_dump_buffer != VK_NULL_HANDLE && present_handle_ != kInvalidHandle)
+    {
+        VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+        barrier.oldLayout = ctx.layout(present_handle_);
+        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = ctx.image(present_handle_);
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.imageMemoryBarrierCount = 1;
+        dep.pImageMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(ctx.cmd(), &dep);
+
+        VkBufferImageCopy region{};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        const VkExtent2D extent = ctx.extent(present_handle_);
+        region.imageExtent = {extent.width, extent.height, 1};
+        vkCmdCopyImageToBuffer(ctx.cmd(), ctx.image(present_handle_), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               state.color_dump_buffer, 1, &region);
+
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        VkDependencyInfo restore{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        restore.imageMemoryBarrierCount = 1;
+        restore.pImageMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(ctx.cmd(), &restore);
+        state.color_dump_written = true;
+    }
 }
 
 // ---------------------------------------------------------------------------

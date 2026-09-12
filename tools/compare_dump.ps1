@@ -1,15 +1,21 @@
-# Compares two --dump-shadow-map PNGs texel by texel.
+# Compares two dump PNGs texel by texel.
 #
-# Each texel carries one depth as all four bytes of its 32-bit pattern, one per channel, so
-# the compare is exact and the reported delta is a real depth difference (the cascades are
-# orthographic, so a depth delta is a world-space length). Two things are reported: how many
-# texels differ at all, and how many differ by more than a threshold -- the first is the
-# count of texels whose nearest caster changed, the second the count that changed enough to
-# matter.
+# The engine's dumps are ordinary 8-bit RGBA PNGs whose four bytes per texel are the raw bytes
+# of one texel of the image they came from. Two modes, because the payloads differ in kind:
+#
+#   (default)  the four bytes are one 32-bit value -- a depth, or a distance in the Hi-Z
+#              pyramid -- so a texel difference is a real quantity and is reported as one. Use
+#              this for --dump-depth, --dump-shadow-map and --dump-hiz.
+#   -Bytes     the four bytes are four independent 8-bit channels (--dump-color), or two 16-bit
+#              halves (--dump-velocity). There is no float to subtract, so the comparison is
+#              exact and the reported number is the largest single-channel difference. The
+#              default mode must NOT be used here: a colour texel whose bytes happen to form a
+#              NaN decodes unequal to itself, which reads as a difference that is not there.
 param(
     [Parameter(Mandatory = $true)][string]$Reference,
     [Parameter(Mandatory = $true)][string]$Test,
-    [double]$Threshold = 0.01
+    [double]$Threshold = 0.01,
+    [switch]$Bytes
 )
 
 Add-Type -AssemblyName System.Drawing
@@ -63,9 +69,17 @@ for ($t = 0; $t -lt $texels; $t++)
     $h = $testMap.bytes[$t * 4 + 3]
     if ($a -eq $d -and $b -eq $e -and $c -eq $f -and $g -eq $h) { continue }
     $differing++
-    $va = [System.BitConverter]::ToSingle([byte[]]@($a, $b, $c, $g), 0)
-    $vb = [System.BitConverter]::ToSingle([byte[]]@($d, $e, $f, $h), 0)
-    $delta = [Math]::Abs($va - $vb)
+    if ($Bytes)
+    {
+        $delta = [Math]::Max([Math]::Max([Math]::Abs($a - $d), [Math]::Abs($b - $e)), `
+                             [Math]::Max([Math]::Abs($c - $f), [Math]::Abs($g - $h)))
+    }
+    else
+    {
+        $va = [System.BitConverter]::ToSingle([byte[]]@($a, $b, $c, $g), 0)
+        $vb = [System.BitConverter]::ToSingle([byte[]]@($d, $e, $f, $h), 0)
+        $delta = [Math]::Abs($va - $vb)
+    }
     $sumDelta += $delta
     if ($delta -gt $maxDelta) { $maxDelta = $delta }
     if ($delta -gt $Threshold) { $beyond++ }
@@ -73,5 +87,6 @@ for ($t = 0; $t -lt $texels; $t++)
 
 $share = 100.0 * $differing / $texels
 $mean = if ($differing -gt 0) { $sumDelta / $differing } else { 0.0 }
-Write-Output ("{0} vs {1}: texels={2} differing={3} ({4:F4}%) beyond_{5}={6} max_delta={7:F4} mean_delta_of_differing={8:F4}" -f `
-    (Split-Path $Reference -Leaf), (Split-Path $Test -Leaf), $texels, $differing, $share, $Threshold, $beyond, $maxDelta, $mean)
+$unit = if ($Bytes) { "max_channel_delta" } else { "max_delta" }
+Write-Output ("{0} vs {1}: texels={2} differing={3} ({4:F4}%) beyond_{5}={6} {7}={8} mean_delta_of_differing={9:F4}" -f `
+    (Split-Path $Reference -Leaf), (Split-Path $Test -Leaf), $texels, $differing, $share, $Threshold, $beyond, $unit, $maxDelta, $mean)

@@ -269,6 +269,14 @@ struct RenderState
     // one" from "the dump is ready" instead of saving an untouched buffer.
     bool velocity_dump_written = false;
 
+    // Where the post pass copies the tone-mapped frame when --dump-color asked for it. Same
+    // arrangement as the motion vectors and for the same reason -- the target is the
+    // swapchain image, which the UI pass draws its overlay into afterwards, and an overlay
+    // carrying the frame rate makes two runs of the same scene differ.
+    VkBuffer color_dump_buffer = VK_NULL_HANDLE;
+    void* color_dump_mapped = nullptr;
+    bool color_dump_written = false;
+
     // This frame's Hi-Z pyramid: one distance per texel, the farthest of each 2x2 block,
     // one level per halving. HiZBuildPass builds it from *this* frame's resolved depth, and
     // HiZDecidePass tests against it in the same frame: the decision is made from the depth

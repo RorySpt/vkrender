@@ -51,7 +51,7 @@ int main(int argc, char** argv)
     // visible in the failure output.
     const std::vector<std::pair<std::string, std::string>> dumps = {
         {"--dump-depth", "depth.png"},       {"--dump-shadow-map", "shadow.png"}, {"--dump-hiz", "hiz.png"},
-        {"--dump-velocity", "velocity.png"}, {"--screenshot", "screenshot.png"},
+        {"--dump-velocity", "velocity.png"}, {"--dump-color", "color.png"},       {"--screenshot", "screenshot.png"},
     };
 
     for (const auto& [flag, file] : dumps)

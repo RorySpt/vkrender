@@ -187,6 +187,25 @@ recomputed rather than cancelled and lands at 4.4e-06 in UV units; before the se
 a full screen width of motion in a scene where nothing moves. `motion_vectors` is that
 comparison, as a test.
 
+`--dump-color` writes the finished frame -- tone-mapped, before the debug overlay -- which is
+the ground truth for anything that changes the *draw list*: skipping an instance that was fully
+hidden changes no depth value, so only the colour can say it was right. It is compared with
+`compare_dump.ps1 -Bytes`; the script's default mode decodes the four bytes as one 32-bit value,
+which is right for the depth, shadow and pyramid dumps and wrong here (a colour texel whose bytes
+happen to form a NaN decodes unequal to itself). Two things about this dump are worth knowing
+before it is used to prove anything:
+
+- **It is not always byte-reproducible, and the reason is draw order.** The cull pass allocates
+  the opaque draw slots with `atomicAdd` (`cull.comp.glsl`), so the order differs between runs;
+  where two instances sit at *exactly* the same depth, which of them wins is decided by that
+  order, and the depth buffer -- which agrees bit for bit -- cannot record it. Measured on two
+  runs of the same frozen configuration: 0 differing texels on the curated scene, 3 at 1000
+  instances, ~90 of 921600 at 20000 (isolated texels, mean channel delta ~5). With one sample
+  instead of four the same tie flips whole pixels instead of samples, which is why `--samples 1`
+  gives fewer differing texels that differ by more.
+- Therefore a colour comparison needs the noise floor of the same configuration measured next to
+  it, or a change that the depth dumps already cover exactly.
+
 ## Installing and packaging
 
 ```bash
@@ -427,6 +446,7 @@ becoming 0 (`VKENGINE_LOD_THRESHOLD=of` is ignored rather than disabling the LOD
 | `VKENGINE_FREEZE_MOTION` | Skips the scene's motion drivers, so consecutive frames render identical geometry. Together with `VKENGINE_NO_JITTER` this is the fully still configuration the decisions are exact in. |
 | `VKENGINE_NO_JITTER` | Pins the TAA jitter to zero, making frames' depth buffers identical. It makes TAA alias (that is what the jitter is for), so it is a diagnostic for the occlusion passes rather than a setting. |
 | `VKENGINE_NO_CHUNK_CULL` | Runs the per-object test only. Comparing the emitted count against a two-level run is how the coarse level is checked for rejecting something it should not; the two agree exactly. |
+| `VKENGINE_NO_TRANSPARENT` | Empties the transparent draw list, so the transparent pass draws nothing. The image is deliberately wrong; the timing is the measurement, and it is the ceiling on what culling that list could ever buy: the pass costs **2.70 ms** of a 21.4 ms frame at 50000 objects and **2.22 ms** of 10.5 ms at 20000, and the list is built and sorted on the CPU either way. |
 | `VKENGINE_SHADOW_CASCADES` | How many cascade layers the shadow pass actually renders, out of the three the shading path assumes. Exists to split the shadow cost per cascade; the image is deliberately wrong, so the pass timing is the measurement (`3` → 17.25 ms, `1` → 5.19 ms, `0` → 0.00 ms at 50000 objects). |
 
 ## Layout

@@ -339,6 +339,7 @@ void Renderer::destroy()
     destroy_depth_dump_buffer();
     destroy_hiz_dump_buffer();
     destroy_velocity_dump_buffer();
+    destroy_color_dump_buffer();
     if (timestamp_pool_)
     {
         vkDestroyQueryPool(ctx_.device(), timestamp_pool_, nullptr);
@@ -1687,6 +1688,81 @@ bool Renderer::save_velocity_dump(std::string& error)
     return true;
 }
 
+// The colour dump's staging buffer, published for the post pass the same way.
+void Renderer::prepare_color_dump()
+{
+    if (color_dump_path_.empty() || state_.extent.width == 0)
+    {
+        state_.color_dump_buffer = VK_NULL_HANDLE;
+        state_.color_dump_mapped = nullptr;
+        return;
+    }
+    const VkDeviceSize required = static_cast<VkDeviceSize>(state_.extent.width) * state_.extent.height * 4u;
+    if (color_dump_buffer_ == VK_NULL_HANDLE || color_dump_size_ < required)
+    {
+        destroy_color_dump_buffer();
+        create_host_buffer(ctx_, required, VK_BUFFER_USAGE_TRANSFER_DST_BIT, color_dump_buffer_, color_dump_alloc_,
+                           color_dump_mapped_);
+        color_dump_size_ = required;
+    }
+    state_.color_dump_buffer = color_dump_buffer_;
+    state_.color_dump_mapped = color_dump_mapped_;
+}
+
+void Renderer::destroy_color_dump_buffer()
+{
+    if (color_dump_buffer_)
+    {
+        vkDestroyBuffer(ctx_.device(), color_dump_buffer_, nullptr);
+        vmaFreeMemory(ctx_.allocator(), color_dump_alloc_);
+        color_dump_buffer_ = VK_NULL_HANDLE;
+        color_dump_alloc_ = VK_NULL_HANDLE;
+        color_dump_mapped_ = nullptr;
+        color_dump_size_ = 0;
+    }
+}
+
+bool Renderer::save_color_dump(std::string& error)
+{
+    if (color_dump_path_.empty())
+    {
+        error = "no colour dump was requested";
+        return false;
+    }
+    if (!color_dump_ready_ || color_dump_mapped_ == nullptr)
+    {
+        error = "no frame was dumped (the run may have rendered none)";
+        return false;
+    }
+    VK_CHECK(vkDeviceWaitIdle(ctx_.device()));
+
+    const size_t pixels = static_cast<size_t>(state_.extent.width) * state_.extent.height;
+    const auto* source = static_cast<const uint8_t*>(color_dump_mapped_);
+    std::vector<uint8_t> packed(pixels * 4u);
+    // The swapchain's bytes, swapped to RGBA when its format is BGRA -- the same conversion
+    // the screenshot path makes, and for the same reason: the file is then a picture of the
+    // frame rather than a picture of the memory layout. Two runs write the same swapchain
+    // format, so the comparison is unaffected either way.
+    const VkFormat format = state_.swap_format;
+    const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
+    for (size_t i = 0; i < pixels; ++i)
+    {
+        packed[i * 4 + 0] = bgra ? source[i * 4 + 2] : source[i * 4 + 0];
+        packed[i * 4 + 1] = source[i * 4 + 1];
+        packed[i * 4 + 2] = bgra ? source[i * 4 + 0] : source[i * 4 + 2];
+        packed[i * 4 + 3] = source[i * 4 + 3];
+    }
+
+    if (!write_png_rgba8(color_dump_path_, state_.extent.width, state_.extent.height, packed.data(),
+                         static_cast<size_t>(state_.extent.width) * 4u, error))
+    {
+        return false;
+    }
+    spdlog::info("Frame written to '{}' ({}x{}, the swapchain's 8-bit channels, before the overlay)", color_dump_path_,
+                 state_.extent.width, state_.extent.height);
+    return true;
+}
+
 void Renderer::create_dynamic_buffers()
 {
     for (Frame& frame : frames_)
@@ -2568,6 +2644,17 @@ void Renderer::fill_objects(Frame& frame, float time)
     uint32_t* count = reinterpret_cast<uint32_t*>(static_cast<char*>(frame.transparent_indirect_mapped) +
                                                   object_capacity_ * sizeof(VkDrawIndexedIndirectCommand));
     *count = frame.transparent_count;
+
+    // VKENGINE_NO_TRANSPARENT empties the list, so the transparent pass draws nothing. The
+    // image is deliberately wrong; the timing is the measurement, and it is the ceiling on
+    // what culling this list could ever buy (the list is built and sorted on the CPU either
+    // way, so this measures the draw, not the sort).
+    static const bool no_transparent = env_enabled("VKENGINE_NO_TRANSPARENT");
+    if (no_transparent)
+    {
+        frame.transparent_count = 0;
+        *count = 0;
+    }
 }
 
 uint32_t Renderer::stream_async_meshes()
@@ -3095,11 +3182,14 @@ void Renderer::draw_frame()
     // the resolved velocity is still alive; the flag it sets back is what tells the save path
     // that a frame actually recorded one.
     state_.velocity_dump_written = false;
+    state_.color_dump_written = false;
     prepare_velocity_dump();
+    prepare_color_dump();
     ResourceHandle present = build_graph(swap_.images()[image_index_], swap_.views()[image_index_]);
     graph_.set_timestamp_pool(timestamp_pool_, frame_index_ * kMaxPasses * 2);
     graph_.execute(cmd, present);
     velocity_dump_ready_ = velocity_dump_ready_ || state_.velocity_dump_written;
+    color_dump_ready_ = color_dump_ready_ || state_.color_dump_written;
     taa_pass_.advance(); // next frame reads the history this frame wrote
     capture_frame(cmd, swap_.images()[image_index_]);
     dump_shadow_map(cmd);
