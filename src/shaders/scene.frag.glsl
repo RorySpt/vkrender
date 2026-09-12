@@ -13,7 +13,7 @@ layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec2 outVelocity;
 
 // Bindless texture array (set 0) + cascade shadow array + IBL resources.
-layout(set = 0, binding = 0) uniform sampler2D uTextures[16];
+layout(set = 0, binding = 0) uniform sampler2D uTextures[kBindlessTextureCount];
 layout(set = 0, binding = 1) uniform sampler2DArrayShadow uShadowMap;
 layout(set = 0, binding = 2) uniform samplerCube uIrradiance;
 layout(set = 0, binding = 3) uniform samplerCube uPrefilter;
@@ -43,7 +43,7 @@ struct PointLight {
 
 // Tiled light cluster (set 3): lights, per-tile light list, per-tile grid header.
 layout(set = 3, binding = 0) readonly buffer LightsBuffer {
-    PointLight lights[64];
+    PointLight lights[kMaxPointLights];
 } lightsBuf;
 layout(set = 3, binding = 1) readonly buffer TileLightList {
     uint lightIndices[];

@@ -16,7 +16,7 @@
 #include <spdlog/spdlog.h>
 
 #include "backend/shader_includer.hpp"
-#include "core/hiz_config.hpp"
+#include "core/shader_config.hpp"
 
 #include <cstdio>
 #include <filesystem>
@@ -89,6 +89,9 @@ int main(int argc, char** argv)
     options.AddMacroDefinition(vkengine::kHiZLevelMacro, std::to_string(vkengine::kMaxHiZLevels));
     options.AddMacroDefinition(vkengine::kCullViewMacro, std::to_string(vkengine::kVkCullViewCount));
     options.AddMacroDefinition(vkengine::kCameraViewMacro, std::to_string(vkengine::kVkCameraCullView));
+    options.AddMacroDefinition(vkengine::kBindlessTextureMacro, std::to_string(vkengine::kBindlessTextureCount));
+    options.AddMacroDefinition(vkengine::kMaxPointLightsMacro, std::to_string(vkengine::kMaxPointLights));
+    options.AddMacroDefinition(vkengine::kMaxLightsPerTileMacro, std::to_string(vkengine::kMaxLightsPerTile));
     // Same include resolution the renderer uses, so a shader that only compiles because a
     // header was found cannot pass here and fail there.
     options.SetIncluder(std::make_unique<vkengine::ShaderIncluder>(shader_dir));

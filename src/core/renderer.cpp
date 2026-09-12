@@ -172,7 +172,10 @@ bool Renderer::init(App& app)
         return false;
     }
 
-    create_descriptors();
+    if (!create_descriptors())
+    {
+        return false;
+    }
     create_cluster_buffers();
     create_dynamic_buffers();
     stream_async_meshes();
@@ -2086,7 +2089,7 @@ void Renderer::destroy_dynamic_buffers()
     }
 }
 
-void Renderer::create_descriptors()
+bool Renderer::create_descriptors()
 {
     VkDevice device = ctx_.device();
 
@@ -2177,6 +2180,17 @@ void Renderer::create_descriptors()
     for (const Texture& tex : model_.textures())
     {
         texture_infos.push_back({tex.sampler(), tex.view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+    }
+    // The binding has exactly kBindlessTextureCount descriptors and the shader's array is
+    // that long, so a scene with more textures than the budget cannot be described: the
+    // write below is out of bounds (vkUpdateDescriptorSets has no bound of its own) and the
+    // extra slots are unaddressable anyway. Refuse the scene instead of corrupting the set.
+    if (texture_infos.size() > kBindlessTextureCount)
+    {
+        spdlog::critical("Scene needs {} textures ({} procedural + {} model) but the bindless array holds {}",
+                         texture_infos.size(), scene_.texture_count(), model_.textures().size(),
+                         kBindlessTextureCount);
+        return false;
     }
     VkWriteDescriptorSet writes[6];
     writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -2316,6 +2330,7 @@ void Renderer::create_descriptors()
         VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, state_.lights_set, 0,      0, 1,
         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,      nullptr, &lights_info,      nullptr};
     vkUpdateDescriptorSets(device, 1, &light_write, 0, nullptr);
+    return true;
 }
 
 void Renderer::create_cluster_buffers()

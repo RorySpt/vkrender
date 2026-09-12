@@ -24,7 +24,7 @@ layout(set = 0, binding = 0) uniform SceneUBO {
 } ubo;
 
 layout(set = 1, binding = 0) readonly buffer LightsBuffer {
-    PointLight lights[64];
+    PointLight lights[kMaxPointLights];
 };
 layout(set = 1, binding = 1) writeonly buffer TileLightList {
     uint lightIndices[];
@@ -37,8 +37,6 @@ layout(push_constant) uniform PushConstants {
     vec4 screen; // xy = render target size, zw = tile size px
     vec4 proj;   // x = tan(vertical fov/2), y = tan(horizontal fov/2)
 } pc;
-
-const uint kMaxLightsPerTile = 32;
 
 uint grid_dim_x() { return uint(ceil(pc.screen.x / pc.screen.z)); }
 uint grid_dim_y() { return uint(ceil(pc.screen.y / pc.screen.w)); }

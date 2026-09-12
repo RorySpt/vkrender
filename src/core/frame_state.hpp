@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/hiz_config.hpp"
+#include "core/shader_config.hpp"
 #include "core/vk_types.hpp"
 #include "backend/camera.hpp"
 #include "backend/scene.hpp"
@@ -10,7 +10,7 @@ namespace vkengine
 {
 
 // Number of directional-light shadow cascades and the cull views that follow from it live
-// in hiz_config.hpp with the other constants the shaders also see (kVkShadowCascades,
+// in shader_config.hpp with the other constants the shaders also see (kVkShadowCascades,
 // kVkCullViewCount, kVkCameraCullView).
 
 // Per-view cull data, as the shader sees it. A storage buffer rather than a push
@@ -99,7 +99,7 @@ enum class OutputSlot : uint32_t
 // opaque/transparent draw lists and LOD selection); views 1..kVkShadowCascades are
 // the light's cascades, which need their own draw lists: reusing the camera's
 // would both miss casters behind the camera and drag the camera's LOD choice into
-// the shadow map. The count and the camera index are in hiz_config.hpp, because the
+// the shadow map. The count and the camera index are in shader_config.hpp, because the
 // decision pass exports the count to GLSL.
 
 // Counters the cull pass keeps per view, in one block per view: the diagnostic funnel

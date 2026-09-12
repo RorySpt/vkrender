@@ -2,6 +2,15 @@
 
 #include <cstdint>
 
+// The constants the C++ side and the GLSL side both need, because each of them is an array
+// bound in a shader *and* a size the renderer allocates or a descriptor count it declares.
+//
+// Every one of these travels as a shader macro: both compilation paths (the renderer's in
+// backend/pipeline.cpp and the build-time validation tool in tools/shader_check.cpp) add
+// them from here, so the GLSL bound cannot drift from the C++ number. The alternative is
+// what the bindless texture array did -- `uniform sampler2D uTextures[16]` against a
+// `kBindlessTextureCount` in another file, two copies of one number with nothing tying
+// them together.
 namespace vkengine
 {
 
@@ -34,6 +43,24 @@ inline constexpr const char* kCullViewMacro = "kCullViewCount";
 // through the camera's decisions alone -- that list is only ever drawn by the camera -- so a
 // shader that tested another view's bit would be applying a cascade's proof to the wrong depth.
 inline constexpr const char* kCameraViewMacro = "kCameraCullView";
+
+// The bindless sampler array: one entry per texture the renderer can address, and the GLSL
+// bound of scene.frag.glsl's uTextures. The scene's procedural textures and the loaded
+// model's have to fit inside it; create_descriptors() refuses a scene that does not, because
+// the descriptor write has no bound of its own.
+inline constexpr uint32_t kBindlessTextureCount = 16;
+inline constexpr const char* kBindlessTextureMacro = "kBindlessTextureCount";
+
+// Point-light capacity: the size of the light SSBO, and the GLSL bound of the light array in
+// scene.frag.glsl and cluster.comp.glsl. The scene's lights are clamped to it as they are
+// uploaded.
+inline constexpr uint32_t kMaxPointLights = 64;
+inline constexpr const char* kMaxPointLightsMacro = "kMaxPointLights";
+
+// Lights one cluster tile can hold. The per-tile list is sized from this on the CPU and the
+// cluster shader stops appending at the same number, so a tile cannot overrun its slice.
+inline constexpr uint32_t kMaxLightsPerTile = 32;
+inline constexpr const char* kMaxLightsPerTileMacro = "kMaxLightsPerTile";
 
 // Side of the pyramid's level 0, given the full render extent: half resolution, rounded
 // up so an odd extent still covers its last column and row.

@@ -3,7 +3,7 @@
 #include "backend/shader_includer.hpp"
 #include "core/env.hpp"
 #include "core/frame_state.hpp"
-#include "core/hiz_config.hpp"
+#include "core/shader_config.hpp"
 #include "core/log.hpp"
 #include "core/paths.hpp"
 #include "core/vk_context.hpp"
@@ -53,6 +53,9 @@ namespace
         options.AddMacroDefinition(kHiZLevelMacro, std::to_string(kMaxHiZLevels));
         options.AddMacroDefinition(kCullViewMacro, std::to_string(kVkCullViewCount));
         options.AddMacroDefinition(kCameraViewMacro, std::to_string(kVkCameraCullView));
+        options.AddMacroDefinition(kBindlessTextureMacro, std::to_string(kBindlessTextureCount));
+        options.AddMacroDefinition(kMaxPointLightsMacro, std::to_string(kMaxPointLights));
+        options.AddMacroDefinition(kMaxLightsPerTileMacro, std::to_string(kMaxLightsPerTile));
         return options;
     }
 

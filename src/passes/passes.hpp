@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/hiz_config.hpp"
+#include "core/shader_config.hpp"
 #include "graph/pass.hpp"
 #include "backend/pipeline.hpp"
 

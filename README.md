@@ -310,9 +310,11 @@ byte-identical to the built-in gallery.
 
 ## Known limits
 
-- The bindless texture array holds **16** entries (`kBindlessTextureCount`); the
-  scene's 7 procedural textures plus the model's textures must fit that budget,
-  and the descriptor write is not bounds-checked.
+- The bindless texture array holds **16** entries (`kBindlessTextureCount`, in
+  `core/shader_config.hpp` where the shader's array bound comes from too); the
+  scene's 7 procedural textures plus the model's textures must fit that budget. A
+  scene that does not fit is refused at startup with the count it needed, because
+  the descriptor write has no bound of its own.
 - GLSL is validated at build time by the `shaders_check` target (part of `ALL`),
   and compiled at runtime by shaderc with the resulting SPIR-V cached on disk next
   to the executable.

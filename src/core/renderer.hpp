@@ -137,7 +137,9 @@ private:
     };
     static_assert(sizeof(ObjectData) == 208);
 
-    static constexpr uint32_t kBindlessTextureCount = 16;
+    // The bindless texture count, the point-light capacity and the per-tile light cap are
+    // shader array bounds as well, so they live in core/shader_config.hpp with the macro
+    // names both compilation paths inject. See the comment there.
     // One cull view per shadow cascade plus the camera view; see frame_state.hpp.
     static constexpr uint32_t kCullViewCount = kVkCullViewCount;
     // The cull view table and the shadow map array are sized for the maximum cascade
@@ -158,9 +160,7 @@ private:
     static constexpr uint32_t kMaxChunks = 4096;
     // Cull diagnostic counters per view live in core/frame_state.hpp (kCullStatCount),
     // because the cull, validation and build passes all index that block.
-    static constexpr uint32_t kMaxPointLights = 64;
     static constexpr uint32_t kClusterTileSize = 16; // px per tile (x and y)
-    static constexpr uint32_t kMaxLightsPerTile = 32; // cap per-tile light count
     // Headroom over the current object count so streamed mesh injection can grow
     // the scene without reallocating (and therefore without re-writing the
     // descriptors that reference these buffers).
@@ -210,7 +210,9 @@ private:
     void destroy_cluster_buffers();
     void create_object_buffers();
     void destroy_object_buffers();
-    void create_descriptors();
+    // Returns false when the scene's textures do not fit the bindless array, because the
+    // descriptor write that follows has no bound of its own.
+    bool create_descriptors();
     void destroy_descriptors();
     void create_passes();
     void destroy_passes();
