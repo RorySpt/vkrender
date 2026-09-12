@@ -63,6 +63,24 @@ void main()
     // buffer held would be a decision about an instance nothing asked about.
     const bool opaque = obj.color.a >= 1.0;
 
+    // What the certificate covers. The instance is certified at a slightly larger radius than
+    // it has, by a multiple of how far it moved since the previous frame: the decision is
+    // applied one frame later, and by then the instance may be another *motion* along. A
+    // multiple rather than the exact displacement because a constant-speed mover lands
+    // exactly on the boundary and any jitter puts it outside; twice the observed step leaves
+    // room for the step to double.
+    //
+    // The price falls on the other side and is real: a larger sphere is a larger screen
+    // rectangle, and a larger rectangle is harder to prove fully covered. An instance that
+    // moves a lot relative to its own size is therefore less likely to be culled -- which is
+    // the honest version of what the previous, exact-transform guard did by refusing to cull
+    // moving instances at all.
+    const float k_motion_margin = 2.0;
+    const vec3 centre = obj.bounds.xyz;
+    const vec3 previous_centre = (obj.prev_model * vec4(mesh.bounds.xyz, 1.0)).xyz;
+    const float motion = length(centre - previous_centre);
+    const float certified_radius = obj.bounds.w + k_motion_margin * motion;
+
     uint bits = 0u;
     for (int view = 0; view < pc.view_count; ++view)
     {
@@ -76,7 +94,7 @@ void main()
         // the simplification this design buys -- and the reason the previous-frame matrix is
         // no longer part of CullViewData.
         const HiZQuery query = hiz_query(view_data.view_proj, view_data.proj, obj.model, mesh.bounds.xyz,
-                                         obj.bounds.xyz, obj.bounds.w, pc.near_plane, view_data.viewport.xy);
+                                         obj.bounds.xyz, certified_radius, pc.near_plane, view_data.viewport.xy);
         if (opaque && hiz_occluded(view_hiz[view], query, view_data.viewport.w))
         {
             bits |= 1u << view;
@@ -90,12 +108,12 @@ void main()
         }
     }
 
-    // The decision is written whole, for every instance: the bits, and the transform they
-    // were made with. Writing the guard here rather than reading it at apply time is what
-    // makes the pair atomic -- a cull pass that saw new bits with a stale matrix would drop
-    // an instance the decision never looked at.
+    // The decision is written whole, for every instance: the bits, and the sphere they were
+    // proved about. Writing the certified region here rather than reading it at apply time is
+    // what makes the pair atomic -- a cull pass that saw new bits with a stale sphere would
+    // drop an instance the decision never looked at.
     HizDecision decision;
     decision.bits = uvec4(bits, 0u, 0u, 0u);
-    decision.model = obj.model;
+    decision.sphere = vec4(centre, certified_radius);
     decisions[i] = decision;
 }

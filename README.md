@@ -295,9 +295,20 @@ hand-placed scene has nothing completely hidden, and the occlusion test correctl
 there, so its picture is unchanged by construction.
 
 The counts above come from `VKENGINE_FREEZE_MOTION=1` runs, which reproduce exactly; the times are
-medians of three ordinary runs with the culling off and on. In a moving scene the applied count is
-lower than `decided` by `withheld_moved` (the guard): at 50000 objects with 4000 orbiting instances,
-22412 of 30730 camera decisions are applied.
+medians of three ordinary runs with the culling off and on. An instance that has left the sphere its
+decision was certified about is drawn, and `withheld_moved` reports how many decisions that was.
+
+> **The late-decision design has an unresolved problem.** Deciding at the end of the frame, from the
+> frame's own depth, is what makes each rejection a statement about that frame -- and its ground truth
+> comparison is exact. But the decisions are not stable: they swing with a period of three frames
+> (one frame slot decides 2964 instances where the other two decide 11540, in the frozen 20000-object
+> scene), which the temporal design this replaced did not do. The renders are byte-identical across
+> both phases, so nothing visible is wrong, but the *performance* is worse than the design it replaced:
+> 23.72 ms vs 14.91 ms per frame at 50000 objects with a moving scene. `docs/scene_architecture.md`
+> stage 8 has the per-frame numbers, what has been ruled out (the pyramids, the depth, the shadow map
+> are all byte-identical across slots) and the recommendation, which is to put the decision back at
+> the start of the frame until the instability is understood -- keeping this section's verification
+> tooling either way.
 
 The three shadow cascades make their own decisions against a pyramid built from their own shadow map
 layer:
@@ -309,14 +320,15 @@ layer:
 | `--stress 20000` | 17005 -> 11733 / 11856 / 11577 (31 / 30 / 32%) | 6.71 -> 5.68 ms | 12.03 -> 8.80 ms |
 | `--stress 50000` | 42505 -> 25117 / 24976 / 24802 (41 / 41 / 42%) | 18.01 -> 11.47 ms | 27.96 -> 17.93 ms |
 
-The rendered result is checked directly rather than through the picture: `--dump-depth` and
-`--dump-shadow-map` write the depth buffer and the shadow map out, and `tools/compare_dump.ps1`
-compares two runs texel by texel. With the camera orbiting at 0.02 rad/frame at 50000 objects, with
-moving instances and with them frozen, the run with the decisions and the run without them are
-byte-identical -- **0 of 921600 depth texels and 0 of 12582912 shadow texels** -- and two runs of the
-same configuration are byte-identical too, so the comparison is not measuring noise. `VKENGINE_FIXED_TIMESTEP`
-is what makes the two runs render the same scene at all. See `docs/scene_architecture.md` stage 7 for
-the decision pass, the guard's measured cost, and what the earlier pixel comparison could *not* resolve.
+The rendered result is checked directly rather than through the picture: `--dump-depth`,
+`--dump-shadow-map` and `--dump-hiz` write the depth buffer, the shadow map and the camera's pyramid
+out, and `tools/compare_dump.ps1` compares two runs texel by texel. With the camera orbiting at
+0.02 rad/frame at 50000 objects, with moving instances and with them frozen, the run with the
+decisions and the run without them are byte-identical -- **0 of 921600 depth texels and 0 of 12582912
+shadow texels** -- and two runs of the same configuration are byte-identical too, so the comparison is
+not measuring noise. `VKENGINE_FIXED_TIMESTEP` is what makes the two runs render the same scene at
+all. See `docs/scene_architecture.md` stages 7 and 8 for the decision pass, the certified-sphere
+guard, and what the earlier pixel comparison could *not* resolve.
 
 Two conclusions worth keeping: CPU work stays under a quarter of the GPU cost even
 at 50000 objects, so CPU-side work (parallel command recording) is not the
@@ -343,7 +355,7 @@ a rendering artifact or judge a tradeoff without rebuilding:
 | `VKENGINE_NO_HIZ` | Turns the occlusion decisions off for every view. The pyramids and the decisions are still computed, so a run with and without it differs in exactly one thing: whether the decisions are applied. This is how "the draw list shrank" and "what was drawn did not change" are measured separately. |
 | `VKENGINE_NO_HIZ_CASCADE` | Turns the decisions off for the shadow cascades only, leaving the camera's exactly as it was. This is how a change in the shadow pass is attributed to the cascade decisions rather than to the camera's. |
 | `VKENGINE_HIZ_COUNT_ONLY` | Counts the decisions without applying them, for every view. Every instance is then drawn, which separates "is the decision right" from "what do the rejections do to the depth they were decided from". |
-| `VKENGINE_HIZ_IGNORE_MOTION` | Applies a decision even to instances that moved since it was made -- the thing the guard exists to prevent. It is how the guard's cost and its benefit are measured (`docs/scene_architecture.md` stage 7): worth 2.8 ms at 50000 objects, and byte-identical output in every configuration tested, i.e. insurance rather than a measured necessity. |
+| `VKENGINE_HIZ_IGNORE_MOTION` | Applies a decision even to instances that have left the sphere it was certified about -- the thing the containment check exists to prevent. It is how that check's cost is measured (`docs/scene_architecture.md` stage 8). |
 | `VKENGINE_FIXED_TIMESTEP` | Drives the scene's motion from the frame counter (`time = frame * value`) instead of the wall clock. Without it two runs of the same command render different scenes whenever their frame rates differ -- which is exactly what a performance change causes -- so it is what makes the dump comparisons above, and any cross-build comparison of the rejection counts, meaningful. |
 | `VKENGINE_FREEZE_MOTION` | Skips the scene's motion drivers, so consecutive frames render identical geometry. Together with `VKENGINE_NO_JITTER` this is the fully still configuration the decisions are exact in. |
 | `VKENGINE_NO_JITTER` | Pins the TAA jitter to zero, making frames' depth buffers identical. It makes TAA alias (that is what the jitter is for), so it is a diagnostic for the occlusion passes rather than a setting. |

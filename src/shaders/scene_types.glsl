@@ -39,17 +39,22 @@ struct CullViewData {
 // One instance's occlusion decision, as the decision pass leaves it for the next frame.
 //
 // `bits` has one bit per cull view: set means "this view's test proved the instance fully
-// hidden, using this frame's own depth". `model` is the transform the decision was made
-// with, and the cull pass only honours a bit when the instance still has it -- a decision
-// belongs to the instance it was made about, and one that moved out from behind its
-// occluder since then must be drawn. That guard is what makes a decision that is one frame
-// old safe to apply, and it costs nothing for the instances that never move.
+// hidden, using this frame's own depth". `sphere` is what the proof is *about*: the world
+// centre the decision was made at, and the radius it certified -- the instance's own radius
+// plus a margin for where the instance can be one frame later. The cull pass applies a bit
+// only while the instance's current sphere is still inside that one, because a certificate
+// covers a region and this is how the region is written down.
 //
-// The vec4 with three unused lanes is deliberate: std430 gives the matrix 16-byte
-// alignment, and the C++ mirror (HizDecision in core/frame_state.hpp) has the same shape.
+// The margin is what separates "cull only what never moves" from "cull what moves too". A
+// per-frame displacement is a property of the instance, so inflating by a multiple of it is
+// a bound rather than a guess; requiring an exact transform (this guard's first version)
+// threw away the decision of every instance that moved at all, which in the stress scene was
+// worth 2.8 ms of the frame. The cost of the margin falls on the other side and is honest: a
+// bigger certified sphere is a bigger screen rectangle, so instances that move a lot are
+// harder to prove hidden.
 struct HizDecision {
     uvec4 bits;
-    mat4 model;
+    vec4 sphere; // xyz = certified world centre, w = certified radius
 };
 
 #endif // VKENGINE_SCENE_TYPES_GLSL

@@ -132,10 +132,10 @@ struct CullView
 // apply. Mirrors HizDecision in src/shaders/scene_types.glsl.
 struct HizDecision
 {
-    glm::uvec4 bits{0u};   // one bit per cull view; bit v set = view v proved it hidden
-    glm::mat4 model{1.0f}; // the transform the decision was made with (the guard)
+    glm::uvec4 bits{0u};    // one bit per cull view; bit v set = view v proved it hidden
+    glm::vec4 sphere{0.0f}; // xyz = certified world centre, w = certified radius
 };
-static_assert(sizeof(HizDecision) == 80, "HizDecision must match the std430 layout in scene_types.glsl");
+static_assert(sizeof(HizDecision) == 32, "HizDecision must match the std430 layout in scene_types.glsl");
 
 // Per-frame GPU resources: command buffer, semaphores/fence, and the host-visible
 // UBO + object/indirect/draw-count buffers with their descriptor sets.

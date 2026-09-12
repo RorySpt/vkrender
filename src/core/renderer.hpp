@@ -84,6 +84,11 @@ public:
     // the direct answer to "did the culling change what was drawn".
     void request_depth_dump(const std::string& path) { depth_dump_path_ = path; }
     bool save_depth_dump(std::string& error);
+    // And the camera's Hi-Z pyramid, level 0 first with each level's rows below it. This is
+    // the input the occlusion decisions are made from, so when two frames decide differently
+    // this is the first place to look.
+    void request_hiz_dump(const std::string& path) { hiz_dump_path_ = path; }
+    bool save_hiz_dump(std::string& error);
 
 private:
     struct SceneUBO
@@ -205,6 +210,8 @@ private:
     void destroy_shadow_dump_buffer();
     void dump_depth(VkCommandBuffer cmd);
     void destroy_depth_dump_buffer();
+    void dump_hiz(VkCommandBuffer cmd);
+    void destroy_hiz_dump_buffer();
     // The per-frame-in-flight copies of the resolved depth that the cull pass reads for
     // its occlusion estimate. Extent-sized, so they are recreated with the swapchain.
     void create_depth_copy();
@@ -398,6 +405,14 @@ private:
     void* depth_dump_mapped_ = nullptr;
     VkDeviceSize depth_dump_size_ = 0;
     bool depth_dump_ready_ = false;
+
+    // Hi-Z pyramid dump: the decision pass's input, for the same reason.
+    std::string hiz_dump_path_;
+    VkBuffer hiz_dump_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation hiz_dump_alloc_ = VK_NULL_HANDLE;
+    void* hiz_dump_mapped_ = nullptr;
+    VkDeviceSize hiz_dump_size_ = 0;
+    bool hiz_dump_ready_ = false;
 
     std::array<Frame, kMaxFramesInFlight> frames_;
     // One "rendering finished" semaphore per swapchain image: a semaphore is only

@@ -39,6 +39,8 @@ struct Options
     // And the camera view's depth, the counterpart for the camera's own occlusion decisions:
     // the same raw-float encoding, one image instead of a stack of layers.
     std::string dump_depth;
+    // And the camera's Hi-Z pyramid: the decision pass's input.
+    std::string dump_hiz;
     // Stress scene: 0 keeps the curated demo scene. See docs/architecture.md for
     // what each number exercises.
     uint32_t stress_objects = 0;
@@ -57,7 +59,7 @@ void print_usage()
               "                [--require-validation] [--dump-render-graph FILE]\n"
               "                [--scene FILE | --stress N [--stress-lights N]] [--dump-scene FILE]\n"
               "                [--shadow-map-size N] [--shadow-cascades N] [--samples N] [--exposure F]\n"
-              "                [--screenshot FILE] [--dump-shadow-map FILE] [--dump-depth FILE]");
+              "                [--screenshot FILE] [--dump-shadow-map FILE] [--dump-depth FILE] [--dump-hiz FILE]");
 }
 
 // Upper bound on --stress. The per-frame object SSBO is 208 bytes per object per
@@ -153,6 +155,12 @@ bool parse_options(int argc, char** argv, Options& options)
             if (++i >= argc)
                 return false;
             options.dump_depth = argv[i];
+        }
+        else if (std::strcmp(argv[i], "--dump-hiz") == 0)
+        {
+            if (++i >= argc)
+                return false;
+            options.dump_hiz = argv[i];
         }
         else if (std::strcmp(argv[i], "--shadow-map-size") == 0)
         {
@@ -334,6 +342,7 @@ int main(int argc, char** argv)
     renderer.request_capture(options.screenshot);
     renderer.request_shadow_map_dump(options.dump_shadow_map);
     renderer.request_depth_dump(options.dump_depth);
+    renderer.request_hiz_dump(options.dump_hiz);
     uint32_t rendered_frames = 0;
     while (!app.should_close() && (options.max_frames == 0 || rendered_frames < options.max_frames))
     {
@@ -377,6 +386,18 @@ int main(int argc, char** argv)
             renderer.destroy();
             ctx.destroy();
             return 10;
+        }
+    }
+
+    if (!options.dump_hiz.empty())
+    {
+        std::string error;
+        if (!renderer.save_hiz_dump(error))
+        {
+            spdlog::error("Failed to write the Hi-Z pyramid to '{}': {}", options.dump_hiz, error);
+            renderer.destroy();
+            ctx.destroy();
+            return 11;
         }
     }
 

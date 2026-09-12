@@ -149,13 +149,21 @@ it could not fail, and a check that cannot fail is worse than none.
 `VKENGINE_CULL_STATS` reports the funnel per view, the decisions each frame makes and what
 the cull pass applied. Measured at 50000 objects: the camera view rejects 76% of the
 instances that pass its frustum and the three cascades reject around 41% each, which takes
-the scene pass 9.1 -> 5.8 ms and the shadow pass 18.0 -> 11.5 ms. That includes the guard's
-price: instances that moved are not culled, worth 2.8 ms of the frame in the stress scene,
-where 20% of the instances orbit. With the guard disabled (`VKENGINE_HIZ_IGNORE_MOTION`) the
-comparison above still finds zero changed texels, so the guard is insurance rather than a
-measured necessity -- it keeps the certificate a statement about a position. See
-docs/scene_architecture.md stage 7 for that trade and for the refinement (certifying an
-inflated sphere) that would remove it.
+the scene pass 9.1 -> 5.8 ms and the shadow pass 18.0 -> 11.5 ms.
+
+**The decision timing is not settled.** Deciding at the end of the frame is what makes each
+rejection a statement about that frame, and the ground truth comparison above is exact
+either way -- but the decisions swing with a period of three frames (one frame slot decides
+2964 instances where the other two decide 11540, in the frozen 20000-object scene), and the
+temporal design this replaced did not. Both phases render byte-identically, so nothing
+visible is wrong, but the frame is *slower* than the design it replaced: 23.7 ms against
+14.9 ms at 50000 objects with a moving scene, medians of three. The per-frame counters, what
+has been ruled out (the pyramid, the depth and the shadow map dumps are byte-identical
+across slots) and the recommendation -- put the test back at the start of the frame until
+this is understood -- are in docs/scene_architecture.md stage 8. The verification tooling
+(`--dump-depth`, `--dump-shadow-map`, `--dump-hiz`, `VKENGINE_FIXED_TIMESTEP`,
+tools/compare_dump.ps1) is worth keeping either way: it is what makes any of these claims
+checkable rather than plausible.
 
 HDR scene color flows through SSAO, TAA, bloom and ACES tonemapping. Exposure,
 bloom, AO, contrast, saturation and sharpening are adjustable in the debug UI.

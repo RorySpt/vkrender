@@ -337,6 +337,7 @@ void Renderer::destroy()
     destroy_capture_buffer();
     destroy_shadow_dump_buffer();
     destroy_depth_dump_buffer();
+    destroy_hiz_dump_buffer();
     if (timestamp_pool_)
     {
         vkDestroyQueryPool(ctx_.device(), timestamp_pool_, nullptr);
@@ -1467,6 +1468,123 @@ void Renderer::destroy_depth_dump_buffer()
         depth_dump_mapped_ = nullptr;
         depth_dump_size_ = 0;
     }
+}
+
+// Copies this slot's camera pyramid out, level 0 first and each level's rows below it, with
+// the shorter levels padded by whatever the buffer held. Purely a diagnostic: the pyramid is
+// the input the occlusion decisions are made from, and the decisions of two frames can only
+// differ if this differs.
+void Renderer::dump_hiz(VkCommandBuffer cmd)
+{
+    if (hiz_dump_path_.empty() || state_.hiz_image == VK_NULL_HANDLE || state_.hiz_levels == 0)
+    {
+        return;
+    }
+    const uint32_t width = hiz_level_dimension(state_.extent.width, 0);
+    uint32_t height = 0;
+    for (uint32_t level = 0; level < state_.hiz_levels; ++level)
+    {
+        height += hiz_level_dimension(state_.extent.height, level);
+    }
+    const VkDeviceSize required = static_cast<VkDeviceSize>(width) * height * sizeof(float);
+    if (hiz_dump_buffer_ == VK_NULL_HANDLE || hiz_dump_size_ < required)
+    {
+        destroy_hiz_dump_buffer();
+        create_host_buffer(ctx_, required, VK_BUFFER_USAGE_TRANSFER_DST_BIT, hiz_dump_buffer_, hiz_dump_alloc_,
+                           hiz_dump_mapped_);
+        hiz_dump_size_ = required;
+    }
+
+    VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = state_.hiz_image;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, state_.hiz_levels, 0, 1};
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 1;
+    dep.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(cmd, &dep);
+
+    VkDeviceSize offset = 0;
+    for (uint32_t level = 0; level < state_.hiz_levels; ++level)
+    {
+        const uint32_t level_width = hiz_level_dimension(state_.extent.width, level);
+        const uint32_t level_height = hiz_level_dimension(state_.extent.height, level);
+        VkBufferImageCopy region{};
+        region.bufferOffset = offset;
+        region.bufferRowLength = width; // one row of the widest level, so the rows line up
+        region.bufferImageHeight = level_height;
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+        region.imageOffset = {0, 0, 0};
+        region.imageExtent = {level_width, level_height, 1};
+        vkCmdCopyImageToBuffer(cmd, state_.hiz_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, hiz_dump_buffer_, 1,
+                               &region);
+        offset += static_cast<VkDeviceSize>(width) * level_height * sizeof(float);
+    }
+
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkDependencyInfo restore{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    restore.imageMemoryBarrierCount = 1;
+    restore.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(cmd, &restore);
+    hiz_dump_ready_ = true;
+}
+
+void Renderer::destroy_hiz_dump_buffer()
+{
+    if (hiz_dump_buffer_)
+    {
+        vkDestroyBuffer(ctx_.device(), hiz_dump_buffer_, nullptr);
+        vmaFreeMemory(ctx_.allocator(), hiz_dump_alloc_);
+        hiz_dump_buffer_ = VK_NULL_HANDLE;
+        hiz_dump_alloc_ = VK_NULL_HANDLE;
+        hiz_dump_mapped_ = nullptr;
+        hiz_dump_size_ = 0;
+    }
+}
+
+bool Renderer::save_hiz_dump(std::string& error)
+{
+    if (hiz_dump_path_.empty())
+    {
+        error = "no pyramid dump was requested";
+        return false;
+    }
+    if (!hiz_dump_ready_ || hiz_dump_mapped_ == nullptr)
+    {
+        error = "no pyramid was dumped (the run may have rendered none)";
+        return false;
+    }
+    VK_CHECK(vkDeviceWaitIdle(ctx_.device()));
+
+    const uint32_t width = hiz_level_dimension(state_.extent.width, 0);
+    uint32_t height = 0;
+    for (uint32_t level = 0; level < state_.hiz_levels; ++level)
+    {
+        height += hiz_level_dimension(state_.extent.height, level);
+    }
+    const size_t texels = static_cast<size_t>(width) * height;
+    const auto* source = static_cast<const uint8_t*>(hiz_dump_mapped_);
+    std::vector<uint8_t> packed(texels * 4u);
+    std::memcpy(packed.data(), source, packed.size());
+    if (!write_png_rgba8(hiz_dump_path_, width, height, packed.data(), static_cast<size_t>(width) * 4u, error))
+    {
+        return false;
+    }
+    spdlog::info("Hi-Z pyramid written to '{}' ({}x{}, {} levels stacked, raw 32-bit distances)",
+                 hiz_dump_path_, width, height, state_.hiz_levels);
+    return true;
 }
 
 bool Renderer::save_depth_dump(std::string& error)
@@ -2900,6 +3018,7 @@ void Renderer::draw_frame()
     capture_frame(cmd, swap_.images()[image_index_]);
     dump_shadow_map(cmd);
     dump_depth(cmd);
+    dump_hiz(cmd);
     VK_CHECK(vkEndCommandBuffer(cmd));
 
 

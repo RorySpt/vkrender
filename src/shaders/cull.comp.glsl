@@ -202,10 +202,12 @@ void main() {
     // The occlusion decision, made by the previous frame against *its* depth and applied
     // here. Two things have to hold for a bit to be honoured:
     //
-    //   * the decision was about this instance: the transform recorded with it is the one
-    //     the object still has. An instance that moved since the decision -- out from behind
-    //     whatever hid it -- must be drawn, and one frame is not long enough for the
-    //     alternative to be defensible: the mask says nothing about where it is now.
+    //   * the instance is still inside the sphere the decision certified: the decision is a
+    //     statement about a region ("everything under this sphere's rectangle is in front of
+    //     it"), so it transfers to the instance exactly while the instance's current sphere
+    //     is contained in the certified one. That is one comparison, and it is what lets a
+    //     smoothly moving instance keep its decision: the certified radius already carries a
+    //     margin for the next frame's step (see hiz_decide.comp.glsl).
     //   * the view is the one that was tested: view_index selects the bit, so the camera's
     //     decisions and each cascade's are separate, and a view whose test is switched off
     //     has no bit set to begin with.
@@ -216,20 +218,22 @@ void main() {
     if (pc.use_hiz != 0) {
         const HizDecision decision = decisions[i];
         if ((decision.bits.x & (1u << pc.view_index)) != 0u) {
-            if (decision.model == obj.model || pc.use_hiz == 3) {
+            const float drift = distance(obj.bounds.xyz, decision.sphere.xyz);
+            const bool inside = drift + obj.bounds.w <= decision.sphere.w;
+            if (inside || pc.use_hiz == 3) {
                 if (pc.count_hiz != 0) {
                     atomicAdd(cullStats[pc.stats_base + 6u], 1u);
                 }
                 // Mode 2 counts without applying: the instance is still drawn, which is how
                 // the cost of a decision is measured apart from the decision itself. Mode 3
-                // applies it to instances that moved as well, which is the diagnostic the
-                // guard is measured against.
+                // applies it outside the certified sphere as well, which is the diagnostic
+                // the containment check is measured against.
                 if (pc.use_hiz == 1 || pc.use_hiz == 3) {
                     return;
                 }
             } else if (pc.collect_stats != 0) {
-                // [8]: a decision that could not be applied because the instance had moved.
-                // It is the price of the guard, and it is reported next to what was applied.
+                // [8]: a decision the instance has left behind -- it moved further than the
+                // certified margin allowed for, so the proof no longer covers it.
                 atomicAdd(cullStats[pc.stats_base + 8u], 1u);
             }
         }
