@@ -31,9 +31,12 @@
 
 #include "engine_run.hpp"
 
+// The PNG decoder is compiled into each test binary rather than into a library: two test
+// targets use it, and a library for two consumers would need its own warning setup. The
+// defines have to precede the first include of the header, which png_dump.hpp makes.
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
-#include <stb_image.h>
+#include "png_dump.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -44,7 +47,10 @@
 namespace
 {
 
+using vkengine::test::differing_bytes;
+using vkengine::test::Image;
 using vkengine::test::kSkipReturnCode;
+using vkengine::test::load_image;
 using vkengine::test::Run;
 
 int failures = 0;
@@ -56,29 +62,6 @@ void check(bool condition, const std::string& what)
         std::printf("FAIL: %s\n", what.c_str());
         ++failures;
     }
-}
-
-struct Image
-{
-    int width = 0;
-    int height = 0;
-    std::vector<unsigned char> pixels; // RGBA, as the engine's dumps are written
-    std::string error;
-};
-
-Image load(const std::filesystem::path& path)
-{
-    Image image;
-    int channels = 0;
-    unsigned char* data = stbi_load(path.string().c_str(), &image.width, &image.height, &channels, 4);
-    if (data == nullptr)
-    {
-        image.error = stbi_failure_reason() != nullptr ? stbi_failure_reason() : "unknown";
-        return image;
-    }
-    image.pixels.assign(data, data + static_cast<size_t>(image.width) * image.height * 4u);
-    stbi_image_free(data);
-    return image;
 }
 
 struct Config
@@ -150,8 +133,8 @@ Render render(const std::string& binary, const Config& config, bool decisions, c
         return out;
     }
 
-    out.depth = load(depth);
-    out.shadow = load(shadow);
+    out.depth = load_image(depth);
+    out.shadow = load_image(shadow);
     out.ok = out.depth.error.empty() && out.shadow.error.empty();
     if (!out.ok)
     {
@@ -177,11 +160,7 @@ long long compare(const std::string& what, const Image& reference, const Image& 
         check(false, what + ": the two dumps have the same byte count");
         return -1;
     }
-    long long differing = 0;
-    for (size_t i = 0; i < reference.pixels.size(); ++i)
-    {
-        differing += reference.pixels[i] != test.pixels[i] ? 1 : 0;
-    }
+    const long long differing = differing_bytes(reference, test);
     const long long texels = static_cast<long long>(reference.width) * reference.height;
     std::printf("  %s: %lld texels, %lld differing bytes\n", what.c_str(), texels, differing);
     return differing;

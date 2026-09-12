@@ -1216,7 +1216,12 @@ void ScenePass::declare(ResourceBuilder& b, RenderState& state)
     velocity_handle_ =
         b.add_image("velocityResolve",
                     {state.velocity_format, state.extent,
-                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT},
+                     // TRANSFER_SRC is for --dump-velocity: the TAA pass copies this image out
+                     // while it is still the frame's, and an image without the usage flag is a
+                     // copy the validation layer rejects rather than a copy that is allowed to
+                     // happen to work.
+                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                     VK_SAMPLE_COUNT_1_BIT},
                     ResourceUsage::ColorWrite);
     depth_handle_ = b.add_image(
         "sceneDepth", {state.depth_format, state.extent, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, state.samples},
@@ -1503,6 +1508,50 @@ void TaaPass::record(RecordContext& ctx, RenderState& state)
     vkCmdDraw(ctx.cmd(), 3, 1, 0, 0);
     vkCmdEndRendering(ctx.cmd());
     history_valid_ = true;
+
+    // --dump-velocity copies the motion vectors out here, and only when it was asked for.
+    // The target is a graph transient whose last reader is this pass, so a copy recorded
+    // after the graph has run would read memory the bloom or post pass may already have
+    // taken over; this is the point where the data is still this frame's. The pass declares
+    // the image as ShaderRead, so the layout goes back to that before the pass ends and the
+    // graph's model of the resource stays true.
+    if (state.velocity_dump_buffer != VK_NULL_HANDLE)
+    {
+        const ResourceHandle velocity = pass_output(state, OutputSlot::SceneVelocity);
+        VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+        barrier.oldLayout = ctx.layout(velocity);
+        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = ctx.image(velocity);
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.imageMemoryBarrierCount = 1;
+        dep.pImageMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(ctx.cmd(), &dep);
+
+        VkBufferImageCopy region{};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.imageExtent = {ctx.extent(velocity).width, ctx.extent(velocity).height, 1};
+        vkCmdCopyImageToBuffer(ctx.cmd(), ctx.image(velocity), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               state.velocity_dump_buffer, 1, &region);
+
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkDependencyInfo restore{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        restore.imageMemoryBarrierCount = 1;
+        restore.pImageMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(ctx.cmd(), &restore);
+        state.velocity_dump_written = true;
+    }
 }
 
 // ---------------------------------------------------------------------------

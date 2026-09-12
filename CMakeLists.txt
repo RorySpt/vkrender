@@ -240,6 +240,33 @@ if(VKENGINE_ENABLE_GPU_TESTS)
 
   add_test(NAME cull_ground_truth COMMAND test_cull_ground_truth "$<TARGET_FILE:vkengine>")
   set_tests_properties(cull_ground_truth PROPERTIES TIMEOUT 900 LABELS "gpu;cull" SKIP_RETURN_CODE 77)
+
+  # The motion vectors' ground truth: the same previous transform the certificate reads, seen
+  # through its other reader. This is the regression for the part of the stage 8 defect no
+  # depth or shadow comparison could observe.
+  add_executable(test_motion_vectors
+    tests/test_motion_vectors.cpp
+  )
+  target_include_directories(test_motion_vectors PRIVATE "${CMAKE_SOURCE_DIR}/src")
+  target_link_libraries(test_motion_vectors PRIVATE stb)
+  vkengine_enable_warnings(test_motion_vectors)
+  add_dependencies(test_motion_vectors vkengine)
+
+  add_test(NAME motion_vectors COMMAND test_motion_vectors "$<TARGET_FILE:vkengine>")
+  set_tests_properties(motion_vectors PROPERTIES TIMEOUT 900 LABELS "gpu;cull" SKIP_RETURN_CODE 77)
+
+  # Each dump switch, run once, with the validation verdict required to pass. A dump copied
+  # from an image without the usage flag it needs is a validation error that the driver
+  # usually hides -- two of the four had exactly that, and nothing was reading the verdict.
+  add_executable(test_dump_flags
+    tests/test_dump_flags.cpp
+  )
+  target_include_directories(test_dump_flags PRIVATE "${CMAKE_SOURCE_DIR}/src")
+  vkengine_enable_warnings(test_dump_flags)
+  add_dependencies(test_dump_flags vkengine)
+
+  add_test(NAME dump_flags COMMAND test_dump_flags "$<TARGET_FILE:vkengine>")
+  set_tests_properties(dump_flags PROPERTIES TIMEOUT 600 LABELS "gpu;validation" SKIP_RETURN_CODE 77)
 endif()
 
 # ---- Install / package ----

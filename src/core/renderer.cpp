@@ -338,6 +338,7 @@ void Renderer::destroy()
     destroy_shadow_dump_buffer();
     destroy_depth_dump_buffer();
     destroy_hiz_dump_buffer();
+    destroy_velocity_dump_buffer();
     if (timestamp_pool_)
     {
         vkDestroyQueryPool(ctx_.device(), timestamp_pool_, nullptr);
@@ -458,7 +459,12 @@ void Renderer::create_hiz_pyramids()
                                 hiz_level_dimension(state_.extent.height, 0)};
         VkImageCreateInfo image_info =
             image_ci(VK_FORMAT_R32_SFLOAT, level0,
-                     VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                     // TRANSFER_DST is the creation-time clear; TRANSFER_SRC is --dump-hiz, which copies
+                     // the chain out. Without it the copy is a validation error rather than a copy the
+                     // driver happens to perform -- and this dump's runs were never checked for
+                     // validation errors until the motion-vector test started doing it for every dump.
+                     VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                      VK_SAMPLE_COUNT_1_BIT, hiz_levels_);
         VmaAllocationCreateInfo alloc_info{};
         alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -485,7 +491,8 @@ void Renderer::create_hiz_pyramids()
         {
             VkImageCreateInfo cascade_info =
                 image_ci(VK_FORMAT_R32_SFLOAT, cascade_level0,
-                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                             VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                          VK_SAMPLE_COUNT_1_BIT, hiz_cascade_levels_);
             VK_CHECK(vmaCreateImage(ctx_.allocator(), &cascade_info, &alloc_info, &hiz_cascade_images_[i][c],
                                     &hiz_cascade_allocs_[i][c], nullptr));
@@ -1609,6 +1616,74 @@ bool Renderer::save_depth_dump(std::string& error)
     }
     spdlog::info("Depth written to '{}' ({}x{}, raw 32-bit depths in RGBA)", depth_dump_path_, state_.extent.width,
                  state_.extent.height);
+    return true;
+}
+
+// The motion vectors' staging buffer, published into the frame state so the TAA pass can
+// record the copy into it. Unlike the other dumps this is not a frame-end copy: the velocity
+// target is a graph transient and TAA is its last reader, so the copy has to be recorded by
+// that pass, while the image still holds this frame.
+void Renderer::prepare_velocity_dump()
+{
+    if (velocity_dump_path_.empty() || state_.extent.width == 0)
+    {
+        state_.velocity_dump_buffer = VK_NULL_HANDLE;
+        state_.velocity_dump_mapped = nullptr;
+        return;
+    }
+    // Two 16-bit halves per texel, which is the same four bytes per texel the depth dump
+    // moves -- the encoding carries over unchanged.
+    const VkDeviceSize required = static_cast<VkDeviceSize>(state_.extent.width) * state_.extent.height * 4u;
+    if (velocity_dump_buffer_ == VK_NULL_HANDLE || velocity_dump_size_ < required)
+    {
+        destroy_velocity_dump_buffer();
+        create_host_buffer(ctx_, required, VK_BUFFER_USAGE_TRANSFER_DST_BIT, velocity_dump_buffer_,
+                           velocity_dump_alloc_, velocity_dump_mapped_);
+        velocity_dump_size_ = required;
+    }
+    state_.velocity_dump_buffer = velocity_dump_buffer_;
+    state_.velocity_dump_mapped = velocity_dump_mapped_;
+}
+
+void Renderer::destroy_velocity_dump_buffer()
+{
+    if (velocity_dump_buffer_)
+    {
+        vkDestroyBuffer(ctx_.device(), velocity_dump_buffer_, nullptr);
+        vmaFreeMemory(ctx_.allocator(), velocity_dump_alloc_);
+        velocity_dump_buffer_ = VK_NULL_HANDLE;
+        velocity_dump_alloc_ = VK_NULL_HANDLE;
+        velocity_dump_mapped_ = nullptr;
+        velocity_dump_size_ = 0;
+    }
+}
+
+bool Renderer::save_velocity_dump(std::string& error)
+{
+    if (velocity_dump_path_.empty())
+    {
+        error = "no motion-vector dump was requested";
+        return false;
+    }
+    if (!velocity_dump_ready_ || velocity_dump_mapped_ == nullptr)
+    {
+        error = "no motion vectors were dumped (the run may have rendered none)";
+        return false;
+    }
+    VK_CHECK(vkDeviceWaitIdle(ctx_.device()));
+
+    const size_t pixels = static_cast<size_t>(state_.extent.width) * state_.extent.height;
+    const auto* source = static_cast<const uint8_t*>(velocity_dump_mapped_);
+    std::vector<uint8_t> packed(pixels * 4u);
+    std::memcpy(packed.data(), source, packed.size());
+
+    if (!write_png_rgba8(velocity_dump_path_, state_.extent.width, state_.extent.height, packed.data(),
+                         static_cast<size_t>(state_.extent.width) * 4u, error))
+    {
+        return false;
+    }
+    spdlog::info("Motion vectors written to '{}' ({}x{}, raw 16-bit halves in RGBA)", velocity_dump_path_,
+                 state_.extent.width, state_.extent.height);
     return true;
 }
 
@@ -3016,9 +3091,15 @@ void Renderer::draw_frame()
     state_.cull_view_count = 1 + active_shadow_cascades_;
     state_.shadow_cascade_count = active_shadow_cascades_;
     state_.rendered_shadow_cascades = rendered_shadow_cascades_;
+    // The motion-vector dump's staging buffer, handed to the TAA pass, which is the only place
+    // the resolved velocity is still alive; the flag it sets back is what tells the save path
+    // that a frame actually recorded one.
+    state_.velocity_dump_written = false;
+    prepare_velocity_dump();
     ResourceHandle present = build_graph(swap_.images()[image_index_], swap_.views()[image_index_]);
     graph_.set_timestamp_pool(timestamp_pool_, frame_index_ * kMaxPasses * 2);
     graph_.execute(cmd, present);
+    velocity_dump_ready_ = velocity_dump_ready_ || state_.velocity_dump_written;
     taa_pass_.advance(); // next frame reads the history this frame wrote
     capture_frame(cmd, swap_.images()[image_index_]);
     dump_shadow_map(cmd);

@@ -257,6 +257,18 @@ struct RenderState
     VkImage depth_copy_image = VK_NULL_HANDLE;
     VkImageView depth_copy_view = VK_NULL_HANDLE;
 
+    // Where the TAA pass copies the resolved motion vectors when --dump-velocity asked for
+    // them. The velocity target is a transient, and TAA is its last reader, so that pass is
+    // the only place the data is still alive by the time anything outside the graph runs;
+    // the copy is recorded there and the renderer writes the PNG after the frames are done.
+    // Both handles are null unless the dump was requested, which is what keeps the cost of a
+    // diagnostic out of the frames that do not use it.
+    VkBuffer velocity_dump_buffer = VK_NULL_HANDLE;
+    void* velocity_dump_mapped = nullptr;
+    // Set by the TAA pass when it records the copy, so the renderer can tell "no frame wrote
+    // one" from "the dump is ready" instead of saving an untouched buffer.
+    bool velocity_dump_written = false;
+
     // This frame's Hi-Z pyramid: one distance per texel, the farthest of each 2x2 block,
     // one level per halving. HiZBuildPass builds it from *this* frame's resolved depth, and
     // HiZDecidePass tests against it in the same frame: the decision is made from the depth

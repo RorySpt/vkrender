@@ -102,24 +102,28 @@ For a local Vulkan/Validation Layer smoke run:
 ```
 
 Pass `-DVKENGINE_ENABLE_GPU_TESTS=ON` at configure time to register the tests that need a
-Vulkan device and a display server -- the validation smoke run, and the three culling checks
-below. They return CTest's skip code rather than failing on a machine where the engine cannot
-start at all. CI builds and runs the platform-neutral suite on Windows and Ubuntu; GPU
-validation remains opt-in because hosted runners do not provide a representative hardware
-driver.
+Vulkan device and a display server -- the validation smoke run, the three culling checks, the
+motion-vector check and the dump check below. They return CTest's skip code rather than
+failing on a machine where the engine cannot start at all. CI builds and runs the
+platform-neutral suite on Windows and Ubuntu; GPU validation remains opt-in because hosted
+runners do not provide a representative hardware driver. The flag is a cache variable, so a
+reconfigure from the preset (which sets it to `OFF`) turns them off again: pass it every time.
 
-The three culling checks run the engine binary and assert on what it reports, because what
-they check only exists after a frame has been rendered:
+The five checks run the engine binary and assert on what it reports, because what they check
+only exists after a frame has been rendered:
 
 | Test | What it asserts |
 |---|---|
 | `cull_slots` | Three runs that end on three different frame slots decide the same number of instances, and in a frozen scene each slot applies exactly what it decided. This is the regression for the seeding defect in `docs/scene_architecture.md` stage 8 (one slot out of three certified spheres inflated by the distance to the world origin): the rendered image was byte-identical, so no comparison of pictures could see it, and only the per-frame counters could. |
 | `cull_guard` | With the certified region reduced to the instance's own sphere (`VKENGINE_HIZ_MOTION_MARGIN=0`) the cull pass withholds decisions instead of applying them -- the branch that runs in no other configuration -- and with the scene frozen it withholds nothing. |
 | `cull_ground_truth` | Four configurations -- nothing moving; instances frozen with the camera orbiting; both moving; and the guard-firing case above -- rendered with the decisions and without them, are identical in the depth buffer and the shadow map: 0 of 921600 and 0 of 12582912 texels. Plus the control that a comparison which cannot fail is worthless: 50000 instances against 1000 differ by millions of bytes. |
+| `motion_vectors` | The same defect seen through the *other* reader of the previous transform: `--dump-velocity` in a frozen scene must be at the sky's reprojection noise (4.4e-06 in UV units, identical across all three slots) and must show motion when the scene moves. With the seeding defect back in place, one slot reports 1.30 -- a screen width of motion in a scene where nothing moves -- while the other two stay at 4.4e-06. |
+| `dump_flags` | Every dump switch, run once, with the validation verdict required to pass: a dump copied out of an image without the usage flag it needs is a spec violation the driver usually hides. Two of the four had exactly that (`--dump-hiz` since stage 8, `--dump-velocity` in its first version), and nothing had been reading those runs' verdicts. |
 
 Reverting the seeding fix makes `cull_slots` fail (`decided` 2964 / 11540 / 11540 across the
-slots) while `cull_ground_truth` still passes on all four configurations -- measured, not
-assumed, and the clearest statement of why the counters needed a test of their own.
+slots) and `motion_vectors` fail (1.30 against 4.4e-06), while `cull_ground_truth` still passes
+on all four configurations -- measured, not assumed, and the clearest statement of why these
+needed tests of their own.
 
 The smoke command can also emit the compiled graph for regression/debugging:
 
@@ -167,6 +171,21 @@ and two runs whose frame rates differ (which is exactly what culling changes) dr
 scene phase. Measured this way at 50000 objects with the camera orbiting, the culling changes
 **0 of 921600** depth texels and **0 of 12582912** shadow texels, and two runs of the same
 configuration are byte-identical as well.
+
+`--dump-hiz` (the camera's pyramid, levels stacked) and `--dump-velocity` (the motion vectors,
+two 16-bit halves per texel) use the same encoding, and `--dump-velocity` is what makes the
+motion-vector path checkable rather than arguable:
+
+```bash
+VKENGINE_FIXED_TIMESTEP=0.0166667 VKENGINE_FREEZE_MOTION=1 VKENGINE_NO_JITTER=1 \
+    vkengine --smoke-test --frames 20 --stress 50000 --dump-velocity velocity.png
+```
+
+In a frozen scene every texel of that dump must be zero except the sky, whose reprojection is
+recomputed rather than cancelled and lands at 4.4e-06 in UV units; before the seeding fix in
+`docs/scene_architecture.md` stage 8, one frame slot of three reported up to **1.30** there --
+a full screen width of motion in a scene where nothing moves. `motion_vectors` is that
+comparison, as a test.
 
 ## Installing and packaging
 
@@ -358,16 +377,17 @@ layer:
 | `--stress 50000` | 42505 -> 25117 / 24976 / 24802 (41 / 41 / 42%) | 18.01 -> 11.47 ms | 27.96 -> 17.93 ms |
 
 The rendered result is checked directly rather than through the picture: `--dump-depth`,
-`--dump-shadow-map` and `--dump-hiz` write the depth buffer, the shadow map and the camera's pyramid
-out, and `tools/compare_dump.ps1` compares two runs texel by texel. With the camera orbiting at
-0.02 rad/frame at 50000 objects, with moving instances and with them frozen, the run with the
-decisions and the run without them are byte-identical -- **0 of 921600 depth texels and 0 of 12582912
-shadow texels** -- and two runs of the same configuration are byte-identical too, so the comparison is
-not measuring noise. `VKENGINE_FIXED_TIMESTEP` is what makes the two runs render the same scene at
-all. See `docs/scene_architecture.md` stages 7 and 8 for the decision pass, the certified-sphere
-guard, and the seeding defect that made one frame slot out of three decide differently from the other
-two -- a defect no image comparison can see, because it made a third of the frames cull less rather
-than draw differently.
+`--dump-shadow-map`, `--dump-hiz` and `--dump-velocity` write the depth buffer, the shadow map, the
+camera's pyramid and the motion vectors out, and `tools/compare_dump.ps1` compares two runs texel by
+texel. With the camera orbiting at 0.02 rad/frame at 50000 objects, with moving instances and with
+them frozen, the run with the decisions and the run without them are byte-identical -- **0 of 921600
+depth texels and 0 of 12582912 shadow texels** -- and two runs of the same configuration are
+byte-identical too, so the comparison is not measuring noise. `VKENGINE_FIXED_TIMESTEP` is what makes
+the two runs render the same scene at all. See `docs/scene_architecture.md` stages 7 and 8 for the
+decision pass, the certified-sphere guard, and the seeding defect that made one frame slot out of
+three decide differently from the other two -- a defect no image comparison can see, because it made
+a third of the frames cull less rather than draw differently, and that the motion-vector dump shows
+as a screen width of movement in a scene where nothing moves.
 
 Two conclusions worth keeping: CPU work stays under a quarter of the GPU cost even
 at 50000 objects, so CPU-side work (parallel command recording) is not the

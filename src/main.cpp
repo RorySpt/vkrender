@@ -41,6 +41,10 @@ struct Options
     std::string dump_depth;
     // And the camera's Hi-Z pyramid: the decision pass's input.
     std::string dump_hiz;
+    // And the camera's motion vectors. These are the other reader of the previous transform
+    // the occlusion certificate is built from, and the one path neither the depth nor the
+    // shadow dump can see: a stale transform shows up as motion nobody performed.
+    std::string dump_velocity;
     // Stress scene: 0 keeps the curated demo scene. See docs/architecture.md for
     // what each number exercises.
     uint32_t stress_objects = 0;
@@ -60,7 +64,8 @@ void print_usage()
         "                [--require-validation] [--dump-render-graph FILE]\n"
         "                [--scene FILE | --stress N [--stress-lights N]] [--dump-scene FILE]\n"
         "                [--shadow-map-size N] [--shadow-cascades N] [--samples N] [--exposure F]\n"
-        "                [--screenshot FILE] [--dump-shadow-map FILE] [--dump-depth FILE] [--dump-hiz FILE]");
+        "                [--screenshot FILE] [--dump-shadow-map FILE] [--dump-depth FILE] [--dump-hiz FILE]\n"
+        "                [--dump-velocity FILE]");
 }
 
 // Upper bound on --stress. The per-frame object SSBO is 208 bytes per object per
@@ -162,6 +167,12 @@ bool parse_options(int argc, char** argv, Options& options)
             if (++i >= argc)
                 return false;
             options.dump_hiz = argv[i];
+        }
+        else if (std::strcmp(argv[i], "--dump-velocity") == 0)
+        {
+            if (++i >= argc)
+                return false;
+            options.dump_velocity = argv[i];
         }
         else if (std::strcmp(argv[i], "--shadow-map-size") == 0)
         {
@@ -345,6 +356,7 @@ int main(int argc, char** argv)
     renderer.request_shadow_map_dump(options.dump_shadow_map);
     renderer.request_depth_dump(options.dump_depth);
     renderer.request_hiz_dump(options.dump_hiz);
+    renderer.request_velocity_dump(options.dump_velocity);
     uint32_t rendered_frames = 0;
     while (!app.should_close() && (options.max_frames == 0 || rendered_frames < options.max_frames))
     {
@@ -400,6 +412,18 @@ int main(int argc, char** argv)
             renderer.destroy();
             ctx.destroy();
             return 11;
+        }
+    }
+
+    if (!options.dump_velocity.empty())
+    {
+        std::string error;
+        if (!renderer.save_velocity_dump(error))
+        {
+            spdlog::error("Failed to write the motion vectors to '{}': {}", options.dump_velocity, error);
+            renderer.destroy();
+            ctx.destroy();
+            return 12;
         }
     }
 

@@ -89,6 +89,11 @@ public:
     // this is the first place to look.
     void request_hiz_dump(const std::string& path) { hiz_dump_path_ = path; }
     bool save_hiz_dump(std::string& error);
+    // And the camera's motion vectors, which are the *other* reader of the previous
+    // transform the occlusion certificate is built from. A defect in that transform shows up
+    // here and not in the depth or the shadow map, which is why this dump exists.
+    void request_velocity_dump(const std::string& path) { velocity_dump_path_ = path; }
+    bool save_velocity_dump(std::string& error);
 
 private:
     struct SceneUBO
@@ -212,6 +217,11 @@ private:
     void destroy_depth_dump_buffer();
     void dump_hiz(VkCommandBuffer cmd);
     void destroy_hiz_dump_buffer();
+    // The velocity dump's staging buffer. The copy itself is recorded by the TAA pass -- the
+    // only place the resolved motion vectors are still alive -- so this only has to exist
+    // before the frame and be read afterwards.
+    void prepare_velocity_dump();
+    void destroy_velocity_dump_buffer();
     // The per-frame-in-flight copies of the resolved depth that the cull pass reads for
     // its occlusion estimate. Extent-sized, so they are recreated with the swapchain.
     void create_depth_copy();
@@ -413,6 +423,15 @@ private:
     void* hiz_dump_mapped_ = nullptr;
     VkDeviceSize hiz_dump_size_ = 0;
     bool hiz_dump_ready_ = false;
+
+    // Motion-vector dump: the same four bytes per texel as the depth dump (two 16-bit
+    // halves), copied out by the TAA pass while the velocity target is still alive.
+    std::string velocity_dump_path_;
+    VkBuffer velocity_dump_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation velocity_dump_alloc_ = VK_NULL_HANDLE;
+    void* velocity_dump_mapped_ = nullptr;
+    VkDeviceSize velocity_dump_size_ = 0;
+    bool velocity_dump_ready_ = false;
 
     std::array<Frame, kMaxFramesInFlight> frames_;
     // One "rendering finished" semaphore per swapchain image: a semaphore is only

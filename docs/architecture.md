@@ -146,6 +146,20 @@ otherwise driven by the wall clock, so runs with different frame rates render di
 scenes. This replaced a validation pass that re-ran the same test against the current frame:
 it could not fail, and a check that cannot fail is worse than none.
 
+`--dump-velocity` extends the same encoding to the motion vectors (two 16-bit halves per
+texel, four bytes, one RGBA pixel), and it exists because the motion vectors are the *other*
+reader of the previous transform the occlusion certificate is built from: the depth and shadow
+maps were byte-identical across the whole of the stage 8 seeding defect, while a still frame
+of the defective build reported motion vectors of 1.30 in UV units -- more than a screen width
+-- on one frame slot out of three, against 4.4e-06 (the sky's reprojection noise) on the other
+two. Its copy is recorded inside the TAA pass rather than at the end of the frame, because the
+velocity target is a graph transient whose last reader is that pass; when the dump is not
+requested the copy is not recorded, which is why the flag changes no pass and no edge of the
+graph. Every dump switch also now has a run asserted against the validation verdict
+(`tests/test_dump_flags.cpp`): `--dump-hiz` had been copying an image created without
+`VK_IMAGE_USAGE_TRANSFER_SRC_BIT` since it was added, and nothing was reading those runs'
+verdicts.
+
 `VKENGINE_CULL_STATS` reports the funnel per view, the decisions each frame makes and what
 the cull pass applied. Measured at 50000 objects: the camera view rejects 76% of the
 instances that pass its frustum and the three cascades reject around 41% each, which takes
